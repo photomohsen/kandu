@@ -24,6 +24,7 @@ TASKS = (SUPERVISOR, SYNC, DASHBOARD)
 EXTRA_STOP_MINUTES = 5
 SYNC_LIMIT_MINUTES = 5
 DETACHED = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+HIDDEN = compat.CREATE_NO_WINDOW | 0x00000200  # a hidden console, so what `cmd` starts opens no window
 
 
 def install_dir(config):
@@ -150,5 +151,5 @@ def restart(config):
         return
     task = FOLDER + DASHBOARD
     line = f'ping -n 2 127.0.0.1 >nul & schtasks /End /TN "{task}" & schtasks /Run /TN "{task}"'
-    subprocess.Popen(["cmd", "/c", line], creationflags=DETACHED, stdin=subprocess.DEVNULL,
+    subprocess.Popen(["cmd", "/c", line], creationflags=HIDDEN, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)

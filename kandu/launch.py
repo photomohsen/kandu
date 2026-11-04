@@ -12,6 +12,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from kandu import compat
+
 INSTALL_DIR = Path(__file__).resolve().parent.parent
 MODULES = ("supervisor", "sync", "dashboard")
 
@@ -49,6 +51,7 @@ def main(argv=None):
     log = open(logs / f"{module}.log", "a", encoding="utf-8", buffering=1)
     sys.stdout = sys.stderr = log
     print(f"--- {datetime.now().astimezone().isoformat(timespec='seconds')} {module} {' '.join(args)}")
+    compat.hide_child_windows()
     sys.argv = [f"kandu.{module}", *args]
     try:
         runpy.run_module(f"kandu.{module}", run_name="__main__", alter_sys=True)

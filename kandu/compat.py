@@ -64,6 +64,29 @@ def start(argv, **kwargs):
     return process
 
 
+CREATE_NO_WINDOW = 0x08000000
+
+
+def hide_child_windows():
+    """Makes every child this process starts run without a window of its own. Windows only.
+
+    The timers start Kandu with `pythonw`, which has no console. A console program it starts, such as
+    `git`, `gh` or `sh`, then gets a new console window, and the user sees it flash. A child started
+    with explicit flags, such as a flight's own console, keeps them.
+    """
+    import subprocess
+    if not WINDOWS or getattr(subprocess.Popen, "kandu_hidden", False):
+        return
+
+    class Popen(subprocess.Popen):
+        kandu_hidden = True
+
+        def __init__(self, *args, creationflags=0, **kwargs):
+            super().__init__(*args, creationflags=creationflags or CREATE_NO_WINDOW, **kwargs)
+
+    subprocess.Popen = Popen
+
+
 def _job_for(process):
     import ctypes
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
