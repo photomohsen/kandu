@@ -109,6 +109,7 @@ EVENT_FIELDS = {
     "first_run_setup_done": ("settings",),  # the dashboard's first-run setup wrote its answers in kandu.yaml
     "weekly_pace_changed": ("enabled",),
     "reference_copy_changed": ("enabled",),
+    "pr_test_output": TASK_FIELDS + ("code",),  # Kandu wrote a PR's test section from its own run of `test`
     "reference_copied": TASK_FIELDS + ("repos", "paths"),   # a run was given a read-only copy of a reference
     "reference_note": TASK_FIELDS + ("note",),               # why a reference was not copied, said once on the task
     "run_tmp_changed": ("machine", "enabled", "folder"),

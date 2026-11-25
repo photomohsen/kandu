@@ -103,6 +103,7 @@ state/
 | `setting_changed` | `setting`, `old`, `new`: the user changed an install-wide option in `kandu.yaml` from the settings tab, by its key, such as `github.sync_every_minutes`; never a secret, as none of them is one |
 | `first_run_setup_done` | `settings`: the dashboard's first-run setup wrote its answers in `kandu.yaml`, by key: `github.account`, `github.owners`, `language`, `dashboard.theme` and the two usage limits; never a secret |
 | `run_tmp_changed` | `machine`, `enabled`, `folder`: the user turned a machine's run temporary folder on or off, or set its folder, from the dashboard |
+| `pr_test_output` | `code`: Kandu ran the project's `test` on the pushed branch and wrote the PR body's `pr_test_output` section; the run's exit code |
 | `reference_copy_changed` | `enabled`: the user turned the read-only copy of a task's reference on or off from the dashboard |
 | `reference_copied` | task, project, `repos` (the repos copied), `paths` (how many): a run was given a read-only copy of a reference |
 | `reference_note` | task, project, `note`: why a reference was not, or not wholly, copied; also said once on the task's issue |
