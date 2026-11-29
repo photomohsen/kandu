@@ -3251,8 +3251,20 @@ function openMore() {
 // The look: each browser keeps the one it chose in a cookie, so the dashboard sends that look's page. The Look button
 // in the header, and Look in More, open the Look menu.
 const LOOK_COOKIE = "kandu-look", LOOK_DAYS = 400;
-function chooseLook(chosen) {
+// The browser may store a cookie it was just given a moment later, and a reload sent before then comes back in the old
+// look (#154). So the page asks the dashboard for itself until it answers in the chosen look, and only then reloads. A
+// dashboard that cannot be reached, or still answers in another look after two seconds, does not hold the choice back.
+async function chooseLook(chosen) {
   document.cookie = `${LOOK_COOKIE}=${chosen}; path=/; max-age=${LOOK_DAYS * 86400}; samesite=strict`;
+  for (let tries = 0; tries < 20; tries++) {
+    try {
+      const page = await (await fetch(location.href, {cache: "no-store"})).text();
+      if (page.match(/<html[^>]*\sdata-look="([\w-]+)"/)?.[1] === chosen) break;
+    } catch {
+      break;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
   location.reload();
 }
 

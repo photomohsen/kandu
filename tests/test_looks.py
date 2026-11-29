@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -133,6 +134,17 @@ def _browser_using(folder):
     return False
 
 
+def answering(*looks):
+    """A `fetch` for run_js that answers each page request in the next of `looks`, and in the last one from then on,
+    and a `location` whose reload says which cookie it went with; both write into `calls`."""
+    return ("const document = {cookie: \"\"}; const calls = []; const answers = " + json.dumps(list(looks)) + ";\n"
+            "const location = {href: \"http://127.0.0.1:8770/work\", reload: () => calls.push(`reload with ${document.cookie}`)};\n"
+            "const fetch = async (url, options) => { calls.push(`fetch ${url} ${options?.cache}`);"
+            " const look = answers.length > 1 ? answers.shift() : answers[0];"
+            " if (look === null) throw new TypeError(\"Failed to fetch\");"
+            " return {text: async () => `<!DOCTYPE html>\\n<html lang=\"en\" data-look=\"${look}\">\\n<head>`}; };\n")
+
+
 class Served(Base):
     """The dashboard over real HTTP, with tasks in several states on the board and a bee at work."""
     def setUp(self):
@@ -248,10 +260,10 @@ class ClassicPageTest(unittest.TestCase):
 
     @unittest.skipUnless(NODE, "needs node to run the page's script")
     def test_choosing_kandu_clean_keeps_the_choice_in_the_browser_and_opens_it(self):
-        done = run_js("const document = {cookie: \"\"}; const calls = []; const location = {reload: () => calls.push(document.cookie)};\n"
-                      + line(self.page, "const LOOK_COOKIE = ") + function(self.page, "chooseLook")
-                      + 'chooseLook("clean"); console.log(JSON.stringify(calls));')
-        self.assertEqual(done, ["kandu-look=clean; path=/; max-age=34560000; samesite=strict"])
+        done = run_js(answering("clean") + line(self.page, "const LOOK_COOKIE = ") + function(self.page, "chooseLook")
+                      + '(async () => { await chooseLook("clean"); console.log(JSON.stringify(calls)); })();')
+        self.assertEqual(done, ["fetch http://127.0.0.1:8770/work no-store",
+                                "reload with kandu-look=clean; path=/; max-age=34560000; samesite=strict"])
 
     def test_its_tabs_are_the_ones_it_had(self):
         tabs = self.page.split('<nav class="tabs" role="tablist">')[1].split("</nav>")[0]
@@ -443,11 +455,28 @@ class LookMenuTest(unittest.TestCase):
         for here, path in self.PAGES.items():
             page = read(path)
             other = "clean" if here == "classic" else "classic"
-            done = run_js("const document = {cookie: \"\"}; const calls = []; const location = {reload: () => calls.push(document.cookie)};\n"
-                          "const $ = id => ({close: () => calls.push(`close ${id}`)});\n"
+            done = run_js(answering(other) + "const $ = id => ({close: () => calls.push(`close ${id}`)});\n"
                           + line(page, "const LOOK_COOKIE = ") + line(page, "const LOOK_HERE = ") + function(page, "chooseLook") + function(page, "pickLook")
-                          + f'pickLook({{dataset: {{chooseLook: "{here}"}}}}); pickLook({{dataset: {{chooseLook: "{other}"}}}}); console.log(JSON.stringify(calls));')
-            self.assertEqual(done, ["close lookmenu", "close lookmenu", f"kandu-look={other}; path=/; max-age=34560000; samesite=strict"], here)
+                          + f'pickLook({{dataset: {{chooseLook: "{here}"}}}}); pickLook({{dataset: {{chooseLook: "{other}"}}}});'
+                          + " setTimeout(() => console.log(JSON.stringify(calls)), 50);")
+            self.assertEqual(done, ["close lookmenu", "close lookmenu", "fetch http://127.0.0.1:8770/work no-store",
+                                    f"reload with kandu-look={other}; path=/; max-age=34560000; samesite=strict"], here)
+
+    @unittest.skipUnless(NODE, "needs node to run the page's script")
+    def test_choosing_a_look_reloads_only_once_the_dashboard_answers_in_it(self):
+        cookie = "kandu-look=clean; path=/; max-age=34560000; samesite=strict"
+        asked = "fetch http://127.0.0.1:8770/work no-store"
+        for here, path in self.PAGES.items():
+            page = read(path)
+            script = line(page, "const LOOK_COOKIE = ") + function(page, "chooseLook")
+            go = '(async () => { await chooseLook("clean"); console.log(JSON.stringify(calls)); })();'
+            # the new cookie has not reached the dashboard for the first two requests
+            self.assertEqual(run_js(answering("classic", "classic", "clean") + script + go),
+                             [asked, asked, asked, f"reload with {cookie}"], here)
+            # a dashboard that never answers in the new look is asked 20 times, then the page reloads anyway
+            self.assertEqual(run_js(answering("classic") + script + go), [asked] * 20 + [f"reload with {cookie}"], here)
+            # a dashboard it cannot reach does not hold the choice back
+            self.assertEqual(run_js(answering(None) + script + go), [asked, f"reload with {cookie}"], here)
 
 
 class DesignTest(unittest.TestCase):
@@ -568,8 +597,11 @@ class BrowserTest(Served):
              {"lang": "en", "width": 390, "height": 844, "mobile": True}, {"lang": "fa", "width": 390, "height": 844, "mobile": True}]
 
     def test_each_look_switches_to_the_other_and_keeps_the_choice_in_both_languages_wide_and_on_a_phone(self):
+        self.check_switches(self.CASES)
+
+    def check_switches(self, cases):
         with browser_env() as env, profile_folder() as profile:
-            done = subprocess.run([NODE, str(ROOT / "tests" / "drive_looks.js"), browser(), self.base, profile, json.dumps(self.CASES)],
+            done = subprocess.run([NODE, str(ROOT / "tests" / "drive_looks.js"), browser(), self.base, profile, json.dumps(cases)],
                                   capture_output=True, text=True, env=env, timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
@@ -590,6 +622,41 @@ class BrowserTest(Served):
                 self.assertEqual((seen["lang"], seen["dir"]), (case["lang"], "rtl" if case["lang"] == "fa" else "ltr"), f"{name}, {step}")
                 self.assertEqual(seen["sideways"], [], f"{name}, {step}: these pages scroll sideways")
             self.assertEqual(steps["first"]["pages"], ["work", "meadow", "bazras", "settings", "days", "activity"], name)
+
+
+def cookie_late_once(handler):
+    """`handler` as a browser sees it whose new look cookie reaches the dashboard a moment after the page writes it (#154):
+    the first page request after the cookie names another look still goes with the cookie from before."""
+    lock, last = threading.Lock(), {"look": None, "cookie": None}
+
+    class Late(handler):
+        def do_GET(self):
+            path = urllib.parse.urlparse(self.path).path
+            if path == "/" or dashboard.VIEW.fullmatch(path):
+                cookie = self.headers.get("Cookie")
+                look = (re.search(r"kandu-look=([\w-]+)", cookie or "") or [None, None])[1]
+                with lock:
+                    before = dict(last)
+                    last.update(look=look, cookie=cookie)
+                if look and look != before["look"]:
+                    del self.headers["Cookie"]
+                    if before["cookie"]:
+                        self.headers["Cookie"] = before["cookie"]
+            super().do_GET()
+    return Late
+
+
+class LateCookieBrowserTest(Served):
+    """A chosen look whose cookie reaches the dashboard late: under load, Chromium sent the reload before it had stored
+    the cookie the page had just written, so the page came back in the old look (#154)."""
+    check_switches = BrowserTest.check_switches
+
+    def setUp(self):
+        super().setUp()
+        self.server.RequestHandlerClass = cookie_late_once(self.server.RequestHandlerClass)
+
+    def test_a_chosen_look_comes_back_in_that_look_when_its_cookie_reaches_the_dashboard_late(self):
+        self.check_switches(BrowserTest.CASES[:1])
 
 
 if __name__ == "__main__":
