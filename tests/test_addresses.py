@@ -2,7 +2,6 @@
 import json
 import re
 import subprocess
-import tempfile
 import unittest
 import urllib.error
 import urllib.request
@@ -10,7 +9,7 @@ import urllib.request
 from kandu import dashboard
 from kandu.github import GitHubError
 from tests.test_dashboard import REPO
-from tests.test_looks import NODE, ROOT, Served, browser, function, line, read, run_js, words
+from tests.test_looks import NODE, ROOT, Served, browser, browser_env, function, line, profile_folder, read, run_js, words
 
 PAGES = {"classic": dashboard.CLASSIC_PAGE, "classic-new": dashboard.CLASSIC_NEW_PAGE, "clean": dashboard.PAGE}
 OWNER, NAME = REPO.split("/")
@@ -113,9 +112,9 @@ class BrowserAddressTest(Served):
         task = f"{REPO}#1"
         plan = {"looks": list(PAGES), "task": task, "project": "website", "run": "r-1",
                 "lost": [f"/tasks/task/{REPO}/999", "/settings/project/gone", "/today/run/r-gone", "/today/flower/1"]}
-        with tempfile.TemporaryDirectory() as profile:
+        with browser_env() as env, profile_folder() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_addresses.js"), browser(), self.base, profile, json.dumps(plan)],
-                                  capture_output=True, text=True, timeout=200)
+                                  capture_output=True, text=True, env=env, timeout=200)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
         self.assertEqual(report["errors"], [])

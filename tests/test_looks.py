@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -77,18 +78,46 @@ def profile_folder():
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline and _browser_using(folder):
             time.sleep(0.05)
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                shutil.rmtree(folder)
+        _remove(folder)
+
+
+# Chromium makes its SingletonSocket at $TMPDIR/com.google.Chrome.XXXXXX/SingletonSocket, and stops at once when that path
+# is longer than a Unix socket path may be: 103 characters on macOS, 107 on Linux. The suffix takes 41 of them.
+LONGEST_TMPDIR = 103 - len("/com.google.Chrome.XXXXXX/SingletonSocket")
+
+
+@contextlib.contextmanager
+def browser_env():
+    """The environment to start a driver, and so its Chromium, with (#155). When the inherited TMPDIR is too long for
+    Chromium's socket path, as a run's own temporary folder can be, TMPDIR points to a short folder of the browser's own,
+    removed on the way out as `profile_folder()` removes its folder: a folder that cannot be removed never fails the test."""
+    env = dict(os.environ)
+    if len(env.get("TMPDIR", "")) <= LONGEST_TMPDIR:
+        yield env
+        return
+    folder = tempfile.mkdtemp(prefix="kandu-tmp-", dir="/tmp")
+    env["TMPDIR"] = folder
+    try:
+        yield env
+    finally:
+        _remove(folder)
+
+
+def _remove(folder):
+    """Removes `folder`, trying again for a few seconds while a browser on its way out still writes there; one that
+    cannot be removed even then stays for the system to clean."""
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            shutil.rmtree(folder)
+            break
+        except FileNotFoundError:
+            break
+        except OSError:
+            if time.monotonic() >= deadline:
+                shutil.rmtree(folder, ignore_errors=True)
                 break
-            except FileNotFoundError:
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    shutil.rmtree(folder, ignore_errors=True)
-                    break
-                time.sleep(0.1)
+            time.sleep(0.1)
 
 
 def _browser_using(folder):
@@ -480,6 +509,58 @@ class ProfileFolderTest(unittest.TestCase):
         self.assertFalse(Path(profile).exists())
 
 
+class LongTmpdirTest(unittest.TestCase):
+    """A run's own temporary folder can have a long path (#155); the browser tests still start Chromium."""
+    def long_folder(self, length=90):
+        base = tempfile.mkdtemp(prefix="kandu-long-")
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        folder = Path(base) / ("x" * max(1, length - len(base) - 1))
+        folder.mkdir()
+        self.assertGreaterEqual(len(str(folder)), 80)
+        return str(folder)
+
+    @unittest.skipUnless(NODE and browser(), "needs node and a Chromium to open the pages")
+    def test_a_browser_test_passes_when_tmpdir_is_a_folder_with_a_long_path(self):
+        env = dict(os.environ, TMPDIR=self.long_folder())
+        done = subprocess.run([sys.executable, "-m", "unittest", "tests.test_light"], cwd=ROOT, env=env,
+                              capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+        self.assertNotIn("skipped", done.stderr)
+
+    def test_the_browser_gets_a_short_folder_of_its_own_and_it_is_gone_afterwards(self):
+        long = self.long_folder()
+        with unittest.mock.patch.dict(os.environ, {"TMPDIR": long}):
+            with browser_env() as env:
+                short = Path(env["TMPDIR"])
+                self.assertNotEqual(str(short), long)
+                self.assertLessEqual(len(str(short)) + len("/com.google.Chrome.XXXXXX/SingletonSocket"), 103)
+                (short / "com.google.Chrome.abc123").mkdir()
+                (short / "com.google.Chrome.abc123" / "SingletonSocket").write_text("x")
+        self.assertFalse(short.exists())
+
+    def test_a_short_tmpdir_or_none_is_kept_as_it_is(self):
+        with unittest.mock.patch.dict(os.environ, {"TMPDIR": "/tmp"}):
+            with browser_env() as env:
+                self.assertEqual(env["TMPDIR"], "/tmp")
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("TMPDIR", None)
+            with browser_env() as env:
+                self.assertNotIn("TMPDIR", env)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can remove any folder")
+    def test_a_short_folder_that_cannot_be_removed_never_fails_the_test(self):
+        with unittest.mock.patch.dict(os.environ, {"TMPDIR": self.long_folder()}):
+            with browser_env() as env:
+                short = Path(env["TMPDIR"])
+                locked = short / "locked"
+                locked.mkdir()
+                (locked / "file").write_text("x")
+                locked.chmod(0o500)
+                self.addCleanup(shutil.rmtree, short, ignore_errors=True)
+                self.addCleanup(locked.chmod, 0o700)
+        self.assertTrue((locked / "file").exists())
+
+
 @unittest.skipUnless(NODE and browser(), "needs node and a Chromium to open the pages")
 class BrowserTest(Served):
     """Both looks, opened in a real browser: switched from each to the other, in English and Persian, wide and on a phone."""
@@ -487,9 +568,9 @@ class BrowserTest(Served):
              {"lang": "en", "width": 390, "height": 844, "mobile": True}, {"lang": "fa", "width": 390, "height": 844, "mobile": True}]
 
     def test_each_look_switches_to_the_other_and_keeps_the_choice_in_both_languages_wide_and_on_a_phone(self):
-        with tempfile.TemporaryDirectory() as profile:
+        with browser_env() as env, profile_folder() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_looks.js"), browser(), self.base, profile, json.dumps(self.CASES)],
-                                  capture_output=True, text=True, timeout=180)
+                                  capture_output=True, text=True, env=env, timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
         self.assertEqual(report["errors"], [])

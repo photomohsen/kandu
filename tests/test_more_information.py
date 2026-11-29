@@ -7,7 +7,7 @@ import unittest
 from kandu import dashboard
 from kandu.github import BoardItem
 from tests.test_dashboard import REPO
-from tests.test_looks import NODE, ROOT, Served, browser, profile_folder, read, words
+from tests.test_looks import NODE, ROOT, Served, browser, browser_env, profile_folder, read, words
 
 MORE = {"en": "More information", "fa": "توضیحات"}
 OLD = {"en": "Open", "fa": "باز کردن"}
@@ -56,9 +56,9 @@ class BrowserTest(Served):
     def test_it_reads_more_information_fits_and_still_opens_the_tasks_sheet(self):
         cases = [{"look": look, "lang": lang, "width": w, "height": h, "mobile": m}
                  for look in PAGES for lang in ("en", "fa") for w, h, m in self.WIDTHS]
-        with profile_folder() as profile:
+        with browser_env() as env, profile_folder() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_more_information.js"), browser(), self.base, profile, json.dumps(cases)],
-                                  capture_output=True, text=True, timeout=300)
+                                  capture_output=True, text=True, env=env, timeout=300)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
         self.assertEqual(report["errors"], [])

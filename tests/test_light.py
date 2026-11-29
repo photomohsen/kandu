@@ -2,11 +2,10 @@
 import json
 import re
 import subprocess
-import tempfile
 import unittest
 
 from kandu import dashboard
-from tests.test_looks import NODE, ROOT, Served, browser, read, words
+from tests.test_looks import NODE, ROOT, Served, browser, browser_env, profile_folder, read, words
 
 PAGES = dashboard.LOOKS
 
@@ -18,9 +17,9 @@ class LightTabTest(Served):
              {"look": "classic", "width": 1280, "height": 900, "mobile": False}, {"look": "classic-new", "width": 1280, "height": 900, "mobile": False}]
 
     def test_a_burst_reads_the_state_once_hidden_tabs_wait_the_meadow_stays_and_calm_stops_everything(self):
-        with tempfile.TemporaryDirectory() as profile:
+        with browser_env() as env, profile_folder() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_light.js"), browser(), self.base, profile, json.dumps(self.CASES)],
-                                  capture_output=True, text=True, timeout=190)
+                                  capture_output=True, text=True, env=env, timeout=190)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
         self.assertEqual(report["errors"], [])
