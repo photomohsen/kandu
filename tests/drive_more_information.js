@@ -16,12 +16,19 @@ const endpoint = new Promise((resolve, reject) => {
   browser.on("exit", () => reject(new Error(`the browser stopped: ${said}`)));
 });
 let socket, next = 0, session = null;
-const waiting = new Map(), errors = [];
+const waiting = new Map(), listeners = [], errors = [];
 const send = (method, params = {}) => new Promise((resolve, reject) => {
   const id = ++next; waiting.set(id, {resolve, reject});
   socket.send(JSON.stringify({id, method, params, ...(session ? {sessionId: session} : {})}));
 });
+const once = method => new Promise(resolve => listeners.push({method, resolve}));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+// Opens the address and waits until the page has loaded, so what is read next is read from it.
+async function opened(url) {
+  const loaded = once("Page.loadEventFired");
+  await send("Page.navigate", {url});
+  await loaded;
+}
 async function evaluate(expression) {
   const answer = await send("Runtime.evaluate", {expression, awaitPromise: true, returnByValue: true});
   if (answer.exceptionDetails) throw new Error(`${expression}: ${answer.exceptionDetails.exception?.description || answer.exceptionDetails.text}`);
@@ -52,6 +59,7 @@ const SHEET = `(() => ({open: document.getElementById("sheet").open, text: docum
     const message = JSON.parse(data);
     if (message.id && waiting.has(message.id)) { const {resolve, reject} = waiting.get(message.id); waiting.delete(message.id);
       message.error ? reject(new Error(message.error.message)) : resolve(message.result); }
+    for (const listener of listeners.filter(l => l.method === message.method)) { listeners.splice(listeners.indexOf(listener), 1); listener.resolve(message.params); }
     if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
   };
   await new Promise(resolve => { socket.onopen = resolve; });
@@ -62,9 +70,9 @@ const SHEET = `(() => ({open: document.getElementById("sheet").open, text: docum
   for (const c of cases) {
     await send("Network.setCookie", {name: "kandu-look", value: c.look, url: base});
     await send("Emulation.setDeviceMetricsOverride", {width: c.width, height: c.height, deviceScaleFactor: 1, mobile: c.mobile});
-    await send("Page.navigate", {url: base + "/"}); await sleep(600);
+    await opened(base + "/");
     await evaluate(`localStorage.setItem("kandu-language", "${c.lang}"); localStorage.setItem("kandu-tab", "${c.look === "clean" ? "today" : "meadow"}")`);
-    await send("Page.navigate", {url: base + "/"});
+    await opened(base + "/");
     let seen = null;
     for (let i = 0; i < 40; i++) {  // until the asks, and the items that wait, are drawn
       await sleep(250);

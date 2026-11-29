@@ -17,11 +17,12 @@ const endpoint = new Promise((resolve, reject) => {
   browser.on("exit", () => reject(new Error(`the browser stopped: ${said}`)));
 });
 let socket, next = 0, session = null;
-const waiting = new Map(), errors = [];
+const waiting = new Map(), listeners = [], errors = [];
 const send = (method, params = {}) => new Promise((resolve, reject) => {
   const id = ++next; waiting.set(id, {resolve, reject});
   socket.send(JSON.stringify({id, method, params, ...(session ? {sessionId: session} : {})}));
 });
+const once = method => new Promise(resolve => listeners.push({method, resolve}));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function evaluate(expression) {
   const answer = await send("Runtime.evaluate", {expression, awaitPromise: true, returnByValue: true});
@@ -55,9 +56,11 @@ async function ready() {
   fail("the page never drew the state");
 }
 
+// Opens the address and waits until the page has loaded and drawn the state.
 async function load(url) {
+  const loaded = once("Page.loadEventFired");
   await send("Page.navigate", {url});
-  await sleep(300);
+  await loaded;
   await ready();
 }
 
@@ -94,6 +97,7 @@ const CALM_SEEN = `({calm: document.documentElement.dataset.calm === "on",
     const message = JSON.parse(data);
     if (message.id && waiting.has(message.id)) { const {resolve, reject} = waiting.get(message.id); waiting.delete(message.id);
       message.error ? reject(new Error(message.error.message)) : resolve(message.result); }
+    for (const listener of listeners.filter(l => l.method === message.method)) { listeners.splice(listeners.indexOf(listener), 1); listener.resolve(message.params); }
     if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
   };
   await new Promise(resolve => { socket.onopen = resolve; });
@@ -106,7 +110,7 @@ const CALM_SEEN = `({calm: document.documentElement.dataset.calm === "on",
     await send("Network.clearBrowserCookies");
     await send("Network.setCookie", {name: "kandu-look", value: c.look, url: base});
     await send("Emulation.setDeviceMetricsOverride", {width: c.width, height: c.height, deviceScaleFactor: 1, mobile: c.mobile});
-    await send("Page.navigate", {url: base + "/"}); await sleep(300);
+    await load(base + "/");
     await evaluate(`localStorage.clear(); localStorage.setItem("kandu-tab", document.documentElement.dataset.look === "clean" ? "today" : "meadow")`);
     await load(base + "/");
     const seen = {};

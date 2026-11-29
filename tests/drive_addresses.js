@@ -65,7 +65,13 @@ async function seen() {
     history: history.length})`);
 }
 const keep = () => evaluate("window.kept = true; $('toast').hidden = true;");
-const step = async (expression) => { await evaluate(expression); await settled(); return seen(); };
+// The browser tells the page that a sheet closed only at its next frame, which under load can come long after the close:
+// a step waits for that frame, ten seconds at most, so a close from this step is not taken up by the next one.
+const frame = () => evaluate("new Promise(done => { requestAnimationFrame(() => setTimeout(done)); setTimeout(done, 10000); })");
+const step = async (expression) => { await evaluate(expression); await frame(); await settled(); return seen(); };
+// A move through the history reaches the page on popstate, a moment after the call: it waits for that, ten seconds at most.
+const travel = expression =>
+  step(`new Promise(done => { addEventListener("popstate", () => setTimeout(done), {once: true}); setTimeout(done, 10000); ${expression}; })`);
 
 async function open(look, address) {
   await send("Network.clearBrowserCookies");
@@ -112,17 +118,17 @@ async function run() {
     await load(() => send("Page.reload"));
     s.run_reloaded = await seen();
     await keep();
-    s.run_back = await step("history.back()");
-    s.task_back = await step("history.back()");
-    s.task_forward = await step("history.forward()");
+    s.run_back = await travel("history.back()");
+    s.task_back = await travel("history.back()");
+    s.task_forward = await travel("history.forward()");
     s.task_closed = await step('$("sheet").close()');
     s.settings = await step('showTab("settings")');
     s.project = await step(`openSettings(${JSON.stringify(plan.project)})`);
     await load(() => send("Page.reload"));
     s.project_reloaded = await seen();
     await keep();
-    s.project_back = await step("history.back()");
-    s.settings_back = await step("history.back()");
+    s.project_back = await travel("history.back()");
+    s.settings_back = await travel("history.back()");
     for (const each of Object.values(s)) addresses.add(each.address);
     walks[look] = s;
   }

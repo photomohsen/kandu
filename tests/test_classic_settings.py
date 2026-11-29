@@ -3,12 +3,11 @@ on the Work page and on the Settings page. The pop-up is the Kandu Clean look's,
 name among them, and nothing changes until Save."""
 import json
 import subprocess
-import tempfile
 import unittest
 
 from kandu import dashboard
 from tests.test_dashboard import TOKEN
-from tests.test_looks import NODE, ROOT, Served, browser, browser_env, function, line, read, run_js, words
+from tests.test_looks import NODE, ROOT, Served, browser, browser_env, function, line, profile_folder, read, run_js, words
 
 CLEAN = read(dashboard.PAGE)
 FUNCTIONS = ("settingsDraft", "settingsCalls", "mergeOnAsked", "saveStep", "applySettings", "settingControl", "settingsBody",
@@ -78,7 +77,7 @@ class ClassicSettingsBrowserTest(Served):
              {"lang": "en", "width": 390, "height": 844, "mobile": True}, {"lang": "fa", "width": 390, "height": 844, "mobile": True}]
 
     def test_a_click_on_a_project_name_opens_its_settings_over_the_same_page_and_save_changes_them(self):
-        with browser_env() as env, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+        with browser_env() as env, profile_folder() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_classic_settings.js"), browser(), self.base, profile, TOKEN,
                                    json.dumps(self.CASES)], capture_output=True, text=True, env=env, timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

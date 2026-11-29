@@ -4,12 +4,11 @@ state, the "waits for you" badge, the slices' English text, a done task's whole 
 import json
 import re
 import subprocess
-import tempfile
 import unittest
 
 from kandu import dashboard
 from tests.test_dashboard import REPO
-from tests.test_looks import NODE, ROOT, Served, browser, browser_env, function, line, read, words
+from tests.test_looks import NODE, ROOT, Served, browser, browser_env, function, line, profile_folder, read, words
 
 CLEAN = read(dashboard.PAGE)
 # The Kandu Clean sheet's own code, which the Classic look takes as it is.
@@ -73,7 +72,7 @@ class ClassicSheetBrowserTest(Served):
 
     def test_a_click_on_a_task_opens_the_sheet_over_the_same_page_with_what_the_classic_look_showed(self):
         tasks = {"stuck": f"{REPO}#3", "working": f"{REPO}#2", "row": f"{REPO}#1"}
-        with browser_env() as env, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+        with browser_env() as env, profile_folder() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_classic_sheet.js"), browser(), self.base, profile, self.SHOTS,
                                    json.dumps([c | tasks for c in self.CASES])], capture_output=True, text=True, env=env, timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
