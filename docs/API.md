@@ -103,12 +103,12 @@ Reads are open on the bound address. Every `POST` needs `Authorization: Bearer <
 `GET /api/v1/queue`
 ```json
 {"projects": {"website": {"Ready": [{"task": "acme-org/website#13", "title": "Add search",
-  "url": "https://github.com/acme-org/website/issues/13", "by_hand": false, "yours": false, "blockers": []}], "In progress": [],
+  "url": "https://github.com/acme-org/website/issues/13", "by_hand": false, "yours": false, "goals": ["G3"], "blockers": []}], "In progress": [],
   "In review": [{"task": "acme-org/website#14", "title": "Search page", "url": "https://github.com/acme-org/website/issues/14",
-  "by_hand": false, "yours": false, "blockers": [{"task": "acme-org/website#13", "column": "Ready", "slices": []}]}],
+  "by_hand": false, "yours": false, "goals": [], "blockers": [{"task": "acme-org/website#13", "column": "Ready", "slices": []}]}],
   "Needs info": [], "Blocked": [], "Technical debt": []}}, "stale": false}
 ```
-Each task in `Done` has `closed_at`, when its issue closed, mostly by its PR's merge. `by_hand` is true for a task without the `agent` label. `yours` is true for a by-hand task in an open column: not `Done` and not closed, so it waits for the user. A by-hand task also has `goal` and `criteria`: the text of its issue's `## Goal` and `## Acceptance criteria`, from the copy, or `""` when the issue has no such section. A task in `Ready`, `In progress` or `In review` has `blockers`: each open task in its `## Blocked by`, with its `column` on the board, or null. A split one also lists its `slices`, each with its column, and stays open until its last slice closes, as at the merge gate. All of it comes from the copy and the local log.
+Each task in `Done` has `closed_at`, when its issue closed, mostly by its PR's merge. `by_hand` is true for a task without the `agent` label. `yours` is true for a by-hand task in an open column: not `Done` and not closed, so it waits for the user. `goals` lists the goals its issue's `goal:<id>` labels name, as ids without the prefix, such as `["G3"]`, or `[]` when it has none; the labels come from the copy, so one added or removed on GitHub shows after the next sync. A by-hand task also has `goal` and `criteria`: the text of its issue's `## Goal` and `## Acceptance criteria`, from the copy, or `""` when the issue has no such section. A task in `Ready`, `In progress` or `In review` has `blockers`: each open task in its `## Blocked by`, with its `column` on the board, or null. A split one also lists its `slices`, each with its column, and stays open until its last slice closes, as at the merge gate. All of it comes from the copy and the local log.
 `?fresh=1` reads the board now, at most once a minute, and a task that finished or moved does the same. If GitHub fails, the answer is the last good one with `"stale": true`, and the next read waits 5 minutes; with no good one it is a `502`.
 
 `GET /api/v1/boards`

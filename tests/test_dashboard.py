@@ -135,6 +135,51 @@ class ReadTest(Base):
         entry = self.get("/api/v1/queue")[1]["projects"]["website"]["Backlog"][0]
         self.assertEqual((entry["goal"], entry["criteria"]), ("", ""))
 
+    def test_every_task_carries_its_goal_labels_as_ids_from_the_copy(self):
+        self.github.board_items.return_value = [
+            BoardItem(REPO, 1, "t", "u", "Ready", ["agent", "goal:G3"], ""),
+            BoardItem(REPO, 2, "t", "u", "Backlog", ["goal:G0", "bug", "goal:G2"], "## Goal\nPaint the fence.\n"),
+            BoardItem(REPO, 3, "t", "u", "Ready", ["agent", "goals", "goal"], ""),
+        ]
+        projects = self.get("/api/v1/queue")[1]["projects"]["website"]
+        goals = {t["task"]: t["goals"] for column in projects.values() for t in column}
+        self.assertEqual(goals, {f"{REPO}#1": ["G3"], f"{REPO}#2": ["G0", "G2"], f"{REPO}#3": []})
+        self.assertEqual(projects["Backlog"][0]["goal"], "Paint the fence.")  # The by-hand dialog's text stays.
+        self.assertNotIn("goal", projects["Ready"][0])
+        called = {name.split(".")[0] for name, *_ in self.github.mock_calls}
+        self.assertLessEqual(called, {"board_items", "board_version"})  # The copy only, never GitHub.
+
+    def test_a_goal_label_added_or_removed_on_github_shows_after_the_next_sync(self):
+        from types import SimpleNamespace
+        from kandu.mirror import Mirror
+        from kandu.sync import sync
+        from tests.test_mirror import FakeRemote
+        remote, url = FakeRemote(), f"https://github.com/{REPO}/issues/3"
+        remote.items = [BoardItem(REPO, 3, "Task 3", url, "Backlog", ["agent"], "body", item_id="card-3")]
+        remote.issues[3].update(url=url)
+        mirror = Mirror(remote, self.root / "mirror", ACCOUNT, clock=lambda: self.time[0], pause=lambda s: None)
+        board = next(p.board for p in self.config.projects if p.name == "website")
+        synced = SimpleNamespace(projects=[SimpleNamespace(name="website", board=board, repos=[REPO])])
+        self.api.github = mirror
+
+        def goals():
+            self.time[0] += 1000  # past the queue's cache
+            return self.get("/api/v1/queue")[1]["projects"]["website"]["Backlog"][0]["goals"]
+
+        sync(synced, mirror)
+        self.assertEqual(goals(), [])
+        remote.items[0].labels.append("goal:G3")
+        remote.issues[3]["labels"].append("goal:G3")
+        calls = len(remote.calls)
+        self.assertEqual(goals(), [])  # GitHub is not read to serve the queue: the label waits for the sync.
+        self.assertEqual(remote.calls[calls:], [])
+        sync(synced, mirror)
+        self.assertEqual(goals(), ["G3"])
+        remote.items[0].labels.remove("goal:G3")
+        remote.issues[3]["labels"].remove("goal:G3")
+        sync(synced, mirror)
+        self.assertEqual(goals(), [])
+
     def test_the_count_of_what_waits_for_the_user_adds_by_hand_tasks_to_the_marked_ones(self):
         self.github.board_items.return_value = [BoardItem(REPO, 1, "t", "u", "Backlog", [], ""),
                                                 BoardItem(REPO, 2, "t", "u", "Ready", ["agent"], "")]

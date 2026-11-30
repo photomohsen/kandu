@@ -61,10 +61,17 @@ QUEUE_COLUMNS = (DONE, "Backlog", "Ready", "In progress", "In review", "Needs in
 TOOL_DETAIL_KEYS = ("file_path", "path", "pattern", "command")
 MAX_DETAIL = 200
 CARD_KEYS = ("title", "url", "status", "labels", "priority", "kind", "size", "deadline", "closed_at", "item_id")
+GOAL_LABEL_PREFIX = "goal:"  # a label naming a goal an issue serves, such as `goal:G3`
 USER_DECIDES = waits.USER_DECIDES
 WAITS_FOR_BLOCKER = re.compile(r"blocker \S+#\d+ is not merged yet")  # as the merge gate words it
 REASONS_APART = "; "  # how the merge gate joins its reasons in one decision
 ONE_WAY_DOOR = "this is a one-way door"  # as `merge.merge_waits` words it: with the review's questions, all a yes answers
+
+
+def goal_ids(labels):
+    """The goals an issue's `goal:<id>` labels name, as ids without the prefix, in the labels' order."""
+    return [label[len(GOAL_LABEL_PREFIX):] for label in labels
+            if label.startswith(GOAL_LABEL_PREFIX) and len(label) > len(GOAL_LABEL_PREFIX)]
 
 
 def held_by_blockers(reasons):
@@ -714,7 +721,7 @@ class Api:
                 continue  # Accepted: it waits for nobody, and its slices stand for it until the last one closes it.
             # A task without `agent` is the user's to do by hand: shown for a free flight, never worked by Kandu.
             entry = {"task": task, "title": item.title, "url": item.url, "by_hand": item.by_hand,
-                     "yours": item.waits_by_hand}
+                     "yours": item.waits_by_hand, "goals": goal_ids(item.labels)}
             if item.by_hand:  # Its dialog shows what the user is to do, read from the copy: no GitHub call.
                 entry |= {"goal": (tasks.section_text(item.body or "", "Goal") or "").strip(),
                           "criteria": (tasks.section_text(item.body or "", "Acceptance criteria") or "").strip()}
