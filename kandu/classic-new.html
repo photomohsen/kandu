@@ -222,6 +222,11 @@ dialog::backdrop { background:#0000006b; backdrop-filter:blur(2px); }
 .kanduban-mark circle { fill:var(--surface); stroke:var(--ink); stroke-width:1.5; }
 .kanduban-mark text { fill:var(--ink); font:700 11px var(--sans); text-anchor:middle; }
 .kanduban-mark.open circle { fill:#e9b949; }
+.copy-mark rect { stroke-width:1.2; }
+.copy-mark text { font:700 11px var(--sans); text-anchor:middle; }
+.copy-mark.behind rect { fill:#f3d27a; stroke:#8a6512; } .copy-mark.behind text { fill:#4a3505; }
+.copy-mark.wrong rect { fill:#e8836f; stroke:#7a2414; } .copy-mark.wrong text { fill:#3a0d05; }
+.copy-mark.failed rect { fill:var(--surface); stroke:var(--muted); } .copy-mark.failed text { fill:var(--muted); }
 .tgauge-row { display:flex; align-items:center; justify-content:center; height:100%; }  /* the token gauge under a patch's name */
 .flower-number { fill:var(--ink); font:600 13px var(--sans); text-anchor:middle; }
 .meadow-note { fill:var(--ink); font:15px var(--sans); text-anchor:middle; }
@@ -528,7 +533,7 @@ dialog.sheet[open] { display:flex; flex-direction:column; }
   </section>
   <section data-panel="meadow" class="card meadow" hidden><div id="fieldtabs" class="fieldtabs"></div><div id="scene"></div><div id="comb" class="comb"></div><div id="legend" class="legend"></div></section>
   <section data-panel="bazras" class="list" hidden><div id="bazrasreports" class="list"></div></section>
-  <section data-panel="settings" class="list" hidden><div class="setgrid"><div class="card add-open"><div class="set-head"><button id="addopen" class="btn primary small" data-t="add_project" data-hint="add_why"></button><span class="info" data-hint="settings_about">ⓘ</span></div></div><div id="pacesettings" class="card"></div><div id="runtmpsettings" class="card"></div><div id="cleanmerged" class="card"></div><div id="defaultlook" class="card"></div></div><div id="projectsettings" class="card"></div></section>
+  <section data-panel="settings" class="list" hidden><div class="setgrid"><div class="card add-open"><div class="set-head"><button id="addopen" class="btn primary small" data-t="add_project" data-hint="add_why"></button><span class="info" data-hint="settings_about">ⓘ</span></div></div><div id="pacesettings" class="card"></div><div id="runtmpsettings" class="card"></div><div id="cleanmerged" class="card"></div><div id="copiessettings" class="card"></div><div id="defaultlook" class="card"></div></div><div id="projectsettings" class="card"></div></section>
   <section data-panel="days" class="list" hidden>
     <div class="card pad usage"><div class="toolbar"><h2 class="card-title" data-t="usage_title"></h2>
       <div class="usage-range"><select id="usagerange" data-t-attr="aria-label" data-t="usage_title"><option value="today" data-t="range_today"></option><option value="week" data-t="range_week"></option><option value="last7" data-t="range_last7"></option><option value="month" data-t="range_month"></option><option value="custom" data-t="range_custom"></option></select>
@@ -928,6 +933,22 @@ dialog.sheet[open] { display:flex; flex-direction:column; }
   "upstream_task_open": "Open task",
   "upstream_task_made": "A task brings the updates in: it waits on the board",
   "upstream_task_there": "A task for the updates is already open",
+  "copies": "Project copies",
+  "copies_hint": "Each project's copy against GitHub. Every few hours Kandu fetches it and moves a clean copy forward; what it could not move shows beside the project's name on the meadow.",
+  "copies_refresh": "Refresh copies now",
+  "copies_refreshed": "The copies were checked",
+  "copies_every": "every {n} h",
+  "copies_all_fresh": "All copies match GitHub",
+  "copies_some": "{n} copies need a look",
+  "copies_not_checked": "Not checked yet",
+  "copy_behind": "{n} behind GitHub",
+  "copy_ahead": "{n} not pushed",
+  "copy_on": "on {branch}, not {base}",
+  "copy_dirty": "has unsaved changes",
+  "copy_failed": "could not check: {why}",
+  "copy_checked": "checked {ago}",
+  "copy_hours_ago": "{n} h ago",
+  "copy_just_now": "just now",
   "release_version": "Version",
   "release_cut": "Cut a release",
   "release_ask": "Release {to}? Kandu is at {from} now",
@@ -1487,6 +1508,22 @@ dialog.sheet[open] { display:flex; flex-direction:column; }
   "upstream_task_open": "تسک باز",
   "upstream_task_made": "یک تسک به‌روزرسانی‌ها را می‌آورد: روی برد منتظر است",
   "upstream_task_there": "تسکی برای به‌روزرسانی‌ها از قبل باز است",
+  "copies": "نسخه‌های پروژه‌ها",
+  "copies_hint": "نسخه‌ی هر پروژه در برابر GitHub. کندو هر چند ساعت آن را می‌گیرد و نسخه‌ی تمیز را جلو می‌برد؛ آنچه نتوانست جلو ببرد کنار نام پروژه در چمنزار دیده می‌شود.",
+  "copies_refresh": "الان نسخه‌ها را به‌روز کن",
+  "copies_refreshed": "نسخه‌ها بررسی شدند",
+  "copies_every": "هر {n} ساعت",
+  "copies_all_fresh": "همه‌ی نسخه‌ها با GitHub یکی‌اند",
+  "copies_some": "{n} نسخه نیاز به نگاه دارد",
+  "copies_not_checked": "هنوز بررسی نشده",
+  "copy_behind": "{n} کامیت از GitHub عقب",
+  "copy_ahead": "{n} کامیت push نشده",
+  "copy_on": "روی {branch}، نه {base}",
+  "copy_dirty": "تغییر ذخیره‌نشده دارد",
+  "copy_failed": "بررسی نشد: {why}",
+  "copy_checked": "بررسی {ago}",
+  "copy_hours_ago": "{n} ساعت پیش",
+  "copy_just_now": "همین الان",
   "release_version": "نسخه",
   "release_cut": "انتشار نسخهٔ تازه",
   "release_ask": "نسخهٔ {to} منتشر شود؟ کندو الان {from} است",
@@ -1966,6 +2003,8 @@ dialog.sheet[open] { display:flex; flex-direction:column; }
   "this is not the newest version the upgrade notice shows": "این تازه‌ترین نسخه‌ای نیست که خبر به‌روزرسانی نشان می‌دهد",
   "upstream_task_created": "تسک آوردن به‌روزرسانی‌ها ساخته شد",
   "the upstream check is off: turn it on in kandu.yaml": "بررسی مخزن اصلی خاموش است: در kandu.yaml روشنش کن",
+  "the copy check is off: turn it on in kandu.yaml": "بررسی نسخه‌ها خاموش است: در kandu.yaml روشنش کن",
+  "copies_checked": "نسخه‌های پروژه‌ها با GitHub بررسی شدند",
   "no change since the last release: there is nothing to release": "از آخرین انتشار تغییری نیامده: چیزی برای انتشار نیست",
   "the proposal changed since it was shown: look at it again": "پیشنهاد از وقتی نشان داده شد عوض شده: دوباره نگاهش کن",
   "the release command printed no proposal": "فرمان انتشار پیشنهادی نداد",
@@ -2559,6 +2598,44 @@ function kandubanMark(patch) {
     <title>${esc(`${t("open_kanduban")}: ${t("kanduban_hint")}`)}</title><circle r="9"/><text y="4">K</text></g>`;
 }
 
+// How far the project's copies are from GitHub: a small pill beside the Kanduban mark, only while a copy needs a look.
+// Amber: behind, which Kandu could not move forward. Red: commits not pushed, or not on its default branch. Grey: the
+// check failed. The tooltip says each copy's state and when the copies were last checked.
+const COPY_TONES = ["", "failed", "behind", "wrong"];  // the worst copy of a project picks the pill's colour
+
+function copyState(name) {
+  const copies = lastState?.copies, found = copies?.projects?.[name];
+  if (!found) return null;
+  let worst = null;
+  const lines = [];
+  for (const c of found) {
+    const off = !c.error && c.on !== c.branch;
+    const said = c.error ? [t("copy_failed").replace("{why}", c.error)]
+      : [off ? t("copy_on").replace("{branch}", c.on || "—").replace("{base}", c.branch) : "",
+         c.ahead ? t("copy_ahead").replace("{n}", num(c.ahead)) : "", c.behind ? t("copy_behind").replace("{n}", num(c.behind)) : ""].filter(Boolean);
+    if (!said.length) continue;
+    if (c.dirty) said.push(t("copy_dirty"));
+    lines.push(`${found.length > 1 ? `${c.repo}: ` : ""}${said.join(" · ")}`);
+    const tone = c.error ? "failed" : off || c.ahead ? "wrong" : "behind";
+    const label = c.error ? "!" : [c.behind ? `↓${num(c.behind)}` : "", c.ahead ? `↑${num(c.ahead)}` : ""].filter(Boolean).join(" ") || "⎇";
+    if (!worst || COPY_TONES.indexOf(tone) > COPY_TONES.indexOf(worst.tone)) worst = {tone, label};
+  }
+  if (!worst) return null;
+  const ago = copies.checked_at ? ` · ${t("copy_checked").replace("{ago}", copyAgo(copies.checked_at))}` : "";
+  return {...worst, title: `${t("copies")} · ${lines.join(" · ")}${ago}`};
+}
+
+function copyAgo(iso) {
+  const hours = Math.floor((Date.now() - new Date(iso)) / 3600000);
+  return hours < 1 ? t("copy_just_now") : t("copy_hours_ago").replace("{n}", num(hours));
+}
+
+function copyMark(patch) {
+  const state = copyState(patch.name);
+  if (!state) return "";
+  return `<g class="copy-mark ${state.tone}" data-copy-for="${esc(patch.name)}"><title>${esc(state.title)}</title><rect y="-9" height="18" rx="9"/><text y="4">${esc(state.label)}</text></g>`;
+}
+
 function kandubanOf(name) {
   return flights.open.find(f => f.kind === "kanduban" && f.project === name);
 }
@@ -2622,7 +2699,7 @@ function renderScene(state, queue) {
     const middle = patch.x + patch.width / 2;
     const limit = patch.over ? `<title>${esc(`${t("over_limit")} · ${limitText(patch.over)}`)}</title>` : "";
     return `<ellipse class="soil${patch.paused ? " off" : ""}${patch.over ? " over" : ""}" cx="${middle}" cy="${patch.y + patch.height / 2 + 8}" rx="${patch.width / 2}" ry="${patch.height / 2}">${limit}</ellipse>
-      <g class="${patch.paused ? "patch-off" : ""}"><text class="patch-name clickable" data-name="${esc(patch.name)}" data-settings-open="${esc(patch.name)}" x="${middle}" y="${nameY(patch)}"><title>${esc(t("set_open_hint"))}</title>\u2066${esc(patch.name)}\u2069${patch.paused ? ` · <tspan class="patch-paused">${t("project_on_pause")}</tspan>` : ""}${mergeMark(patch)}</text>${flowers}</g>${patchSwitch(patch)}${kandubanMark(patch)}${gaugeUnder(patch)}`;
+      <g class="${patch.paused ? "patch-off" : ""}"><text class="patch-name clickable" data-name="${esc(patch.name)}" data-settings-open="${esc(patch.name)}" x="${middle}" y="${nameY(patch)}"><title>${esc(t("set_open_hint"))}</title>\u2066${esc(patch.name)}\u2069${patch.paused ? ` · <tspan class="patch-paused">${t("project_on_pause")}</tspan>` : ""}${mergeMark(patch)}</text>${flowers}</g>${patchSwitch(patch)}${kandubanMark(patch)}${copyMark(patch)}${gaugeUnder(patch)}`;
   }).join("");
   const bees = (state.workers || []).map((worker, i) => spots[worker.task] ? flight(worker, beeKind(worker.phase), spots[worker.task], {x: home.x, y: home.y + 20}, i) : "").join("")
     + inspectorBee(looking, projects);
@@ -2644,6 +2721,12 @@ function renderScene(state, queue) {
     const b = name.getBBox();
     const mark = [...box.querySelectorAll(".kanduban-mark")].find(g => g.dataset.kandubanFor === name.dataset.name);
     mark?.setAttribute("transform", `translate(${lang === "fa" ? b.x + b.width + 16 : b.x - 16} ${b.y + b.height / 2})`);
+    const pill = [...box.querySelectorAll(".copy-mark")].find(g => g.dataset.copyFor === name.dataset.name);
+    if (pill) {  // beside the Kanduban mark, on the side away from the name; as wide as its text
+      const w = pill.querySelector("text").getBBox().width + 12, rect = pill.querySelector("rect");
+      rect.setAttribute("x", -w / 2); rect.setAttribute("width", w);
+      pill.setAttribute("transform", `translate(${lang === "fa" ? b.x + b.width + 32 + w / 2 : b.x - 32 - w / 2} ${b.y + b.height / 2})`);
+    }
     const toggle = [...box.querySelectorAll(".switch")].find(g => g.dataset.for === name.dataset.name);
     if (!toggle) continue;
     toggle.setAttribute("transform", `translate(${lang === "fa" ? b.x - 28 : b.x + b.width + 28} ${b.y + b.height / 2})`);
@@ -2821,6 +2904,16 @@ function upstreamCard(u) {
     : !u.failed && u.behind ? `<button class="textlink limit-edit" data-upstream-bring>${t("upstream_bring_in")}</button>` : "";
   return `<div class="card stat"><div class="stat-label">${t("upstream")} · <bdi dir="ltr">${esc(u.remote)}/${esc(u.branch)}</bdi></div><div class="stat-value stat-small${u.failed ? " over" : ""}">${esc(said)}</div>
     <small>${esc(note)}<button class="textlink limit-edit" data-upstream-check>${t("upstream_check_now")}</button>${task}</small></div>`;
+}
+
+// Every project's copy against GitHub: how many need a look, when they were checked, and a button that checks now.
+function copiesCard(c) {
+  if (!c) return "";
+  const need = Object.keys(c.projects).filter(copyState).length;
+  const said = !c.checked_at ? t("copies_not_checked") : need ? t("copies_some").replace("{n}", num(need)) : t("copies_all_fresh");
+  const note = [t("copies_every").replace("{n}", num(c.every_hours)), c.checked_at ? t("copy_checked").replace("{ago}", copyAgo(c.checked_at)) : ""].filter(Boolean).join(" · ");
+  return `<h2 class="card-title" title="${esc(t("copies_hint"))}">${t("copies")}</h2><div class="stat-value stat-small${need ? " over" : ""}">${esc(said)}</div>
+    <small>${esc(note)} <button class="textlink limit-edit" data-copies-check>${t("copies_refresh")}</button></small>`;
 }
 
 // A machine's run temporary folder: on, each run there gets its own folder inside it, removed when the run ends.
@@ -3216,7 +3309,7 @@ async function saveTelegram(button) {
 function renderSettings(s) {
   if (tab !== "settings") return;
   const rows = s.project_settings || [];
-  const key = JSON.stringify([lang, rows, s.clean_merged, s.reference_copy, s.default_look, s.refining_way, s.pace, s.parallel?.total, s.machines]);
+  const key = JSON.stringify([lang, rows, s.copies, s.clean_merged, s.reference_copy, s.default_look, s.refining_way, s.pace, s.parallel?.total, s.machines]);
   if (key === renderSettings.key) return;
   renderSettings.key = key;
   const name = p => encodeURIComponent(p.name);
@@ -3241,6 +3334,8 @@ function renderSettings(s) {
   $("cleanmerged").innerHTML = `<label title="${esc(t("clean_merged_hint"))}"><input type="checkbox" data-clean-merged${s.clean_merged ? " checked" : ""}> ${t("clean_merged")}</label><label title="${esc(t("reference_copy_hint"))}"><input type="checkbox" data-reference-copy${s.reference_copy ? " checked" : ""}> ${t("switch_reference_copy")}</label>`;
   $("defaultlook").innerHTML = defaultLookHtml(s.default_look) + refiningWayHtml(s.refining_way);
   $("runtmpsettings").innerHTML = runTmpCard(s.machines || []);
+  $("copiessettings").innerHTML = copiesCard(s.copies);
+  $("copiessettings").hidden = !s.copies;
   const heads = ["setting_pause", "setting_workers", "setting_priority", "setting_tokens", "setting_auto_merge", "setting_frozen", "set_multi_user", "queen_accepts_splits", "queen_answers_one_way", "set_watch_main"];
   $("projectsettings").innerHTML = `<table class="rows"><thead><tr><th>${t("project")}</th>${heads.map(h => `<th class="fit" title="${esc(t(HEAD_HINTS[h] || h))}">${t(h)}</th>`).join("")}<th class="fit"></th></tr></thead><tbody>${body}</tbody></table>`;
 }
@@ -4035,6 +4130,7 @@ document.addEventListener("click", e => {
   if (hit("backup")) { changeBackup(hit("backup")); return; }
   if (hit("run-tmp")) { changeRunTmp(hit("run-tmp")); return; }
   if (hit("release")) { showRelease(); return; }
+  if (hit("copies-check")) { act(hit("copies-check"), "/copies/check").then(answer => { if (answer) toast(t("copies_refreshed")); return refreshState(); }).catch(() => {}); return; }
   if (hit("upstream-check")) { act(hit("upstream-check"), "/upstream/check").then(() => refreshState()).catch(() => {}); return; }
   if (hit("upstream-bring")) { act(hit("upstream-bring"), "/upstream/bring-in").then(answer => { if (answer) toast(t(answer.created ? "upstream_task_made" : "upstream_task_there")); return refreshState(); }).catch(() => {}); return; }
   if (hit("requests")) { act(hit("requests"), `/requests?enabled=${hit("requests").dataset.requests}`).then(() => refreshState()).catch(() => {}); return; }

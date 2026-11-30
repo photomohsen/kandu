@@ -168,6 +168,14 @@ class Upstream:
 
 
 @dataclass
+class Copies:
+    """How far each project's copy is from GitHub (DESIGN §9): fetched and counted every `every_hours`, a clean copy
+    on its default branch moved forward, and the counts shown beside the project's name on the meadow."""
+    enabled: bool = True
+    every_hours: int = 6           # how often the dashboard checks by itself; «Refresh copies now» checks at once
+
+
+@dataclass
 class Refining:
     """The install's refining way (DESIGN §13): one for every project, read by Didban, `/kandu-task` and the
     terminal, and held in code by `kandu.tasks`."""
@@ -293,6 +301,7 @@ class Settings:
     bazras: BazrasSettings = field(default_factory=BazrasSettings)
     backup: Backup = field(default_factory=Backup)
     upstream: Upstream = field(default_factory=Upstream)
+    copies: Copies = field(default_factory=Copies)
     refining: Refining = field(default_factory=Refining)
 
 
@@ -1102,6 +1111,7 @@ def load_config(local_dir=DEFAULT_LOCAL_DIR):
     _check_settings(settings, problems)
     _check_projects(registry.projects, settings, problems)
     _check_upstream(settings, registry.projects, problems)
+    _check_positive(settings.copies.every_hours, "copies.every_hours", problems)
     if problems:
         raise ConfigError(problems)
     for project in registry.projects:

@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import (add, backup, base, bazras, clean, flights, ghlimit, ghmeter, mainred, merge, notify, openprs, queen, questions, remove,
                rename, review, sessions, split, tasks, timer, tries, upstream, version, waits)
+from . import copies as copy_check
 from .config import (DEFAULT_LOCAL_DIR, NOTIFY_EVENTS, PACE_SETTINGS, PROJECT_MODEL_ROLES, REGISTRY_SETTINGS,
                      TECHNICAL_DEBT, ConfigError, Inspect, MODEL, load_config, set_project_model, set_backup, set_clean_merged, set_drop_blockers, set_reference_copy, set_refining_way, set_run_tmp, set_inspect, set_limits, set_pace,
                      set_default_look, set_notify_events, set_parallel, set_project_values, set_show_requests,
@@ -329,6 +330,7 @@ class Api:
         self.restart_kandu = restart
         self.backup_timer = backup_timer
         self.upstream = upstream.Upstream(install_dir)
+        self.copies = copy_check.Copies()
         self.releases = version.Releases(install_dir)
         self.release_command = release or (lambda args: run_release(install_dir, args))
         self._release_lock = threading.Lock()  # one release at a time
@@ -398,6 +400,7 @@ class Api:
             "clean_merged": self.config.settings.supervisor.clean_merged,
             "reference_copy": self.config.settings.supervisor.reference_copy,
             "upstream": self._upstream(),
+            "copies": copy_check.status(self.store, self.config.settings.copies),
             "version_badge": self.releases.status(self.store, self.config.settings.upstream),
             "upgrade": self.releases.upgrade(self.store, self.config.settings.upstream),
             "github_refused": self._github_refused(),
@@ -446,6 +449,18 @@ class Api:
         except Exception:  # A failed read is logged by the tick; anything else must not stop the count.
             pass
         return self.upstream.tick(self.store, settings, now, tell=self._tell)
+
+    def check_copies(self, query):
+        """Fetches every project's copy and counts, now, moving the clean ones forward. A copy that fails is shown."""
+        if not self.config.settings.copies.enabled:
+            raise ApiError(409, "the copy check is off: turn it on in kandu.yaml")
+        self.copies.check(self.config, self.store)
+        return copy_check.status(self.store, self.config.settings.copies)
+
+    def copies_tick(self, now=None):
+        """The dashboard's own clock for the copies: checks when `copies.every_hours` passed since the last check."""
+        self.refresh_config()
+        return self.copies.tick(self.config, self.store, now)
 
     def _tell(self, message):
         """Sends a notification the dashboard's own work found, with the config's notifier as it is now; nothing
@@ -1653,6 +1668,7 @@ ROUTES = [
     ("POST", "/projects/{name}/remove", Api.remove_project),
     ("POST", "/backup", Api.change_backup),
     ("POST", "/upstream/check", Api.check_upstream),
+    ("POST", "/copies/check", Api.check_copies),
     ("POST", "/upstream/bring-in", Api.bring_in_updates),
     ("GET", "/release", Api.release),
     ("POST", "/release", Api.cut_release),
@@ -1840,6 +1856,7 @@ def main():
     bind, port = config.settings.dashboard.bind, config.settings.dashboard.port
     ghmeter.sample_forever()  # the limit as GitHub sees it, beside the calls the meter counts
     upstream.tick_forever(api.upstream_tick)  # does nothing while `upstream.enabled` is off; reads releases daily
+    upstream.tick_forever(api.copies_tick, name="copies")  # does nothing while `copies.enabled` is off
     threading.Thread(target=api.bot.run_forever, daemon=True).start()  # Telegram's buttons; idle without a token
     server = ThreadingHTTPServer((bind, port), make_handler(api))
     print(f"dashboard: http://{bind}:{port}")

@@ -120,6 +120,7 @@ EVENT_FIELDS = {
     "machine_added": ("machine",),
     "upstream_checked": ("remote", "branch", "behind", "ahead"),
     "upstream_check_failed": ("remote", "branch", "reason"),
+    "copies_checked": ("copies",),                          # each project's copies against GitHub, by project
     "release_read": ("repo", "tag", "url"),
     "release_read_failed": ("repo", "reason"),
     "upstream_task_created": TASK_FIELDS + ("url", "behind"),

@@ -80,6 +80,10 @@ upstream:                      # optional; how far this install's main is from t
   project: kandu               # the project in projects.yaml whose repo is this install's own copy:
                                # "Bring in updates" puts one task on its board, worked and merged like any other
 
+copies:                        # optional; each project's copy against GitHub, shown on the meadow (DESIGN §9)
+  enabled: true                # fetches each copy, moves a clean one on its default branch forward (fast-forward only)
+  every_hours: 6               # how often the dashboard checks by itself; "Refresh copies now" checks at once
+
 supervisor:                    # optional; these are the defaults
   wake_every_minutes: 60
   max_cycle_minutes: 50

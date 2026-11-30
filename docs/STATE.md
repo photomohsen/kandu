@@ -125,6 +125,7 @@ state/
 | `backup_changed` | `enabled`, `at`, `destination`, `keep` |
 | `upstream_checked` | `remote`, `branch`, `behind`, `ahead`: the install's `main` counted against the upstream branch |
 | `upstream_check_failed` | `remote`, `branch`, `reason`: git could not fetch or count; the reason holds no password |
+| `copies_checked` | `copies`: by project, one entry per repo with `repo` and either `error` or `branch`, `on`, `behind`, `ahead`, `dirty` and `updated`: each copy fetched from `origin` and counted, a clean one moved forward |
 | `release_read` | `repo`, `tag`, `url`: the upstream's newest release, read once a day for the header's version badge |
 | `release_read_failed` | `repo`, `reason`: GitHub could not say, or the upstream has no release yet |
 | `upgrade_read` | `version`: the user pressed «Mark as read» on the upgrade notice; the newest version it showed is read |

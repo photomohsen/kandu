@@ -249,7 +249,7 @@ class Upstream:
             return f"{repo}#{number}", url, True
 
 
-def tick_forever(tick, stop=None, every=TICK_SECONDS):
+def tick_forever(tick, stop=None, every=TICK_SECONDS, name="upstream"):
     """Calls `tick()` in a background thread until `stop` is set. A tick that raises waits for the next."""
     stop = stop or threading.Event()
 
@@ -260,5 +260,5 @@ def tick_forever(tick, stop=None, every=TICK_SECONDS):
             except Exception:  # The dashboard keeps serving whatever one check did.
                 pass
             stop.wait(every)
-    threading.Thread(target=loop, daemon=True, name="upstream").start()
+    threading.Thread(target=loop, daemon=True, name=name).start()
     return stop
