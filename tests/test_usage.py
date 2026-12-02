@@ -70,11 +70,34 @@ class UsageTest(unittest.TestCase):
     def test_every_way_of_not_reading_it_fails_closed(self):
         for stdout, code in (("", 0), ("[]", 0), ('{"result": null}', 0), (json.dumps({"result": REAL_TEXT}), 1)):
             with claude_returns(stdout, code), self.assertRaises(UsageError):
-                read_usage()
+                read_usage(sleep=lambda _: None)
 
     def test_missing_claude_fails_closed(self):
         with mock.patch("kandu.usage.subprocess.run", side_effect=FileNotFoundError), self.assertRaises(UsageError):
             read_usage()
+
+    def test_an_answer_without_its_limit_lines_is_read_again(self):
+        half = json.dumps({"result": "What's contributing to your usage?\nLast 24h · 3480 requests"})
+        whole = json.dumps({"result": REAL_TEXT})
+        answers = [SimpleNamespace(stdout=half, returncode=0), SimpleNamespace(stdout=whole, returncode=0)]
+        pauses = []
+        with mock.patch("kandu.usage.subprocess.run", side_effect=answers):
+            usage = read_usage(sleep=pauses.append)
+        self.assertEqual((usage.session, usage.week), (28, 93))
+        self.assertEqual(pauses, [10])
+
+    def test_it_stops_after_the_last_attempt(self):
+        half = SimpleNamespace(stdout=json.dumps({"result": "no limits here"}), returncode=0)
+        pauses = []
+        with mock.patch("kandu.usage.subprocess.run", return_value=half) as run, self.assertRaises(UsageError):
+            read_usage(sleep=pauses.append)
+        self.assertEqual((run.call_count, pauses), (3, [10, 10]))
+
+    def test_a_missing_claude_is_not_read_again(self):
+        with mock.patch("kandu.usage.subprocess.run", side_effect=FileNotFoundError) as run, \
+                self.assertRaises(UsageError):
+            read_usage(sleep=lambda _: None)
+        self.assertEqual(run.call_count, 1)
 
     def test_limits_are_reached_at_the_exact_percent(self):
         self.assertIsNone(over_limit(Usage(69, 59), LIMITS))
