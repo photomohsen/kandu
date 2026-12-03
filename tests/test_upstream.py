@@ -15,6 +15,7 @@ from kandu.config import ConfigError, load_config
 from kandu.dashboard import Api, dispatch
 from kandu.github import GitHubError
 from kandu.state import StateStore
+from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "secret-token"
@@ -46,7 +47,7 @@ class Base(unittest.TestCase):
         git(self.root, "clone", "-q", "-o", "upstream", str(self.public), str(self.install))
         local = self.root / "local"
         local.mkdir()
-        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
+        copy_kandu_yaml(local, self.root / "backups")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         self.local = local
         self.store = StateStore(self.root / "state")
@@ -202,7 +203,7 @@ class ScheduleTest(Base):
         self.assertIsNone(self.store.last_event("upstream_checked"))
 
     def make_api_off(self):
-        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", self.local / "kandu.yaml")
+        copy_kandu_yaml(self.local, self.root / "backups")
         self.make_api()
 
 

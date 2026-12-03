@@ -22,6 +22,7 @@ from kandu.dashboard import Api, actions_in, dispatch, make_handler, new_events,
 from kandu.github import BoardItem, GitHubError
 from kandu.state import EVENT_FIELDS, StateStore
 from kandu.tasks import TaskError
+from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "acme-org/website"
@@ -47,7 +48,7 @@ class Base(unittest.TestCase):
         self.root = Path(tmp.name)
         local = self.root / "local"
         local.mkdir()
-        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
+        copy_kandu_yaml(local, self.root / "backups")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         self.config = load_config(local)
         self.store = StateStore(self.root / "state")

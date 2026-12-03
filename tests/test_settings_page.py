@@ -17,6 +17,7 @@ from kandu.dashboard import Api, dispatch
 from kandu.state import StateStore
 from tests import test_tasks_page as tasks
 from tests import test_today as today
+from tests.example_config import copy_kandu_yaml
 from tests.test_today import NODE, QUEUE, ROOT, Page, state
 
 FIELD_LINES = ("const RULE_KEYS = ", "const BAZRAS_KEYS = ", "const RUN_KEYS = ", "const COMMAND_KEYS = ", "const PLACE_KEYS = ",
@@ -612,7 +613,7 @@ class SaveThroughTheApiTest(unittest.TestCase):
         root = Path(tmp.name)
         local = root / "local"
         local.mkdir()
-        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
+        copy_kandu_yaml(local, root / "backups")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         self.store = StateStore(root / "state")
         self.api = Api(load_config(local), self.store, None, root / "logs", TOKEN, timer_on=lambda: True, local_dir=local)

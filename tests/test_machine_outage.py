@@ -8,6 +8,7 @@ from tests.words import words
 from kandu.config import NOTIFY_EVENTS, load_config
 from kandu.dashboard import Api, dispatch
 from kandu.state import StateStore
+from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SINCE = "2026-11-10T08:30:00+01:00"
@@ -34,7 +35,7 @@ class StateTest(unittest.TestCase):
         root = Path(tmp.name)
         local = root / "local"
         local.mkdir()
-        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
+        copy_kandu_yaml(local, root / "backups")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         self.store = StateStore(root / "state")
         self.api = Api(load_config(local), self.store, None, root / "logs", "t", timer_on=lambda: True, local_dir=local)

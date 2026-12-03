@@ -11,6 +11,7 @@ from kandu.config import load_config
 from kandu.dashboard import USER_DECIDES, Api, dispatch, task_statuses
 from kandu.github import BoardItem
 from kandu.state import StateStore
+from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "acme-org/website"
@@ -98,7 +99,7 @@ class ToQueenTest(unittest.TestCase):
         self.root = Path(tmp.name)
         local = self.root / "local"
         local.mkdir()
-        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
+        copy_kandu_yaml(local, self.root / "backups")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         self.store = StateStore(self.root / "state")
         self.github = mock.Mock()
