@@ -118,7 +118,8 @@ def commit_findings(commits, now, ignore=(), is_kandu=lambda sha: False):
     """Returns (findings, Kandu's commits of the last day) from the commits of the last week.
 
     A revert of a Kandu commit is a finding, and so is a commit not from Kandu that changes again a
-    file a Kandu commit changed before it this week: work done twice. `is_kandu` answers for a commit
+    file a Kandu commit changed before it this week: work done twice, one finding per such commit
+    naming the Kandu commits it overlaps (a few, then \"and N more\"). `is_kandu` answers for a commit
     older than the week.
     """
     kandu = [c for c in commits if c.kandu_run]
@@ -133,14 +134,18 @@ def commit_findings(commits, now, ignore=(), is_kandu=lambda sha: False):
     for commit in today:
         if commit.kandu_run or commit.parents > 1 or REVERTS.search(commit.body):
             continue
+        overlaps = []
         for earlier in kandu:
             if earlier.when >= commit.when:
                 continue
             again = sorted(f for f in set(commit.files) & set(earlier.files) if not _ignored(f, ignore))
             if again:
                 shown = ", ".join(again[:5]) + (f" and {len(again) - 5} more" if len(again) > 5 else "")
-                findings.append(Finding("commits", f"{commit.sha[:9]}, not from Kandu, changed again what Kandu's "
-                                                   f"{earlier.sha[:9]} changed: {shown}."))
+                overlaps.append(f"{earlier.sha[:9]} ({shown})")
+        if overlaps:
+            names = "; ".join(overlaps[:3]) + (f"; and {len(overlaps) - 3} more" if len(overlaps) > 3 else "")
+            findings.append(Finding("commits", f"{commit.sha[:9]}, not from Kandu, changed again what Kandu's "
+                                               f"commits changed: {names}."))
     mine = [f"{c.sha[:9]} {c.subject} (Kandu-Run {c.kandu_run})" for c in today if c.kandu_run]
     return findings, mine
 
@@ -160,25 +165,40 @@ def parse_show(text):
     return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
 
 
+def _last_run(host, user, unit, invocation):
+    """The last lines of the failed run's journal at every priority, for the judge alone: the line that names the
+    cause is often not at error priority."""
+    command = ["journalctl", *(["--user"] if user else []), "-q", "--no-pager", "-o", "cat", "-n", str(DETAIL_LINES)]
+    command += [f"_SYSTEMD_INVOCATION_ID={invocation}"] if invocation else ["-u", unit]
+    out = host.run(command)
+    lines = [line for line in out.stdout.splitlines() if line.strip()] if out.returncode == 0 else []
+    return "\n".join(lines[-DETAIL_LINES:])
+
+
 def unit_findings(host, entry):
     user, name = _unit(entry)
     shown = parse_show(host.check([*_systemctl(user), "show", name, "-p", "LoadState", "-p", "ActiveState",
-                                   "-p", "Result", "-p", "Triggers"]))
+                                   "-p", "Result", "-p", "InvocationID", "-p", "Triggers"]))
     if shown.get("LoadState") != "loaded":
         return [Finding("unit", f"{entry} is not loaded on this machine ({shown.get('LoadState', 'unknown')}).")]
     findings = []
     logged = name
+    ran, failed = shown, None
     if name.endswith(".timer"):
         if shown.get("ActiveState") != "active":
             findings.append(Finding("unit", f"{entry} is {shown.get('ActiveState', 'unknown')}, not active."))
         service = shown.get("Triggers", "").split()
         if service:
             logged = service[0]
-            ran = parse_show(host.check([*_systemctl(user), "show", logged, "-p", "Result"]))
+            ran = parse_show(host.check([*_systemctl(user), "show", logged, "-p", "Result", "-p", "InvocationID"]))
             if ran.get("Result", "success") != "success":
-                findings.append(Finding("unit", f"{logged}, started by {entry}, last ended with {ran['Result']}."))
+                failed = Finding("unit", f"{logged}, started by {entry}, last ended with {ran['Result']}.")
+                findings.append(failed)
     elif shown.get("ActiveState") == "failed" or shown.get("Result", "success") != "success":
-        findings.append(Finding("unit", f"{entry} is {shown.get('ActiveState')}, last result {shown.get('Result')}."))
+        failed = Finding("unit", f"{entry} is {shown.get('ActiveState')}, last result {shown.get('Result')}.")
+        findings.append(failed)
+    if failed:
+        failed.detail = _last_run(host, user, logged, ran.get("InvocationID", ""))
     journal = host.run(["journalctl", *(["--user"] if user else []), "-u", logged, "--since=-24h", "-p", "err",
                         "-q", "--no-pager", "-o", "cat"])
     errors = [line for line in journal.stdout.splitlines() if line.strip()] if journal.returncode == 0 else []
