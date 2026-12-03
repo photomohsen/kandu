@@ -11,6 +11,7 @@ from kandu import rename, supervisor
 from kandu.config import load_config
 from kandu.dashboard import Api, dispatch
 from kandu.state import StateStore
+from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "secret-token"
@@ -24,7 +25,7 @@ class Base(unittest.TestCase):
         self.root = Path(tmp.name)
         self.local = self.root / "local"
         self.local.mkdir()
-        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", self.local / "kandu.yaml")
+        copy_kandu_yaml(self.local, self.root / "backups")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", self.local / "projects.yaml")
         self.store = StateStore(self.root / "state")
         self.api = Api(load_config(self.local), self.store, None, self.root / "logs", TOKEN, timer_on=lambda: True,
