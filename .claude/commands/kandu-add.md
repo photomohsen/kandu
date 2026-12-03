@@ -12,7 +12,7 @@ Read `docs/COMMANDS.md`, then add one project to `local/projects.yaml`, in the s
    5. Which board? An existing board may have other column names: map them under `board.columns`. If there is none, should one be created?
    6. The test and local run commands, the `setup` a fresh checkout needs before the tests (such as `npm ci`, with `inputs: [package-lock.json]`; none if the tests run in a fresh checkout as they are), and, if `permissions` in `kandu.yaml` limits the workers, any extra tools they need here (`allowed_tools`).
    7. `direct` or `preview` deploy, and the live URL. Leave the URL out if the live software is behind a login. A deploy that pulls into a live checkout runs `<kandu>/.venv/bin/python -I <kandu>/kandu/pull.py <checkout>`, with Kandu's own path on that machine, never a plain `git pull`, so a conflict leaves the copy as it was.
-   8. Where are its secrets? Store the location only. Which tokens may its tasks use, and what is each for (`task_tokens`)?
+   8. Where are its secrets? Store the location only. Is the file sealed with age (its name ends in `.age`)? Then which identity file opens it (`secrets_identity`)? Which tokens may its tasks use, and what is each for (`task_tokens`)?
    9. Forbidden areas, such as migrations or payments.
    10. Repo rules: CI, PR bots, other people on the repo, and any freeze on merges (`frozen`).
    11. Automatic merge, or approval? Recommend approval until calibration has run.

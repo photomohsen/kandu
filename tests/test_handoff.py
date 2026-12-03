@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from kandu import didban, handoff
+from kandu import didban, handoff, jobcheck
 from kandu.runner import AgentResult, RunnerError
 from kandu.config import ConfigError, DidbanBrain, DidbanConfig
 from kandu.flights import DIDBAN, WAIT_SECONDS, ZANBOURDAR, ZANBOURDAR_FILE, Flights, kanduban_key
@@ -481,6 +481,14 @@ class FakeAgent:
 
 
 UNDER = lambda: SimpleNamespace(session=10, week=10)
+
+
+class SecretFilesTest(unittest.TestCase):
+    def test_a_sealed_secrets_file_and_its_identity_are_never_read_by_a_check(self):
+        sealed = SimpleNamespace(secrets_from="~/p/secrets.env.age", secrets_identity="/k/age.txt")
+        found = jobcheck.secret_files(SimpleNamespace(projects=[sealed]))
+        self.assertIn("~/p/secrets.env.age", found)
+        self.assertIn("//k/age.txt", found)
 
 
 class JobCheckTest(unittest.TestCase):

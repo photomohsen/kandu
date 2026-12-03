@@ -698,10 +698,21 @@ class PausedOnTheDashboardTest(Base):
             self.runner.steps = [PR_OPENED]
             self.sup._work(task)
         token_run, plain_run = self.runner.runs
-        self.assertEqual(token_run.tokens, ("~/projects/website/.env", ["IMAGE_API_KEY"]))
+        self.assertEqual(token_run.tokens, ("~/projects/website/.env", ["IMAGE_API_KEY"], None))
         self.assertIn("IMAGE_API_KEY", token_run.prompt)
         self.assertIsNone(plain_run.tokens)
         self.assertNotIn("IMAGE_API_KEY", plain_run.prompt)
+
+    def test_a_sealed_file_reaches_the_worker_with_its_identity(self):
+        self.config.projects[0].secrets_from = "~/projects/website/secrets.env.age"
+        self.config.projects[0].secrets_identity = "~/.config/age/key.txt"
+        self.github.add(1, labels=("agent", "uses-tokens"))
+        task = read_tasks(self.config, self.github)[0]
+        self.sup.workers[task.key] = {}
+        self.runner.steps = [PR_OPENED]
+        self.sup._work(task)
+        self.assertEqual(self.runner.runs[0].tokens, ("~/projects/website/secrets.env.age", ["IMAGE_API_KEY"],
+                                                      "~/.config/age/key.txt"))
 
     SPEC = ("## Problem\nP-TEXT\n\n## Solution\nSOLUTION-TEXT\n\n## Decisions\n- DECISION-TEXT\n\n"
             "## Reference\nREFERENCE-TEXT\n\n## Out of scope\nOUT-TEXT\n")
@@ -2182,6 +2193,15 @@ class FirstRunTest(Base):
         self.cycle()
         self.assertEqual(self.github.status(1), "Blocked")
 
+
+    def test_secrets_that_cannot_be_read_block_the_task_at_once_naming_the_problem(self):
+        problem = "the age identity ~/.config/age/key.txt cannot be read"
+        self.runner.steps = [AgentResult(is_error=True, problem=problem)]
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertEqual(len(self.runner.runs), 1)
+        self.assertTrue(any(problem in e["reason"] for e in self.decisions("failed")))
+        self.assertFalse(any("key.txt" in comment for comment in self.github.issue_comments))  # it may be public
 
 class ReviewRoundsTest(Base):
     def setUp(self):

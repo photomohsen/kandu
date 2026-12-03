@@ -436,9 +436,7 @@ def judge(config, store, runner, project, result, cwd, run_id, local_dir, now, u
     if cwd is None:
         result.skipped = "no checkout to judge in"
         return
-    denied = list(DENIED)
-    if project.secrets_from:
-        denied.append(f"Read({'/' + project.secrets_from if project.secrets_from.startswith('/') else project.secrets_from})")
+    denied = list(DENIED) + agents.secret_rules(project)
     prompt = judge_prompt(project, result, merged_lately(store, project.name, now), local_dir, now.date().isoformat())
     agent = runner.run_agent(project.machine, cwd, prompt, list(TOOLS), denied, run_id,
                              lambda: False, config.model_for(project, ROLE), schema=SCHEMA)  # a stop lets it finish

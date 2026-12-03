@@ -32,6 +32,9 @@ projects:
       command: npx wrangler deploy
       live_url: https://www.example.com
     secrets_from: ~/projects/website/.env   # location only; values are never copied or logged
+    # A file sealed with age ends in .age and needs the identity that opens it; Kandu decrypts it in memory only:
+    # secrets_from: ~/projects/website/secrets.env.age
+    # secrets_identity: ~/.config/age/website.txt
     task_tokens:                       # the only values a task labelled uses-tokens gets, and what each is for
       IMAGE_API_KEY: "generating images"
     forbidden: ["migrations/", "src/payments/"]

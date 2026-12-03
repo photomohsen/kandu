@@ -340,6 +340,8 @@ def _entry(fields, board):
             entry["deploy"]["live_url"] = fields["live_url"]
     if fields.get("secrets_from"):
         entry["secrets_from"] = fields["secrets_from"]
+    if fields.get("secrets_identity"):  # the age identity of a sealed secrets file: its location only
+        entry["secrets_identity"] = fields["secrets_identity"]
     forbidden = _items(fields.get("forbidden"))
     try:
         numbers = {key: int(fields.get(key, DEFAULTS[key]))

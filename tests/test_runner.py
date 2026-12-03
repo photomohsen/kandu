@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import os
 import shutil
@@ -11,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from kandu import ghmeter
+from tests.agekey import AGE_DIR, NO_AGE, files_holding, make_key, seal, with_age
 from kandu.config import Config, Machine, Project, Setup
 from kandu.runner import (KEPT_CHECKED_OUT, KEPT_NOT_WORKTREE, KEPT_UNCOMMITTED, KEPT_UNPUSHED, REMOVED, Host, LocalWork, Runner,
                           RunnerError, SCOPE_PROBE, Unreachable, child_env, holder_mark, repo_path, scope_name)
@@ -750,7 +752,7 @@ class RunnerTest(GitCase):
         install(self.home / ".local" / "bin" / "claude", "#!/bin/sh\nenv > \"$HOME/claude.env\"\n" + FAKE_CLAUDE.split("\n", 1)[1])
         (self.home / "vars").write_text(text)
         return self.runner.run_agent("box", str(self.home), "p", ["Read"], ["Edit"], "r-1", lambda: False, None,
-                                     (str(self.home / "vars"), names))
+                                     (str(self.home / "vars"), names, None))
 
     def test_a_token_task_gets_only_the_named_tokens(self):
         self.token_agent('A_KEY=one\nexport B_KEY="two"\nC_KEY=\'three\'\r\nOTHER_KEY=hidden\nexport MORE=hidden\n',
@@ -768,6 +770,69 @@ class RunnerTest(GitCase):
     def test_token_values_are_not_on_the_command_line(self):
         self.token_agent("A_KEY=topsecret\n", ["A_KEY"])
         self.assertNotIn("topsecret", (self.home / "claude.args").read_text())
+
+    def sealed_agent(self, text, names, sealed_to=None, identity=None):
+        """A token run whose secrets file is sealed with a throwaway key; `sealed_to` seals it to another one."""
+        install(self.home / ".local" / "bin" / "claude", "#!/bin/sh\nenv > \"$HOME/claude.env\"\n" + FAKE_CLAUDE.split("\n", 1)[1])
+        (self.root / "key").mkdir()
+        own, recipient = make_key(self.root / "key")
+        if sealed_to is not None:
+            (self.root / "other").mkdir()
+            recipient = make_key(self.root / "other")[1]
+        seal(text, recipient, self.home / "vars.age")
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        env = mock.patch.dict(os.environ, {"PATH": with_age(os.environ["PATH"]), "TMPDIR": str(tmp)})
+        with env:
+            return self.runner.run_agent("box", str(self.home), "p", ["Read"], ["Edit"], "r-1", lambda: False, None,
+                                         (str(self.home / "vars.age"), names, str(identity or own)))
+
+    @unittest.skipUnless(AGE_DIR, NO_AGE)
+    def test_a_sealed_file_gives_only_the_named_tokens_and_leaves_no_plaintext(self):
+        result = self.sealed_agent('A_KEY=sealedone\nexport B_KEY="sealedtwo"\nOTHER_KEY=sealedhidden\n',
+                                   ["A_KEY", "B_KEY"])
+        self.assertFalse(result.is_error)
+        seen = (self.home / "claude.env").read_text()
+        self.assertIn("A_KEY=sealedone", seen.splitlines())
+        self.assertIn("B_KEY=sealedtwo", seen.splitlines())
+        self.assertNotIn("sealedhidden", seen)
+        self.assertNotIn("kandu_sealed", seen)  # the decrypted text itself never reaches the agent
+        for value in ("sealedone", "sealedtwo", "sealedhidden"):
+            self.assertEqual(files_holding(self.root, value, skip={self.home / "claude.env"}), [], value)
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+
+    @unittest.skipUnless(AGE_DIR, NO_AGE)
+    def test_a_missing_identity_ends_the_run_naming_it(self):
+        result = self.sealed_agent("A_KEY=sealedone\n", ["A_KEY"], identity=self.root / "nowhere.txt")
+        self.assertTrue(result.is_error)
+        self.assertIn("age identity", result.problem)
+        self.assertIn("nowhere.txt", result.problem)
+        self.assertFalse((self.home / "claude.env").exists())
+
+    @unittest.skipUnless(AGE_DIR, NO_AGE)
+    def test_a_file_that_does_not_decrypt_ends_the_run_without_a_value(self):
+        result = self.sealed_agent("A_KEY=sealedone\n", ["A_KEY"], sealed_to="another key")
+        self.assertTrue(result.is_error)
+        self.assertIn("did not decrypt", result.problem)
+        self.assertIn("vars.age", result.problem)
+        self.assertFalse((self.home / "claude.env").exists())
+        self.assertEqual(files_holding(self.root, "sealedone"), [])
+
+    @unittest.skipUnless(AGE_DIR, NO_AGE)
+    def test_a_deploy_reads_a_sealed_file_in_memory(self):
+        (self.root / "key").mkdir()
+        identity, recipient = make_key(self.root / "key")
+        seal("DEPLOY_KEY=sealeddeploy\n", recipient, self.home / "vars.age")
+        project = dataclasses.replace(self.project(), secrets_from=str(self.home / "vars.age"),
+                                      secrets_identity=str(identity))
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        with mock.patch.dict(os.environ, {"PATH": with_age(os.environ["PATH"]), "TMPDIR": str(tmp)}):
+            code = self.runner.run_command(project, str(self.home), 'echo "$DEPLOY_KEY" > "$HOME/deployed"',
+                                           "deploy-1", secrets=True, scoped=False)
+        self.assertEqual(code, 0)
+        self.assertEqual((self.home / "deployed").read_text(), "sealeddeploy\n")
+        self.assertEqual(files_holding(self.root, "sealeddeploy", skip={self.home / "deployed"}), [])
 
     def test_other_agents_get_no_tokens(self):
         install(self.home / ".local" / "bin" / "claude", "#!/bin/sh\nenv > \"$HOME/claude.env\"\n" + FAKE_CLAUDE.split("\n", 1)[1])

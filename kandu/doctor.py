@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import base
 from .boards import missing_columns, missing_fields
-from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
+from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config, sealed
 from .dashboard import TOKEN_ENV
 from .github import GitHub, GitHubError
 from .privateterms import all_terms
@@ -101,9 +101,10 @@ def check_project(project, runner, github):
                 results.append((FAIL, f"{project.name}: no git copy of {repo} on {project.machine}"))
         present = host.succeeds(["sh", "-c", 'command -v "$1"', "sh", test_tool])
         results.append((OK if present else WARN, f"{project.name}: test tool {test_tool}"))
+        if sealed(project.secrets_from):
+            results.append(check_sealed(project, host))
         for name in project.task_tokens:
-            found = host.succeeds(["grep", "-Eq", rf"^(export +)?{name} *=", host.absolute(project.secrets_from)])
-            results.append((OK if found else FAIL, f"{project.name}: token {name}"))
+            results.append((OK if has_token(project, host, name) else FAIL, f"{project.name}: token {name}"))
     except RunnerError:
         results.append((WARN, f"{project.name}: machine {project.machine} did not answer"))
     if project.base_branch:
@@ -127,6 +128,28 @@ def check_project(project, runner, github):
     level = FAIL if missing else OK
     results.append((level, f"{project.name}: board columns" + (f"; missing: {', '.join(missing)}" if missing else "")))
     return results
+
+
+def check_sealed(project, host):
+    """Whether the project's sealed secrets file decrypts with its identity. Only the exit code is read."""
+    path = host.absolute(project.secrets_from)
+    identity = host.absolute(project.secrets_identity) if project.secrets_identity else None
+    if not identity or not host.succeeds(["test", "-r", identity]):
+        return FAIL, f"{project.name}: the age identity {project.secrets_identity or '(none)'} cannot be read"
+    if not host.succeeds(["sh", "-c", 'age -d -i "$1" "$2" >/dev/null 2>&1', "sh", identity, path]):
+        return FAIL, f"{project.name}: the secrets file {project.secrets_from} does not decrypt with its identity"
+    return OK, f"{project.name}: the secrets file {project.secrets_from} decrypts"
+
+
+def has_token(project, host, name):
+    """Whether the secrets file sets `name`; a sealed one is decrypted into a pipe, and nothing is printed."""
+    pattern = rf"^(export +)?{name} *="
+    if not sealed(project.secrets_from):
+        return host.succeeds(["grep", "-Eq", pattern, host.absolute(project.secrets_from)])
+    if not project.secrets_identity:
+        return False
+    return host.succeeds(["sh", "-c", 'age -d -i "$1" "$2" 2>/dev/null | grep -Eq "$3"', "sh",
+                          host.absolute(project.secrets_identity), host.absolute(project.secrets_from), pattern])
 
 
 def run_checks(config, local_dir, runner, github):

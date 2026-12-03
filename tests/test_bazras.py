@@ -411,6 +411,14 @@ class LookTest(Base):
         runs = [e for e in self.store.events(self.store.today()) if e["type"] == "run_finished"]
         self.assertEqual((runs[0]["role"], runs[0]["task"], runs[0]["project"]), ("bazras", None, self.project.name))
 
+    def test_the_judge_cannot_read_a_sealed_secrets_file_or_its_identity(self):
+        self.project.secrets_from, self.project.secrets_identity = "~/p/secrets.env.age", "/k/age.txt"
+        runner = self.runner(test_code=1)
+        runner.reply = AgentResult(is_error=False, text='{"findings": []}')
+        self.inspect(runner)
+        self.assertIn("Read(~/p/secrets.env.age)", runner.agents[0].denied)
+        self.assertIn("Read(//k/age.txt)", runner.agents[0].denied)
+
     def test_the_judge_runs_on_the_projects_own_model_then_the_global_one(self):
         self.config.settings.claude.models = {"bazras": "global-bazras"}
         for own, expected in (({"bazras": "own-bazras"}, "own-bazras"), ({}, "global-bazras")):

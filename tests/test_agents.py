@@ -103,6 +103,12 @@ class ToolsTest(unittest.TestCase):
         _, denied = agents.worker_tools(project(secrets_from="/s/keys.txt"), "kandu/1-a", RULES)
         self.assertIn("Read(//s/keys.txt)", denied)
 
+    def test_a_limited_worker_cannot_read_a_sealed_file_or_its_identity(self):
+        _, denied = agents.worker_tools(project(secrets_from="~/s/keys.env.age", secrets_identity="/k/age.txt"),
+                                        "kandu/1-a", RULES)
+        self.assertIn("Read(~/s/keys.env.age)", denied)
+        self.assertIn("Read(//k/age.txt)", denied)
+
     def test_rules_are_not_changed_by_a_run(self):
         rules = Rules(allow=["Read"], deny=[])
         agents.worker_tools(project(allowed_tools=["Bash(x)"]), "kandu/1-a", rules)

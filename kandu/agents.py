@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from . import reference, sizing
-from .config import BOARD_FIELDS, DEFAULT_LOCAL_DIR
+from .config import BOARD_FIELDS, DEFAULT_LOCAL_DIR, secret_paths
 from .review import CODE_FENCE
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -118,11 +118,17 @@ def worker_tools(project, branch, rules=None, remote=False, reference=None):
     if rules is None:
         return _limits(None, extra_denied=_forbidden(project) + KANDU_ONLY)
     allowed = _test_tools(project) + project.allowed_tools + _reference_rule(reference)
-    denied = []
-    if project.secrets_from:
-        path = project.secrets_from
-        denied.append(f"Read({'/' + path if path.startswith('/') else path})")
-    return _limits(rules, allowed, denied + _forbidden(project) + KANDU_ONLY, branch, remote)
+    return _limits(rules, allowed, secret_rules(project) + _forbidden(project) + KANDU_ONLY, branch, remote)
+
+
+def read_rule(path):
+    """A Read rule for `path`; an absolute one starts with `//`, as Claude Code writes it."""
+    return f"Read({'/' + path if path.startswith('/') else path})"
+
+
+def secret_rules(project):
+    """Read rules for the project's secrets file and, for a sealed one, its identity: no agent reads these."""
+    return [read_rule(path) for path in secret_paths(project)]
 
 
 def _reference_rule(folder):

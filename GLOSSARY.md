@@ -48,6 +48,7 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Registry** | `local/projects.yaml`; a project not in it is never touched |
 | **Task** | A GitHub issue on a board; only those with the label `agent` enter the loop |
 | **Token task** | An `agent` task labelled `uses-tokens`; its worker gets the project's `task_tokens` |
+| **Sealed secrets file** | A project's `secrets_from` sealed with age, its name ending in `.age`; Kandu opens it in memory with the identity file in `secrets_identity` and never writes its plaintext to disk |
 | **Version** | Kandu's version number, such as `1.0.0`, held in the repo's `VERSION` file; the install reads it and reports it in `GET /state` |
 | **Cut a release** | The dashboard's action, in every look, and Didban's flow that show the next release's proposal, its version and changelog entry, and open the release PR only on the user's yes |
 | **Release** | A new version of Kandu: a PR on the private copy that `kandu.release` opens on the user's yes, with the next `VERSION` and its changelog entry |

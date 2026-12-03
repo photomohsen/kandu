@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import ghmeter, mainred
+from .config import sealed
 from .didban import remote_path
 from .state import usage_from_result
 
@@ -92,6 +93,8 @@ STALE_RUN_FOLDER_MINUTES = 24 * 60  # an older folder whose owner is gone was le
 MAX_REFERENCE_BYTES = 20 * 1024 * 1024  # what the copy of a task's reference may weigh
 SECRET_PREFIX = "KANDU_"
 SETUP_MARK = "kandu-setup"  # in a checkout's git folder: what its last setup was for (`Runner.run_test`)
+SECRETS_PROBLEM = "kandu-secrets: "  # starts the line the shell says when a run's secrets cannot be read
+SEALED_VARIABLE = "kandu_sealed"  # the shell variable, never exported, that holds a sealed file's plaintext
 # What `Runner.clean_task` says of each folder and branch it finds: removed, or why it stays.
 REMOVED = "removed"
 KEPT_UNCOMMITTED = "it has changes that are not committed"
@@ -141,6 +144,7 @@ class AgentResult:
     stopped: bool = False
     session_id: str | None = None  # A broken reply is asked for again in this session.
     ended_earlier: list = field(default_factory=list)  # Runs of the same holder still running before it, now ended.
+    problem: str | None = None  # Why the run could not start, such as secrets that did not open; never a value.
 
 
 class Host:
@@ -264,15 +268,48 @@ def repo_path(project, repo):
     return posixpath.join(project.path, repo.split("/")[1])
 
 
-def tokens_script(path, names):
-    """Shell that exports only `names` from the file at `path`, which is read, never run."""
+def secrets_problem(text):
+    """Shell that says `text` as the reason the run could not start, and ends it. It names a file, never a value."""
+    return f"{{ echo {shlex.quote(SECRETS_PROBLEM + text)} >&2; exit 1; }}"
+
+
+def unseal_script(path, identity):
+    """Shell that decrypts the sealed file at `path` with `identity` into the shell variable SEALED_VARIABLE.
+
+    The plaintext lives only in that variable: it is not exported, and never reaches a file, a temporary one
+    included.
+    """
+    if not identity:
+        return secrets_problem(f"no age identity is set for the sealed secrets file {path}")
+    return (f"[ -r {shlex.quote(identity)} ] || " + secrets_problem(f"the age identity {identity} cannot be read")
+            + f"; {SEALED_VARIABLE}=$(age -d -i {shlex.quote(identity)} {shlex.quote(path)}) || "
+            + secrets_problem(f"the secrets file {path} did not decrypt with the age identity {identity}"))
+
+
+def tokens_script(path, names, identity=None):
+    """Shell that exports only `names` from the secrets file at `path`, which is read, never run. A file sealed with
+    age is decrypted with `identity` in memory (`unseal_script`), and its plaintext is gone before the agent starts."""
     unquote = shlex.quote(r"""s/^"(.*)"$/\1/; s/^'(.*)'$/\1/""")
-    lines = []
+    lines, unsealed = [], sealed(path)
+    if unsealed:
+        lines.append(unseal_script(path, identity))
     for name in names:
         pick = shlex.quote(rf"s/^(export +)?{name} *= *//p")
-        lines.append(f"{name}=$(sed -n -E {pick} {shlex.quote(path)} | tail -n 1 | tr -d '\r' | sed -E {unquote}); "
+        read = (f"printf '%s\\n' \"${SEALED_VARIABLE}\" | sed -n -E {pick}" if unsealed
+                else f"sed -n -E {pick} {shlex.quote(path)}")
+        lines.append(f"{name}=$({read} | tail -n 1 | tr -d '\r' | sed -E {unquote}); "
                      f'[ -n "${name}" ] || {{ echo "token {name} is missing" >&2; exit 1; }}; export {name}')
+    if unsealed:
+        lines.append(f"unset {SEALED_VARIABLE}")
     return "; ".join(lines)
+
+
+def source_script(path, identity=None):
+    """Shell that sets every variable of the secrets file at `path` for the command after it, as a deploy needs. A
+    sealed file is decrypted in memory and its text run from the variable, never from a file."""
+    if not sealed(path):
+        return f"set -a; . {shlex.quote(path)}; set +a"
+    return f'{unseal_script(path, identity)}; set -a; eval "${SEALED_VARIABLE}"; set +a; unset {SEALED_VARIABLE}'
 
 
 def _worktree_dir(path, name):
@@ -573,7 +610,8 @@ class Runner:
         host = self.hosts[project.machine]
         script = command
         if secrets and project.secrets_from:
-            script = f"set -a; . {shlex.quote(host.absolute(project.secrets_from))}; set +a; {command}"
+            identity = host.absolute(project.secrets_identity) if project.secrets_identity else None
+            script = f"{source_script(host.absolute(project.secrets_from), identity)}; {command}"
         unit = scope_name(log_name) if scoped else None
         folder = host.run_folder(unit) if unit else None
         argv = ["sh", "-c", script]
@@ -719,9 +757,11 @@ class Runner:
         stopped, every process it started on the machine ends with it, over
         SSH too. Where the machine's option is on, the run has its own run
         temporary folder, removed when it ends. With no `model`,
-        `claude` picks its own default. `tokens` is (file, names): those
-        values alone reach this process, in its environment. If one is
-        missing the run ends with an error. With a `schema`, `claude` holds the
+        `claude` picks its own default. `tokens` is (file, names, identity):
+        those values alone reach this process, in its environment; a file
+        sealed with age is opened with the identity, in memory. If one is
+        missing the run ends with an error; if a sealed file does not open,
+        `problem` also says why. With a `schema`, `claude` holds the
         reply to that JSON Schema, and the text is the object it returns.
         With `resume`, the prompt goes to that earlier session in `cwd`.
         A `holder` (a task) has one run at a time: a run of it still going on
@@ -739,8 +779,9 @@ class Runner:
                    *(["--json-schema", json.dumps(schema)] if schema else []),
                    *(["--disallowedTools", *denied] if denied else [])]
         if tokens:
-            path, names = tokens
-            script = tokens_script(self.hosts[machine].absolute(path), names)
+            path, names, identity = tokens
+            host = self.hosts[machine]
+            script = tokens_script(host.absolute(path), names, host.absolute(identity) if identity else None)
             command = ["sh", "-c", f'{script}; exec "$@"', "sh", *command]
         self.logs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(self.logs_dir / f"{run_id}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -756,13 +797,15 @@ class Runner:
         threading.Thread(target=self._feed, args=(process, prompt), daemon=True).start()
         threading.Thread(target=self._watch, args=(process, should_stop, stopped, lambda: host.stop_scope(unit)),
                          daemon=True).start()
-        result = None
+        result = problem = None
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as log:
                 for line in process.stdout:
                     log.write(line)
                     log.flush()
                     result = _last_result(line, result)
+                    if line.startswith(SECRETS_PROBLEM):
+                        problem = line.removeprefix(SECRETS_PROBLEM).strip()
             process.wait()
         finally:
             # Ends what the run left behind, and over SSH a stopped run's `claude` at once.
@@ -770,7 +813,7 @@ class Runner:
             if folder:
                 host.remove_run_folder(folder)
         if result is None:
-            return AgentResult(stopped=stopped.is_set(), ended_earlier=ended)
+            return AgentResult(stopped=stopped.is_set(), ended_earlier=ended, problem=problem)
         usage = usage_from_result(result)
         structured = result.get("structured_output")
         text = json.dumps(structured, ensure_ascii=False) if structured is not None else result.get("result") or ""

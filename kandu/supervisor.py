@@ -601,6 +601,9 @@ class Supervisor:
             raise StoppedByUser(f"{role} run {run_id} was stopped by the user")
         if result.stopped:
             self._halt(CUT_OFF)
+        if result.problem:
+            # Secrets that cannot be read stay so until a person fixes them: no later try passes.
+            raise TaskFailed(f"{role} run {run_id} could not start: {result.problem}")
         if result.is_error:
             reason = self._limit()  # A run cut off by a limit is not the task's fault.
             if reason is not None:
@@ -639,7 +642,7 @@ class Supervisor:
         note = queen.note_for(queen.all_events(self.store), task.key)
         blockers = open_blockers(self.github, task.repo, self.github.issue_text(task.repo, task.number))
         project = task.project
-        tokens = (project.secrets_from, list(project.task_tokens)) if task.tokens else None
+        tokens = (project.secrets_from, list(project.task_tokens), project.secrets_identity) if task.tokens else None
         with self._reference(task) as (folder, copied):
             prompt = agents.worker_prompt(task.project, task.repo, task.number, task.branch, run_id,
                                           findings=findings, pr=pr, local_dir=self.local_dir,

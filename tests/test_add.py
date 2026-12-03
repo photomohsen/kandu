@@ -169,6 +169,13 @@ class AddProjectTest(Base):
         setup = self.project().setup
         self.assertEqual((setup.command, setup.inputs), ("npm ci", ["package-lock.json", ".nvmrc"]))
 
+    def test_writes_the_identity_of_a_sealed_secrets_file(self):
+        add.add_project(self.fields(secrets_from="~/code/shop/secrets.env.age", secrets_identity="~/.config/age/shop.txt",
+                                    deploy_task=False), self.github, self.local)
+        project = self.project()
+        self.assertEqual((project.secrets_from, project.secrets_identity),
+                         ("~/code/shop/secrets.env.age", "~/.config/age/shop.txt"))
+
     def test_no_setup_is_written_when_it_is_empty(self):
         add.add_project(self.fields(setup="", deploy_task=False), self.github, self.local)
         self.assertIsNone(self.project().setup)

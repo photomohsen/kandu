@@ -135,6 +135,21 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("not a variable name", problems)
         self.assertIn("say what it is for", problems)
 
+    def test_a_sealed_secrets_file_needs_an_identity(self):
+        self.edit("projects.yaml", lambda d: d["projects"][0].update(secrets_from="~/p/secrets.env.age"))
+        self.assertIn("secrets_identity: needed for a secrets_from that ends in .age", self.problems())
+
+    def test_an_identity_is_only_for_a_sealed_file(self):
+        self.edit("projects.yaml", lambda d: d["projects"][0].update(secrets_identity="~/.config/age/key.txt"))
+        self.assertIn("secrets_identity: only for a secrets_from that ends in .age", self.problems())
+
+    def test_a_sealed_secrets_file_with_its_identity_loads(self):
+        self.edit("projects.yaml", lambda d: d["projects"][0].update(secrets_from="~/p/secrets.env.age",
+                                                                     secrets_identity="~/.config/age/key.txt"))
+        project = load_config(self.local).projects[0]
+        self.assertEqual((project.secrets_from, project.secrets_identity),
+                         ("~/p/secrets.env.age", "~/.config/age/key.txt"))
+
     def test_unknown_machine(self):
         self.edit("projects.yaml", lambda d: d["projects"][1].update(machine="ghost"))
         self.assertIn("unknown machine 'ghost'", self.problems())

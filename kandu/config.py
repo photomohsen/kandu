@@ -265,7 +265,8 @@ class Project:
     setup: Setup | None = None       # run before Kandu runs `test` in a checkout of its own, when that needs it
     deploy: Deploy | None = None
     inspect: Inspect | None = None   # Bazras's daily look; without it, or with it off, Bazras leaves the project alone
-    secrets_from: str | None = None
+    secrets_from: str | None = None  # a dotenv file, or one sealed with age when it ends in `.age`
+    secrets_identity: str | None = None  # the age identity file that opens a sealed `secrets_from`
     task_tokens: dict[str, str] = field(default_factory=dict)  # token name -> what it is for
     forbidden: list[str] = field(default_factory=list)
     repo_rules: str = ""
@@ -340,6 +341,17 @@ class Config:
         if project.auto_merge is not None:
             return project.auto_merge
         return self.settings.supervisor.auto_merge
+
+
+def sealed(secrets_from):
+    """True for a secrets file sealed with age: its name ends in `.age`."""
+    return bool(secrets_from) and secrets_from.endswith(".age")
+
+
+def secret_paths(project):
+    """The files that hold or open a project's secrets: no agent may read them."""
+    return [path for path in (getattr(project, "secrets_from", None), getattr(project, "secrets_identity", None))
+            if path]
 
 
 def _type_name(tp):
@@ -539,6 +551,10 @@ def _check_projects(projects, s, problems):
                             f"written the same way, got {p.path!r}")
         if p.task_tokens and not p.secrets_from:
             problems.append(f"{where}.task_tokens: needs secrets_from, the file they are read from")
+        if sealed(p.secrets_from) and not p.secrets_identity:
+            problems.append(f"{where}.secrets_identity: needed for a secrets_from that ends in .age")
+        if p.secrets_identity and not sealed(p.secrets_from):
+            problems.append(f"{where}.secrets_identity: only for a secrets_from that ends in .age")
         for name, purpose in p.task_tokens.items():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
                 problems.append(f"{where}.task_tokens: not a variable name: {name!r}")

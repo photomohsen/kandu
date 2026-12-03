@@ -9,6 +9,7 @@ import json
 import re
 
 from . import agents
+from .config import secret_paths
 from .didban import REPO_DIR
 from .flights import api_url, reading
 from .usage import UsageError, over_limit, read_usage
@@ -188,10 +189,9 @@ def run(config, store, runner, machine, cwd, job, report, session, where, run_id
 
 
 def secret_files(config):
-    """Kandu's own secrets and each project's, as Read rules: a check reads the brain's files, never these."""
+    """Kandu's own secrets and each project's, a sealed file's identity too, as Read rules: a check reads the
+    brain's files, never these."""
     found = [f"/{REPO_DIR}/local/.env"]
     for project in getattr(config, "projects", ()) or ():
-        secrets = getattr(project, "secrets_from", None)
-        if secrets:
-            found.append("/" + secrets if secrets.startswith("/") else secrets)
+        found += ["/" + path if path.startswith("/") else path for path in secret_paths(project)]
     return found
