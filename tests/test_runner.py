@@ -617,6 +617,12 @@ class RunnerTest(GitCase):
         args = (self.home / "claude.args").read_text().splitlines()
         self.assertEqual(args[args.index("--tools") + 1], "")
 
+    def test_a_run_may_start_in_a_folder_given_as_a_path(self):
+        # A job check hands its folder as a Path: the run once stopped on 'PosixPath' has no 'startswith'.
+        result = self.runner.run_agent("box", self.home, "p", ["Read"], [], "r-1", lambda: False)
+        self.assertEqual(result.text, "the reply")
+        self.assertEqual((self.home / "claude.cwd").read_text().strip(), str(self.home))
+
     def test_with_no_allow_list_the_run_may_do_everything(self):
         self.runner.run_agent("box", str(self.home), "p", None, [], "r-1", lambda: False)
         args = (self.home / "claude.args").read_text().splitlines()

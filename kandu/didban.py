@@ -4,6 +4,7 @@ The role text is public; the details of one setup are read from
 local/didban.yaml at start and passed to the session, never written to the repo.
 """
 import json
+import os
 import shlex
 import signal
 import subprocess
@@ -29,7 +30,8 @@ STATUS = {
 
 
 def remote_path(path):
-    """Quotes a path for a remote shell, keeping a leading `~` meaningful."""
+    """Quotes a path for a remote shell, keeping a leading `~` meaningful. A `Path` is taken as its text."""
+    path = os.fspath(path)
     if path.startswith("~/"):
         return '"$HOME"/' + shlex.quote(path[2:])
     return shlex.quote(path)
