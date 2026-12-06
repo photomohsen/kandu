@@ -15,12 +15,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from kandu import agents, dashboard, merge, notify, queen, questions, review, split, supervisor, tasks
+from kandu import agents, merge, notify, queen, questions, review, split, supervisor, tasks
 from kandu.config import Rules, load_config
 from kandu.flights import Flights, task_key
 from kandu.notify import Notifier
 from kandu.github import BoardItem, GitHubError, is_breaking
-from kandu.runner import AgentResult, LocalWork, RunnerError, Unreachable
+from kandu.runner import WORK_TOOLS, AgentResult, LocalWork, RunnerError, Unreachable
 from kandu.state import StateStore
 from kandu.supervisor import CycleStop, Supervisor, read_tasks
 from kandu.usage import Usage, UsageError
@@ -96,7 +96,12 @@ class FakeGitHub:
         return None if issue is None else {"title": issue.title, "body": issue.body}
 
     def item(self, repo, number):
-        issue = next(i for i in self.items if (i.repo, i.number) == (repo, number))
+        pr = next((p for (r, _), p in self.prs.items() if r == repo and p["number"] == number), None)
+        if pr is not None:
+            return {"kind": "pr", "repo": repo, "title": "A PR", **pr}
+        issue = next((i for i in self.items if (i.repo, i.number) == (repo, number)), None)
+        if issue is None:
+            raise GitHubError(f"no {repo}#{number} in the copy")
         return {"kind": "issue", "repo": repo, "number": number, "title": issue.title, "state": "OPEN",
                 "labels": [{"name": n} for n in issue.labels], "url": issue.url, "body": issue.body, "comments": []}
 
@@ -152,7 +157,6 @@ class FakeGitHub:
 
     def open_pr(self, repo, issue, head=SHA1, state="OPEN"):
         pr = {"number": 7, "state": state, "headRefOid": head, "headRefName": f"kandu/{issue}-task", "labels": [],
-              "baseRefName": self.default_branch(repo),
               "comments": [], "body": "", "files": [{"path": "a.py"}], "url": "u", "isDraft": False, "mergeable": "MERGEABLE", "statusCheckRollup": []}
         self.prs[(repo, issue)] = pr
         return pr
@@ -166,7 +170,7 @@ class FakeGitHub:
             raise GitHubError("Head ref must be a branch")
         self.opened.append((repo, head, base, title, body))
         pr = self.open_pr(repo, issue, self.pushed[(repo, issue)])
-        pr["body"], pr["baseRefName"] = body, base
+        pr["body"] = body
         return pr["number"]
 
     def edit_pr_body(self, repo, number, body):
@@ -238,9 +242,13 @@ class FakeRunner:
         self.on_push = lambda: None
         self.heads_at_merge = {}
         self.failure_names = []  # what the failing test run's log names
+        self.test_output = ""  # what every test run's log holds
 
     def test_failures(self, log_name):
         return list(self.failure_names)
+
+    def log_text(self, log_name):
+        return self.test_output
 
     def merge_base(self, project, repo, directory, branch, base, message, kept=None):
         self.merged.append((directory, base))
@@ -282,13 +290,14 @@ class FakeRunner:
         return 1 if command in self.failing else 0
 
     def run_agent(self, machine, cwd, prompt, allowed, denied, run_id, should_stop, model=None, tokens=None,
-                  schema=None, resume=None, holder=None):
+                  schema=None, resume=None, tools=None, persist=True):
         with self.lock:
             self.running += 1
             self.most_running = max(self.most_running, self.running)
             step = self.steps.pop(0)
         self.runs.append(SimpleNamespace(machine=machine, cwd=cwd, prompt=prompt, allowed=allowed, denied=denied,
-                                         model=model, tokens=tokens, schema=schema, resume=resume, holder=holder))
+                                         model=model, tokens=tokens, schema=schema, resume=resume, tools=tools,
+                                         persist=persist))
         result = step() if callable(step) else step
         with self.lock:
             self.running -= 1
@@ -326,7 +335,7 @@ class Base(unittest.TestCase):
 
     def new_supervisor(self):
         return Supervisor(self.config, self.store, self.github, self.runner, lambda: self.usage, self.local,
-                          now=lambda: self.clock[0])
+                          now=lambda: self.clock[0], logs_dir=self.root / "logs")
 
     def cycle(self):
         self.sup = self.new_supervisor()
@@ -395,96 +404,6 @@ class QueenStepsTest(Base):
         self.assertIn(SHA2, self.runner.runs[2].prompt)
         done = self.events("queen_step_done")[0]
         self.assertEqual((done["action"], done["result"], done["head_sha"]), ("rework", "pushed", SHA2))
-
-    def test_a_rework_that_fails_in_kandus_own_error_until_the_tries_run_out_is_not_taken_again(self):
-        # Seen once: the task's folder could not be cleared, so each cycle took her pending rework again, it failed
-        # within seconds, and she asked the user the same question each time the task stopped.
-        self.github.open_pr(REPO, 1, SHA1)
-        self.sup._carry_out([self.step("rework", note="Rename the helper.")], [])
-        self.runner.prepare_worktree = mock.Mock(side_effect=RunnerError("merge --abort refused"))
-        for _ in range(supervisor.INTERNAL_TRIES):
-            self.runner.steps = [self.reply_none()]
-            self.cycle()
-        self.assertEqual(self.github.status(1), "Blocked")
-        self.assertEqual(self.runner.prepare_worktree.call_count, supervisor.INTERNAL_TRIES)
-        done = self.events("queen_step_done")
-        self.assertEqual([(e["action"], e["result"]) for e in done], [("rework", "failed")])
-        self.assertIn("merge --abort refused", done[0]["summary"])
-        self.assertIsNone(queen.pending_step(queen.all_events(self.store), KEY))
-        self.runner.steps = [self.reply_none(), self.reply_none()]
-        self.cycle()
-        self.assertEqual(self.runner.prepare_worktree.call_count, supervisor.INTERNAL_TRIES)
-        self.assertEqual(self.github.status(1), "Blocked")
-
-    def test_a_rework_that_fails_in_kandus_own_error_once_stays_pending_for_the_next_try(self):
-        self.github.open_pr(REPO, 1, SHA1)
-        self.sup._carry_out([self.step("rework")], [])
-        self.runner.prepare_worktree = mock.Mock(side_effect=RunnerError("a hiccup"))
-        self.runner.steps = [self.reply_none()]
-        self.cycle()
-        self.assertEqual(self.events("queen_step_done"), [])
-        self.assertIsNotNone(queen.pending_step(queen.all_events(self.store), KEY))
-
-    def resolves_and_pushes(self):
-        def step():
-            self.github.prs[(REPO, 1)] |= {"headRefOid": SHA2, "mergeable": "MERGEABLE"}
-            return PR_OPENED
-        return step
-
-    def test_a_rework_on_a_pr_with_no_conflict_merges_nothing(self):
-        self.github.open_pr(REPO, 1, SHA1)
-        self.sup._carry_out([self.step("rework", note="Rename the helper.")], [])
-        self.runner.steps = [self.reply_none(), self.worker_pushes(SHA2), report(SHA2), self.reply_none()]
-        self.cycle()
-        self.assertEqual(self.runner.merged, [])
-        self.assertNotIn("Kandu began merging", self.runner.runs[1].prompt)
-
-    def test_a_rework_on_a_conflicting_pr_leaves_the_merge_open_and_the_worker_resolves_it_and_does_her_order(self):
-        # A worker never runs `git merge`, and an update round already stopped on this head is not run again: her
-        # rework is the only way the base comes in, so Kandu starts that merge for her.
-        self.github.open_pr(REPO, 1, SHA1)["mergeable"] = "CONFLICTING"
-        self.marked(review.update_comment(SHA1))
-        self.runner.conflicts = ["a.py"]
-        self.sup._carry_out([self.step("rework", note="Make the title check read each language's title.")], [])
-        self.runner.steps = [self.reply_none(), self.resolves_and_pushes(), report(SHA2), self.reply_none()]
-        self.cycle()
-        self.assertEqual(self.runner.merged, [("/worktree", "main")])
-        self.assertRegex(self.runner.merge_message, r"^Merge main into kandu/1-task\n\nKandu-Run: \S+$")
-        worker = self.runner.runs[1]
-        self.assertEqual(worker.cwd, "/worktree")
-        self.assertIn("stopped at conflicts in `a.py`", worker.prompt)
-        self.assertIn("Then, in the same round, do this", worker.prompt)
-        self.assertIn("Make the title check read each language's title.", worker.prompt)
-        self.assertNotIn("Change nothing else.", worker.prompt)
-        self.assertIn(SHA2, self.runner.runs[2].prompt)
-        done = self.events("queen_step_done")[0]
-        self.assertEqual((done["result"], done["head_sha"]), ("pushed", SHA2))
-
-    def test_a_rework_on_a_pr_whose_base_merges_cleanly_pushes_the_merge_first(self):
-        self.github.open_pr(REPO, 1, SHA1)["mergeable"] = "CONFLICTING"
-        pushed = []
-        self.runner.on_push = lambda: pushed.append(True)
-        self.sup._carry_out([self.step("rework", note="Rename the helper.")], [])
-        self.runner.steps = [self.reply_none(), self.resolves_and_pushes(), report(SHA2), self.reply_none()]
-        self.cycle()
-        self.assertEqual((self.runner.merged, pushed), ([("/worktree", "main")], [True]))
-        self.assertIn("base_merged", [e["decision"] for e in self.events("decision")])
-        self.assertNotIn("Kandu began merging", self.runner.runs[1].prompt)
-        self.assertIn("Rename the helper.", self.runner.runs[1].prompt)
-
-    def test_a_rework_that_leaves_conflict_markers_blocks_the_task(self):
-        self.github.open_pr(REPO, 1, SHA1)["mergeable"] = "CONFLICTING"
-        self.runner.conflicts = ["a.py"]
-        self.runner.markers = ["a.py"]
-        self.sup._carry_out([self.step("rework")], [])
-        self.runner.steps = [self.reply_none(), self.resolves_and_pushes(), self.reply_none(), self.reply_none()]
-        self.cycle()
-        self.assertEqual(self.github.status(1), "Blocked")
-        self.assertEqual(self.events("queen_step_done")[0]["result"], "markers_left")
-        self.assertEqual(len([r for r in self.runner.runs if r.schema == agents.WORKER_SCHEMA]), 1)
-
-    def marked(self, comment):
-        self.github.prs[(REPO, 1)]["comments"].append({"author": {"login": ACCOUNT}, "body": comment})
 
     def test_a_rework_needs_an_open_pr(self):
         refused, _ = self.sup._carry_out([self.step("rework")], [])
@@ -615,36 +534,6 @@ class QueenStepsTest(Base):
         self.store.record("task_picked", task=KEY, project="website")
         self.assertIsNone(queen.why_no_step(queen.all_events(self.store), KEY, "rework", 1))
 
-    def loop_stopped(self):
-        self.sized(KEY)
-        self.github.open_pr(REPO, 1, SHA1)
-        self.sup._carry_out([self.step("verify")], queen.all_events(self.store))
-        self.store.record("queen_step_done", task=KEY, project="website", action="verify", decided="t",
-                          result="unclear", summary="s", head_sha=SHA1, run_id="r")
-        self.sup._carry_out([self.step("verify")], queen.all_events(self.store))
-        self.assertEqual((len(self.events("loop_stopped")), self.github.status(1)), (1, "Blocked"))
-        self.config.settings.supervisor.queen = False  # her look is not what this is about
-
-    def test_a_task_stopped_for_going_round_and_moved_by_hand_is_the_users_again(self):
-        self.loop_stopped()
-        self.github.statuses[self.github.items[0].url] = "Backlog"
-        self.cycle()
-        self.cycle()
-        events = queen.all_events(self.store)
-        self.assertEqual([e["to"] for e in self.events("user_resumed")], ["Backlog"])
-        self.assertFalse(queen.waits_after_loop(events, KEY))
-        self.assertIsNone(queen.why_no_step(events, KEY, "rework", 1))
-        self.assertEqual(dashboard.task_statuses(events)[KEY]["state"], "fine")
-
-    def test_a_task_stopped_for_going_round_and_moved_by_hand_to_ready_is_picked_again(self):
-        self.loop_stopped()
-        self.github.statuses[self.github.items[0].url] = "Ready"
-        self.runner.steps = [report(SHA1)]
-        self.cycle()
-        self.assertEqual([e["to"] for e in self.events("user_resumed")], ["Ready"])
-        self.assertEqual(len(self.events("task_picked")), 1)
-        self.assertEqual(self.events("review_finished")[0]["head_sha"], SHA1)
-
     def test_what_she_did_reaches_her_next_look(self):
         self.sup._carry_out([self.step("verify", note="Run the tests.")], [])
         steps = queen.steps_on(queen.all_events(self.store), [KEY])
@@ -698,21 +587,10 @@ class PausedOnTheDashboardTest(Base):
             self.runner.steps = [PR_OPENED]
             self.sup._work(task)
         token_run, plain_run = self.runner.runs
-        self.assertEqual(token_run.tokens, ("~/projects/website/.env", ["IMAGE_API_KEY"], None))
+        self.assertEqual(token_run.tokens, ("~/projects/website/.env", ["IMAGE_API_KEY"]))
         self.assertIn("IMAGE_API_KEY", token_run.prompt)
         self.assertIsNone(plain_run.tokens)
         self.assertNotIn("IMAGE_API_KEY", plain_run.prompt)
-
-    def test_a_sealed_file_reaches_the_worker_with_its_identity(self):
-        self.config.projects[0].secrets_from = "~/projects/website/secrets.env.age"
-        self.config.projects[0].secrets_identity = "~/.config/age/key.txt"
-        self.github.add(1, labels=("agent", "uses-tokens"))
-        task = read_tasks(self.config, self.github)[0]
-        self.sup.workers[task.key] = {}
-        self.runner.steps = [PR_OPENED]
-        self.sup._work(task)
-        self.assertEqual(self.runner.runs[0].tokens, ("~/projects/website/secrets.env.age", ["IMAGE_API_KEY"],
-                                                      "~/.config/age/key.txt"))
 
     SPEC = ("## Problem\nP-TEXT\n\n## Solution\nSOLUTION-TEXT\n\n## Decisions\n- DECISION-TEXT\n\n"
             "## Reference\nREFERENCE-TEXT\n\n## Out of scope\nOUT-TEXT\n")
@@ -1146,6 +1024,62 @@ class QueenTest(Base):
         self.cycle()
         self.assertIn("The test needs a fixture.", self.runner.runs[2].prompt)
 
+    def stopped_with_a_pr_and_a_candidate(self, log=True, run=True, result=True):
+        """Task 1 stopped after a worker run, with an open PR; task 2 waits in Backlog."""
+        self.github.statuses[self.github.items[0].url] = "Blocked"
+        self.github.items[0] = replace(self.github.items[0], body="STOPPED-ISSUE-TEXT")
+        self.github.open_pr(REPO, 1)["body"] = "STOPPED-PR-TEXT"
+        self.github.add(2, status="Backlog", body="CANDIDATE-ISSUE-TEXT")
+        if run:
+            self.store.record("run_finished", task=f"{REPO}#1", project="website", run_id="r-worker", role="worker",
+                              models={}, duration_ms=1, is_error=False)
+        self.store.record("task_finished", task=f"{REPO}#1", project="website", outcome="blocked")
+        if log:
+            lines = [{"type": "assistant", "message": "thinking"}]
+            if result:
+                lines.append({"type": "result", "result": "LAST-RUN-RESULT: no fixture"})
+            (self.root / "logs").mkdir()
+            (self.root / "logs" / "r-worker.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+        self.runner.steps = [self.reply()]
+        self.cycle()
+        return self.runner.runs[0].prompt
+
+    def test_her_prompt_holds_the_texts_of_a_candidate_and_of_a_stopped_task(self):
+        prompt = self.stopped_with_a_pr_and_a_candidate()
+        for text in ("CANDIDATE-ISSUE-TEXT", "STOPPED-ISSUE-TEXT", "STOPPED-PR-TEXT", "LAST-RUN-RESULT: no fixture"):
+            self.assertIn(text, prompt)
+
+    def test_her_prompt_says_when_a_stopped_task_s_last_run_log_is_missing(self):
+        prompt = self.stopped_with_a_pr_and_a_candidate(log=False)
+        self.assertIn("The log of run r-worker is missing.", prompt)
+
+    def test_her_prompt_says_when_a_stopped_task_has_no_run_yet(self):
+        prompt = self.stopped_with_a_pr_and_a_candidate(run=False)
+        self.assertIn("The task has no run yet.", prompt)
+
+    def test_her_prompt_says_when_a_stopped_task_s_last_run_left_no_result(self):
+        prompt = self.stopped_with_a_pr_and_a_candidate(result=False)
+        self.assertIn("Run r-worker ended with no result message.", prompt)
+
+    def test_her_prompt_says_when_kandu_cannot_read_a_stopped_task_s_issue(self):
+        read = self.github.item
+
+        def item(repo, number):
+            if number == 1:
+                raise GitHubError("not in the copy")
+            return read(repo, number)
+        with mock.patch.object(self.github, "item", side_effect=item):
+            prompt = self.stopped_with_a_pr_and_a_candidate()
+        self.assertIn(f"Kandu could not read {REPO}#1 from its copy.", prompt)
+        self.assertIn("CANDIDATE-ISSUE-TEXT", prompt)
+
+    def test_her_prompt_still_holds_a_stopped_task_s_issue_when_its_pr_cannot_be_found(self):
+        with mock.patch.object(self.github, "find_pr", side_effect=GitHubError("GitHub is down")):
+            prompt = self.stopped_with_a_pr_and_a_candidate()
+        self.assertIn("STOPPED-ISSUE-TEXT", prompt)
+        self.assertIn("LAST-RUN-RESULT: no fixture", prompt)
+        self.assertNotIn("STOPPED-PR-TEXT", prompt)
+
     def test_her_run_counts_as_a_queen_run_with_no_task(self):
         self.runner.steps = [GAVE_UP, self.reply()]
         self.cycle()
@@ -1153,6 +1087,8 @@ class QueenTest(Base):
         self.assertEqual(len(run), 1)
         self.assertIsNone(run[0]["task"])
         self.assertEqual(self.runner.runs[-1].schema, agents.QUEEN_SCHEMA)
+        self.assertEqual((self.runner.runs[-1].tools, self.runner.runs[-1].persist), ((), False))
+        self.assertEqual((self.runner.runs[0].tools, self.runner.runs[0].persist), (WORK_TOOLS, True))
 
     def test_she_cannot_send_back_what_the_user_stopped(self):
         def user_stops():
@@ -1561,9 +1497,9 @@ class QueenPacesTest(Base):
         self.github.add(1, "Backlog", body="SECRET BODY", priority="High", deadline="2030-01-02")
         self.runner.steps = [self.reply()]
         self.cycle()
-        prompt = self.runner.runs[0].prompt
-        self.assertIn("2030-01-02", prompt)
-        self.assertNotIn("SECRET BODY", prompt)
+        projects = self.runner.runs[0].prompt.split("## Projects\n```json\n", 1)[1].split("\n```", 1)[0]
+        self.assertIn("2030-01-02", projects)
+        self.assertNotIn("SECRET BODY", projects)  # the body comes once, under the candidate's issue
 
     def test_a_hundred_tasks_start_only_as_she_releases_them(self):
         for number in range(1, 101):
@@ -1628,8 +1564,6 @@ class QueenPacesTest(Base):
         self.cycle()
         self.assertEqual(self.runner.runs, [])
         self.assertIn("her daily token limit", self.events("supervisor_slept")[0]["reason"])
-        midnight = (NOW.astimezone() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-        self.assertEqual(self.events("supervisor_slept")[0]["resets"], midnight.isoformat(timespec="seconds"))
 
     def test_she_sees_the_same_backlog_only_once(self):
         self.github.add(1, "Backlog")
@@ -1785,18 +1719,8 @@ class GateTest(Base):
         self.github.items.clear()
         self.cycle()
         self.assertEqual(self.events("supervisor_slept")[0]["reason"], "nothing ready")
-        self.assertIsNone(self.events("supervisor_slept")[0]["resets"])
         self.assertEqual(self.store.read_current()["next_wake"], "2026-10-30T13:00:00+00:00")
         self.assertEqual(self.store.read_current()["usage"], {"session": 10, "week": 10, "session_resets": None, "week_resets": None})
-
-    def test_a_sleep_at_a_usage_limit_says_when_that_limit_resets(self):
-        self.github.items.clear()
-        for usage, resets in ((Usage(99, 10, "2026-10-30T18:20:00+01:00", "2026-11-05T20:00:00+01:00"), "2026-10-30T18:20:00+01:00"),
-                              (Usage(10, 100, "2026-10-30T18:20:00+01:00", "2026-11-05T20:00:00+01:00"), "2026-11-05T20:00:00+01:00"),
-                              (Usage(10, 100), None)):
-            self.usage = usage
-            self.cycle()
-            self.assertEqual(self.events("supervisor_slept")[-1]["resets"], resets)
 
     def test_the_snapshot_says_when_each_limit_resets(self):
         self.github.items.clear()
@@ -1996,20 +1920,6 @@ class FirstRunTest(Base):
         self.assertEqual([e["reason"] for e in settles], ["Kandu merged GitHub's head abc into the folder's def"])
         self.assertEqual(self.github.status(1), "In review")
 
-    def test_an_earlier_run_of_the_task_still_going_is_ended_and_logged(self):
-        worker = self.worker_makes_pr()
-        def left_one():
-            result = ok(worker())
-            result.ended_earlier = ["kandu-h0123-r-old-1a2b3c4d"]
-            return result
-        self.runner.steps = [left_one, report(SHA1)]
-        self.cycle()
-        self.assertEqual(self.runner.runs[0].holder, f"{REPO}#1")
-        ended = [e for e in self.events("decision") if e["decision"] == "earlier_run_ended"]
-        self.assertEqual(len(ended), 1)
-        self.assertIn("kandu-h0123-r-old-1a2b3c4d", ended[0]["reason"])
-        self.assertEqual(self.github.status(1), "In review")
-
     def test_unpushed_work_in_the_folder_stops_the_task_with_a_plain_message(self):
         message = "The task's folder has a merge left unfinished and 1 commit(s) that are not on GitHub."
         self.runner.prepare_worktree = mock.Mock(side_effect=LocalWork(message))
@@ -2194,15 +2104,6 @@ class FirstRunTest(Base):
         self.assertEqual(self.github.status(1), "Blocked")
 
 
-    def test_secrets_that_cannot_be_read_block_the_task_at_once_naming_the_problem(self):
-        problem = "the age identity ~/.config/age/key.txt cannot be read"
-        self.runner.steps = [AgentResult(is_error=True, problem=problem)]
-        self.cycle()
-        self.assertEqual(self.github.status(1), "Blocked")
-        self.assertEqual(len(self.runner.runs), 1)
-        self.assertTrue(any(problem in e["reason"] for e in self.decisions("failed")))
-        self.assertFalse(any("key.txt" in comment for comment in self.github.issue_comments))  # it may be public
-
 class ReviewRoundsTest(Base):
     def setUp(self):
         super().setUp()
@@ -2232,29 +2133,22 @@ class ReviewRoundsTest(Base):
         found = [e["reason"] for e in self.events("decision") if e["decision"] == "round_no_commit"]
         self.assertEqual(found[:1], ["fix round 1: the API key is missing"])
 
-    def stuck_then_sent_back(self, by_hand=False):
-        """A fix round pushes nothing and blocks the task; then the user presses «Back to work», or moves its card
-        out of `Blocked` by hand, which the next board read takes as the same resume."""
+    def stuck_then_sent_back(self):
+        """A fix round pushes nothing and blocks the task; then the user presses «Back to work»."""
         self.runner.steps = [self.worker_makes_pr(), report(SHA1, [BLOCKER]),
                              lambda: '{"status": "blocked", "reason": "waits for another PR"}']
         self.cycle()
         self.assertEqual(self.github.status(1), "Blocked")
         self.github.statuses[self.github.items[0].url] = "Ready"
-        if not by_hand:
-            self.store.record("user_resumed", task=f"{REPO}#1", project="website", to="Ready")
+        self.store.record("user_resumed", task=f"{REPO}#1", project="website", to="Ready")
 
     def test_back_to_work_after_a_round_that_pushed_nothing_runs_one_more_fix_round(self):
-        for by_hand in (False, True):
-            with self.subTest(by_hand=by_hand):
-                self.setUp()
-                self.stuck_then_sent_back(by_hand)
-                self.runner.steps = [self.worker_pushes(SHA2),
-                                     report(SHA2, earlier=[{"n": 1, "result": "fixed", "body": "ok"}])]
-                self.cycle()
-                self.assertIn("This breaks.", self.runner.runs[3].prompt)
-                self.assertEqual([e["head_sha"] for e in self.events("review_finished")], [SHA1, SHA2])
-                self.assertNotEqual(self.github.status(1), "Blocked")
-                self.assertEqual(len(self.events("user_resumed")), 1)
+        self.stuck_then_sent_back()
+        self.runner.steps = [self.worker_pushes(SHA2), report(SHA2, earlier=[{"n": 1, "result": "fixed", "body": "ok"}])]
+        self.cycle()
+        self.assertIn("This breaks.", self.runner.runs[3].prompt)
+        self.assertEqual([e["head_sha"] for e in self.events("review_finished")], [SHA1, SHA2])
+        self.assertNotEqual(self.github.status(1), "Blocked")
 
     def test_that_round_pushing_nothing_again_blocks_the_task_until_the_next_back_to_work(self):
         self.stuck_then_sent_back()
@@ -2262,19 +2156,10 @@ class ReviewRoundsTest(Base):
         self.cycle()
         self.assertEqual(len(self.runner.runs), 4)
         self.assertEqual(self.github.status(1), "Blocked")
-        # Kandu's own move out of `Blocked` is no resume: no worker runs again on that head.
         self.github.statuses[self.github.items[0].url] = "Ready"
-        self.store.record("queen_decided", task=f"{REPO}#1", project="website", action="retry", note="Again.")
         self.cycle()
-        self.assertEqual(len(self.runner.runs), 4)
+        self.assertEqual(len(self.runner.runs), 4)  # no resume since: no worker runs again on that head
         self.assertEqual(self.github.status(1), "Blocked")
-        self.assertEqual(len(self.events("user_resumed")), 1)
-        # A hand move is the next «Back to work»: one more fix round.
-        self.github.statuses[self.github.items[0].url] = "Ready"
-        self.runner.steps = [lambda: '{"status": "blocked", "reason": "still waits"}']
-        self.cycle()
-        self.assertEqual(len(self.runner.runs), 5)
-        self.assertEqual(len(self.events("user_resumed")), 2)
 
     def test_a_fix_round_may_replace_the_description(self):
         def fixes_the_text():
@@ -2511,6 +2396,31 @@ class ReviewRoundsTest(Base):
         self.assertIn("1. It stops", self.runner.runs[1].prompt)
         self.assertIn("- It stops: met", self.comments()[-1]["body"])
 
+    def review_test_events(self):
+        return [(e["type"], e["head_sha"]) for kind in ("tests_passed", "tests_failed") for e in self.events(kind)
+                if e.get("stage") == merge.REVIEW_STAGE]
+
+    def test_a_passing_head_gives_the_reviewer_a_pass(self):
+        self.runner.steps = [self.worker_makes_pr(), report(SHA1)]
+        self.cycle()
+        prompt = self.runner.runs[1].prompt
+        self.assertIn("## Tests on this head", prompt)
+        self.assertIn("They passed.", prompt)
+        self.assertNotIn("They failed.", prompt)
+        self.assertEqual(self.review_test_events(), [("tests_passed", SHA1)])
+
+    def test_a_failing_head_gives_the_reviewer_the_end_of_its_output(self):
+        self.runner.failing = {"npm test"}
+        end = "E" * agents.TEST_TAIL_CHARS
+        self.runner.test_output = "START" + end
+        self.runner.steps = [self.worker_makes_pr(), report(SHA1)]
+        self.cycle()
+        prompt = self.runner.runs[1].prompt
+        self.assertIn("They failed.", prompt)
+        self.assertIn(f"```\n{end}\n```", prompt)
+        self.assertNotIn("START", prompt)
+        self.assertEqual(self.review_test_events(), [("tests_failed", SHA1)])
+
     def test_a_finding_outside_the_pr_is_dropped_and_logged(self):
         self.runner.steps = [self.worker_makes_pr(), report(SHA1, [NOTE | {"path": "elsewhere.py"}])]
         self.cycle()
@@ -2629,6 +2539,7 @@ class MergeTest(Base):
         self.runner.steps = [report(SHA1), self.PASS]
         self.cycle()
         self.assertEqual(self.github.merges, [SHA1])
+        # the run before review only: the merge gate trusts its pass
         self.assertEqual(self.runner.commands, [("npm test", False), (self.deploy, True)])
         self.assertEqual(self.github.status(1), "Done")
 
@@ -2637,6 +2548,7 @@ class MergeTest(Base):
         self.runner.steps = [report(SHA1)]
         self.cycle()
         self.assertEqual(self.github.merges, [SHA1])
+        # the run before review only: the merge gate trusts its pass
         self.assertEqual(self.runner.commands, [("npm test", False), (self.deploy, True)])
         self.assertEqual(self.github.status(1), "Done")
 
@@ -2984,24 +2896,31 @@ class MergeTest(Base):
         self.assertEqual(self.github.merges, [])
 
     def test_the_users_yes_still_needs_the_tests(self):
+        self.runner.failing = {"npm test"}
         self.waits("one-way", report(SHA1, door="one-way"))
         self.approve()
-        self.runner.failing = {"npm test"}
         self.cycle()
         self.assertEqual(self.github.merges, [])
         self.assertIn("tests fail", self.events("decision")[-1]["reason"])
 
     def cycle_while_testing(self, project):
-        """One cycle while another PR's merge test of `project` is going."""
+        """One cycle in which another PR's merge test of `project` starts once the review has begun, after the
+        review's own test run."""
         self.sup = self.new_supervisor()
-        self.sup._test_locks[project].acquire()
+        lock, step = self.sup._test_locks[project], self.runner.steps[0]
+
+        def review():
+            lock.acquire()
+            return step() if callable(step) else step
+        self.runner.steps[0] = review
         return self.sup.cycle()
 
     def test_a_pr_waits_while_another_merge_test_of_its_project_runs(self):
+        self.runner.failing = {"npm test"}  # the run before review fails, so the gate has its own run to make
         self.runner.steps = [report(SHA1)]
         self.cycle_while_testing("website")
         self.assertEqual(self.github.merges, [])
-        self.assertNotIn("npm test", [c for c, _ in self.runner.commands])
+        self.assertEqual([c for c, _ in self.runner.commands].count("npm test"), 1)  # only the run before review
         reason = self.events("decision")[-1]["reason"]
         self.assertIn("another merge test of this project is running", reason)
         self.assertNotIn("tests fail", reason)
@@ -3028,9 +2947,38 @@ class MergeTest(Base):
         for _ in range(5):
             self.cycle()
         runs = [c for c in self.runner.commands if c[0] == "npm test"]
-        self.assertEqual(len(runs), 2)
+        self.assertEqual(len(runs), merge.TEST_TRIES)  # the failed run before review is one of the gate's tries
         self.assertEqual(self.github.merges, [])
         self.assertEqual(self.events("decision")[-1]["reason"], merge.TESTS_WAIT)
+
+    def test_a_head_that_passed_before_review_merges_with_no_second_test_run(self):
+        self.runner.steps = [report(SHA1)]
+        self.cycle()
+        self.cycle()
+        self.assertEqual(self.github.merges, [SHA1])
+        self.assertEqual(len([c for c in self.runner.commands if c[0] == "npm test"]), 1)
+        self.assertEqual([e["stage"] for e in self.events("tests_passed")], [merge.REVIEW_STAGE])
+
+    def test_a_head_that_failed_before_review_and_once_in_the_gate_waits_for_the_user(self):
+        self.runner.failing = {"npm test"}
+        self.runner.steps = [report(SHA1)]
+        for _ in range(4):
+            self.cycle()
+        stages = [e["stage"] for e in self.events("tests_failed")]
+        self.assertEqual(stages, [merge.REVIEW_STAGE, "merge"])
+        self.assertEqual(self.github.merges, [])
+        self.assertEqual(self.events("decision")[-1]["reason"], merge.TESTS_WAIT)
+
+    def test_a_new_commit_after_a_pass_before_review_is_tested_in_the_gate(self):
+        def fixes():
+            self.github.prs[(REPO, 1)]["headRefOid"] = SHA2
+            return '{"status": "pushed"}'
+        self.runner.steps = [report(SHA1, [BLOCKER]), fixes, report(SHA2, earlier=[{"n": 1, "result": "fixed", "body": "ok"}])]
+        self.cycle()
+        self.cycle()
+        passed = [(e["head_sha"], e["stage"]) for e in self.events("tests_passed")]
+        self.assertEqual(passed, [(SHA1, merge.REVIEW_STAGE), (SHA2, "merge")])
+        self.assertEqual(self.github.merges, [SHA2])
 
     def fail_twice(self):
         self.runner.failing = {"npm test"}
@@ -3062,22 +3010,20 @@ class MergeTest(Base):
         self.assertEqual(refused, [])
 
     def test_the_gate_logs_each_run_of_the_tests_on_a_head(self):
+        self.runner.failing = {"npm test"}  # before review too: a head that passed then is not tested again
         self.waits("one-way", report(SHA1, door="one-way"))
         self.approve()
-        self.runner.failing = {"npm test"}
-        self.cycle()
-        self.assertEqual(self.events("tests_failed")[-1]["head_sha"], SHA1)
         self.runner.failing = set()
         self.cycle()
-        self.assertEqual(self.events("tests_passed")[-1]["head_sha"], SHA1)
+        self.assertEqual([(e["head_sha"], e["stage"]) for e in self.events("tests_failed")], [(SHA1, merge.REVIEW_STAGE)])
+        self.assertEqual([(e["head_sha"], e["stage"]) for e in self.events("tests_passed")], [(SHA1, "merge")])
 
     def test_a_test_again_request_makes_the_next_cycle_run_the_tests_on_a_waiting_head(self):
+        self.runner.failing = {"npm test"}
         self.waits("one-way", report(SHA1, door="one-way"))
         self.approve()
-        self.runner.failing = {"npm test"}
         self.cycle()
-        self.cycle()
-        self.assertEqual(len(self.events("tests_failed")), 2)
+        self.assertEqual(len(self.events("tests_failed")), 2)  # the run before review, then the gate's
         self.cycle()
         self.assertEqual(len(self.events("tests_failed")), 2)  # waiting: nothing runs
         self.store.record("tests_again_requested", task=f"{REPO}#1", project="website", head_sha=SHA1)
@@ -3704,186 +3650,6 @@ class MergedInAnyColumnTest(Base):
         self.card("Ready", issue_open=False)
         self.cycle()
         self.assertEqual(self.events("card_stuck"), [])
-
-
-class HandMoveTest(Base):
-    """A stopped task's card moved out of `Blocked` or `Needs info` outside Kandu is the user's resume, as Send back."""
-
-    def stopped(self, outcome="blocked", column="Blocked"):
-        self.github.add(1, status=column)
-        self.sized(KEY)
-        self.store.record("task_finished", task=KEY, project="website", outcome=outcome)
-
-    def move(self, column):
-        self.github.statuses[self.github.items[0].url] = column
-
-    def resumes(self):
-        return [e["to"] for e in self.events("user_resumed")]
-
-    def test_a_card_moved_by_hand_to_backlog_is_the_users_resume_once_and_the_dashboard_shows_it_not_stuck(self):
-        for outcome, column in (("blocked", "Blocked"), ("needs_info", "Needs info")):
-            with self.subTest(outcome=outcome):
-                self.setUp()
-                self.stopped(outcome, column)
-                self.assertEqual(dashboard.task_statuses(queen.all_events(self.store))[KEY]["state"], "stuck")
-                self.move("Backlog")
-                self.cycle()
-                self.cycle()  # a later board read of the same move records nothing again
-                self.assertEqual(self.resumes(), ["Backlog"])
-                events = queen.all_events(self.store)
-                self.assertEqual(dashboard.task_statuses(events)[KEY]["state"], "fine")
-                self.assertFalse(dashboard.flower_marks(self.store)[KEY]["yours"])
-
-    def test_a_card_moved_by_hand_to_ready_or_in_progress_is_resumed_with_that_column_and_worked(self):
-        for column in ("Ready", "In progress"):
-            with self.subTest(column=column):
-                self.setUp()
-                self.stopped()
-                self.move(column)
-                self.runner.steps = [GAVE_UP]
-                self.cycle()
-                self.assertEqual(self.resumes(), [column])
-                self.assertEqual(len(self.events("task_picked")), 1)
-                self.cycle()  # stopped again, by Kandu: its own move back to `Blocked` is no resume
-                self.assertEqual(self.resumes(), [column])
-
-    def test_a_card_still_stopped_moved_to_done_or_whose_issue_is_closed_records_nothing(self):
-        for column, open_issue in (("Blocked", True), ("Done", True), ("Ready", False), ("Backlog", False)):
-            with self.subTest(column=column, open_issue=open_issue):
-                self.setUp()
-                self.stopped()
-                self.move(column)
-                if not open_issue:
-                    self.github.open_issues.discard((REPO, 1))
-                self.cycle()
-                self.assertEqual(self.resumes(), [])
-                self.assertEqual(self.runner.runs, [])
-
-    def test_a_card_of_a_task_that_is_not_stopped_records_nothing(self):
-        for outcome in (None, "stopped_by_user"):
-            with self.subTest(outcome=outcome):
-                self.setUp()
-                self.github.add(1, status="Backlog")
-                if outcome is not None:
-                    self.store.record("task_finished", task=KEY, project="website", outcome=outcome)
-                self.cycle()
-                self.assertEqual(self.resumes(), [])
-
-    def test_send_back_is_recorded_once_and_the_board_read_after_it_adds_nothing(self):
-        self.stopped()
-        self.move("Ready")  # the dashboard's Send back: the card moves and the resume is recorded
-        self.store.record("user_resumed", task=KEY, project="website", to="Ready")
-        self.runner.steps = [GAVE_UP]
-        self.cycle()
-        self.assertEqual(self.resumes(), ["Ready"])
-
-    def test_the_queens_own_move_out_of_blocked_is_no_hand_move(self):
-        self.config.settings.supervisor.queen = True
-        self.stopped()
-        refused, _ = self.sup._carry_out([{"task": KEY, "action": "retry", "note": "Try again."}],
-                                         queen.all_events(self.store))
-        self.assertEqual((refused, self.github.status(1)), ([], "Ready"))
-        self.config.settings.supervisor.queen = False
-        self.runner.steps = [GAVE_UP]
-        self.cycle()
-        self.assertEqual(self.resumes(), [])
-
-    def test_the_queens_own_rework_not_yet_picked_is_no_hand_move(self):
-        self.config.settings.supervisor.queen = True
-        self.stopped()
-        self.github.open_pr(REPO, 1, SHA1)
-        refused, _ = self.sup._carry_out([{"task": KEY, "action": "rework", "note": "Rename the helper."}],
-                                         queen.all_events(self.store))
-        self.assertEqual((refused, self.github.status(1)), ([], "In progress"))
-        self.config.settings.supervisor.queen = False
-        self.runner.down.add("server")  # no worker picks the task in this cycle: the next board read sees her move
-        self.assertEqual(self.cycle(), "waiting for a machine")
-        self.assertEqual(self.runner.runs, [])
-        self.assertEqual(self.resumes(), [])
-
-    # Every stopped task Send back resumes: also one that failed, whose sizing failed or whose PR was closed.
-    ENDS = (("failed", "Blocked"), ("sizing_failed", "Needs info"), ("pr_closed", "Blocked"))
-
-    def ended(self, outcome, column):
-        """A task Kandu stopped with this outcome, its card in `column`; one whose sizing failed has no size."""
-        self.github.add(1, status=column)
-        if outcome != "sizing_failed":
-            self.sized(KEY)
-        if outcome == "pr_closed":
-            self.github.open_pr(REPO, 1, SHA1)
-            self.github.prs[(REPO, 1)]["state"] = "CLOSED"
-        self.store.record("task_finished", task=KEY, project="website", outcome=outcome)
-
-    def test_a_task_that_failed_or_whose_sizing_failed_or_pr_closed_moved_by_hand_is_resumed_once(self):
-        for outcome, column in self.ENDS:
-            for to in ("Backlog", "Ready", "In progress"):
-                with self.subTest(outcome=outcome, to=to):
-                    self.setUp()
-                    self.ended(outcome, column)
-                    self.move(to)
-                    self.runner.down.add("server")  # no agent runs: this is about the board read alone
-                    self.cycle()
-                    self.cycle()  # a later board read of the same move records nothing again
-                    self.assertEqual(self.resumes(), [to])
-                    events = queen.all_events(self.store)
-                    self.assertEqual(dashboard.task_statuses(events)[KEY]["state"], "fine")
-                    self.assertFalse(dashboard.flower_marks(self.store)[KEY]["yours"])
-
-    def test_a_task_that_failed_or_whose_sizing_failed_or_pr_closed_records_nothing_where_send_back_would_not(self):
-        for outcome, column in self.ENDS:
-            for to, open_issue in ((column, True), ("Done", True), ("Ready", False), ("Backlog", False)):
-                with self.subTest(outcome=outcome, to=to, open_issue=open_issue):
-                    self.setUp()
-                    self.ended(outcome, column)
-                    self.move(to)
-                    if not open_issue:
-                        self.github.open_issues.discard((REPO, 1))
-                    self.cycle()
-                    self.cycle()
-                    self.assertEqual(self.resumes(), [])
-                    self.assertEqual(self.runner.runs, [])
-
-    def test_a_task_that_failed_or_whose_pr_closed_moved_by_hand_to_ready_is_worked_again(self):
-        for outcome in ("failed", "pr_closed"):
-            with self.subTest(outcome=outcome):
-                self.setUp()
-                self.ended(outcome, "Blocked")
-                self.move("Ready")
-                self.runner.steps = [GAVE_UP]
-                self.cycle()
-                self.assertEqual(self.resumes(), ["Ready"])
-                # driven again: a worker gives up, or the PR is still closed; either way Kandu stops it once more
-                self.assertEqual([e["outcome"] for e in self.events("task_finished")][1:], ["blocked" if outcome ==
-                                                                                           "failed" else "pr_closed"])
-                self.assertEqual(self.github.status(1), "Blocked")
-                self.cycle()  # Kandu's own move back to `Blocked` is no resume
-                self.assertEqual(self.resumes(), ["Ready"])
-
-    def test_a_task_whose_sizing_failed_moved_by_hand_to_backlog_is_sized_again(self):
-        self.ended("sizing_failed", "Needs info")
-        self.move("Backlog")
-        self.runner.steps = [ok(json.dumps({"size": "Small", "files": 1, "door": "two-way", "reason": "r",
-                                            "slices": [], "forbidden": []}))]
-        self.cycle()
-        self.assertEqual(self.resumes(), ["Backlog"])
-        self.assertEqual([e["role"] for e in self.events("run_finished")], ["splitter"])
-        self.assertEqual([e["size"] for e in self.events("task_sized")], ["Small"])
-        self.assertEqual(dashboard.task_statuses(queen.all_events(self.store))[KEY]["state"], "fine")
-
-    def test_the_queens_retry_of_a_task_that_failed_or_whose_sizing_failed_is_no_hand_move(self):
-        for outcome, column in self.ENDS[:2]:  # a closed PR is no retry of hers: Kandu's own move back is tested above
-            with self.subTest(outcome=outcome):
-                self.setUp()
-                self.config.settings.supervisor.queen = True
-                self.ended(outcome, column)
-                refused, _ = self.sup._carry_out([{"task": KEY, "action": "retry", "note": "Try again."}],
-                                                 queen.all_events(self.store))
-                self.assertEqual(refused, [])
-                self.assertIn(self.github.status(1), ("Backlog", "Ready"))
-                self.config.settings.supervisor.queen = False
-                self.runner.down.add("server")  # no worker picks it in this cycle: the next board read sees her move
-                self.cycle()
-                self.assertEqual(self.resumes(), [])
 
 
 class IssueClosedTest(Base):

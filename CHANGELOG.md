@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.1.0 - 2026-12-05
+
+### Features
+- Agents start lean: only their role's tools, no CLAUDE.md, memory, MCP or skills (#162)
+
+## 2.0.0 - 2026-12-05
+
+### Breaking
+- Relicense Kandu under PolyForm Noncommercial 1.0.0 (#148)
+
+### Features
+- Show a dismissible "Kandu was upgraded" notice with the new version's changelog (#125)
+- Give a task's spec to its worker, reviewers and splitter (#132)
+- Name the source and cover every decision when defining tasks (#131)
+- Give a run a read-only copy of a reference from another project's repo (#133)
+- Mark a project "main is red" and hold it until main passes (#142)
+- Bring main into the PRs that waited on a red main once it passes (#146)
+- Didban recommends from the project's own cases, not from habit (#153)
+- Workers name a clash between the issue and the project, and the review asks (#154)
+- Archive a project: a soft delete short of removing it (#155)
+- Weekly pace: spread the weekly limit over Claude's week (#156)
+- Weekly limit: 50% when kandu.yaml names none (#157)
+
+### Fixes
+- Never kill a working session because its link scrolled off the screen (#130)
+- Test a failed head once more in the merge gate, then wait (#145)
+- Run one merge test at a time for each project (#144)
+- Show a PR waiting on failed tests, with a "test again" control (#143)
+- Show Bazras's judge why a unit failed, and tell it to run one command per call (#151)
+- Release: take a PR's kind from its label, skip the last release's commits (#158)
+
+### Other
+- Let the version test accept any release from 1.0.0 on
+- Open the test browser without the system keyring
+- Merge pull request #134 from 25mordad/fix/version-test
+- Bazras: one finding per commit that changed again what Kandu changed (#152)
+
 ## 1.1.0 - 2026-11-21
 
 ### Features

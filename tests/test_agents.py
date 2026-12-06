@@ -103,12 +103,6 @@ class ToolsTest(unittest.TestCase):
         _, denied = agents.worker_tools(project(secrets_from="/s/keys.txt"), "kandu/1-a", RULES)
         self.assertIn("Read(//s/keys.txt)", denied)
 
-    def test_a_limited_worker_cannot_read_a_sealed_file_or_its_identity(self):
-        _, denied = agents.worker_tools(project(secrets_from="~/s/keys.env.age", secrets_identity="/k/age.txt"),
-                                        "kandu/1-a", RULES)
-        self.assertIn("Read(~/s/keys.env.age)", denied)
-        self.assertIn("Read(//k/age.txt)", denied)
-
     def test_rules_are_not_changed_by_a_run(self):
         rules = Rules(allow=["Read"], deny=[])
         agents.worker_tools(project(allowed_tools=["Bash(x)"]), "kandu/1-a", rules)
@@ -203,7 +197,7 @@ class ReadingTest(unittest.TestCase):
             "check": agents.check_prompt(site, "o/r", 12, 7, "abc123", "why?", "dev", local),
             "check without PR": agents.check_prompt(site, "o/r", 12, None, None, "why?", "dev", local),
             "live check": agents.live_check_prompt(site, "o/r", 12, local),
-            "queen": agents.queen_prompt([], [], [], 3, "en", "/logs", "2026-01-01"),
+            "queen": agents.queen_prompt([], [], [], 3, "en", "2026-01-01"),
         }
 
     def test_no_instruction_reads_github_with_gh(self):
@@ -218,7 +212,12 @@ class ReadingTest(unittest.TestCase):
         for name, text in self.prompts().items():
             if name != "queen":
                 self.assertIn(self.show("o/r#12"), text, name)
-        self.assertIn(self.show("OWNER/REPO#NUMBER"), self.prompts()["queen"])
+
+    def test_the_queen_is_told_to_run_no_command_and_read_no_file(self):
+        prompt = self.prompts()["queen"]
+        for words in ("kandu-show", "Logs folder", "logs folder", "Read an issue", "read its run log", ".jsonl",
+                      "## Turns", "Each tool call"):
+            self.assertNotIn(words, prompt)
 
     def test_roles_with_a_pr_are_told_to_read_it_with_the_local_command(self):
         prompts = self.prompts()
@@ -331,9 +330,20 @@ class QueenReportTest(unittest.TestCase):
             agents.parse_queen_report(text.replace('"on": "o/r#2", ', ""))
 
     def test_she_is_told_whether_she_may_ask_to_drop_a_blocker(self):
-        self.assertIn("`drop_blocker` is off", agents.queen_prompt([], [], {}, 3, "en", "/logs", "2026-01-01"))
-        self.assertIn("`drop_blocker` is on", agents.queen_prompt([], [], {}, 3, "en", "/logs", "2026-01-01",
+        self.assertIn("`drop_blocker` is off", agents.queen_prompt([], [], {}, 3, "en", "2026-01-01"))
+        self.assertIn("`drop_blocker` is on", agents.queen_prompt([], [], {}, 3, "en", "2026-01-01",
                                                                  drop_blockers=True))
+
+    def test_her_texts_are_cut_to_their_caps(self):
+        long_issue, long_result = "i" * (agents.QUEEN_ITEM_CHARS + 50), "r" * (agents.QUEEN_RESULT_CHARS + 50)
+        prompt = agents.queen_prompt([], [], {}, 3, "en", "2026-01-01",
+                                     candidates=[("o/r#1", long_issue)],
+                                     stopped=[{"task": "o/r#2", "issue": long_issue, "pr": long_issue,
+                                               "last_run": long_result}])
+        self.assertIn("i" * agents.QUEEN_ITEM_CHARS, prompt)
+        self.assertNotIn("i" * (agents.QUEEN_ITEM_CHARS + 1), prompt)
+        self.assertIn("r" * agents.QUEEN_RESULT_CHARS, prompt)
+        self.assertNotIn("r" * (agents.QUEEN_RESULT_CHARS + 1), prompt)
 
     def test_a_bad_report_is_refused(self):
         for text in ('no', '{}', '{"brief": "", "decisions": []}', '{"brief": "b"}',

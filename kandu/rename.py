@@ -81,6 +81,23 @@ def _no_cycle(store):
         yield
 
 
+def at_work(store, name):
+    """True while a worker or a review, a Bazras look, or any session the dashboard opened runs on the project."""
+    looking = (store.read_bazras() or {}).get("project") == name
+    sessions = any(f.get("project") == name for f in store.flights())
+    return running(store, name) or looking or sessions
+
+
+@contextmanager
+def while_idle(store, name):
+    """Holds the cycle's lock while nothing runs on the project, for a change of where and how it runs (DESIGN §1B).
+    Raises RenameError(RUNNING), the message a rename gives, while a cycle or anything on the project runs."""
+    with _no_cycle(store):
+        if at_work(store, name):
+            raise RenameError(RUNNING)
+        yield
+
+
 def _places(local_dir, name):
     """What Kandu keeps of the project in `local/`, by its name."""
     local_dir = Path(local_dir)

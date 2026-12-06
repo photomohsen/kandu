@@ -1,0 +1,41 @@
+/* The Plain theme's styles: its logo's mark beside the name, its icons, and its overview picture: a flat plane, a panel
+   for each project, a card for each task with its signs and marks, a dot for each agent at work, and the hub. Nothing
+   in it moves but the agents on their way and the page's own rings. The page loads them before its own styles, after
+   the theme's colours (theme.py); `:root` makes a rule win over the page's own where it gives a shape. */
+.brand::before { content:""; width:18px; height:18px; border-radius:5px; background:var(--honey); }
+:root .cell { clip-path:none; border-radius:8px; }
+:root .sheet-hex { clip-path:none; border-radius:12px; }
+:root .hex { clip-path:none; border-radius:2px; }
+.plane { fill:var(--plane); }
+.panel { fill:var(--panel); stroke:var(--panel-line); stroke-width:1.5; }
+.panel.off { opacity:.5; }
+.panel.over { fill:color-mix(in srgb, var(--bad) 16%, var(--panel)); stroke:var(--bad); stroke-width:3; }
+.patch-off .task-card { opacity:.6; }
+.card-box { fill:var(--card); stroke-width:2.2; }
+.card-band { stroke:none; }
+.task-card.blocked .card-box { stroke-dasharray:4 3; }
+.task-card.debt .card-box { stroke-dasharray:1.5 3; stroke-linecap:round; }
+.card-ring { fill:none; stroke:#e8590c; stroke-width:2; }
+.sign { fill:none; stroke:var(--ink); stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+.sign.solid { fill:var(--ink); stroke:none; }
+.sign.bad { stroke:var(--bad); stroke-width:2.2; }
+.sign-text { fill:var(--ink); font:700 14px var(--sans); text-anchor:middle; }
+.sign-text.bad { fill:var(--bad); }
+.mark { fill:var(--surface); stroke:var(--ink); stroke-width:1; }
+.mark.ask { fill:#f2a65a; }
+.mark.yours { fill:#e8590c; }
+.mark-text { fill:var(--ink); font:700 9.5px var(--sans); text-anchor:middle; }
+.mark.ask + .mark-text, .mark.yours + .mark-text { fill:#1b1f24; }
+.dot { stroke:var(--surface); stroke-width:1.5; }
+.agent .glyph { fill:none; stroke:#fff; stroke-width:1.6; stroke-linecap:round; }
+.agent .glyph.solid { fill:#fff; stroke:none; }
+.worker .dot { fill:#2f6fde; } .reviewer .dot { fill:#8b6fd6; } .scout .dot { fill:#2a9db0; }
+.splitter .dot { fill:#3fa86f; } .inspector .dot { fill:#6c7a89; } .queen .dot { fill:#1d3f7a; }
+.queen .rim { fill:none; stroke:#1d3f7a; stroke-width:1.5; }
+.hub-box { fill:var(--hub); stroke:var(--hub-line); stroke-width:2; }
+.hub-row { fill:var(--hub-line); opacity:.55; }
+.asleep .hub-box, .asleep .hub-row { opacity:.6; }
+.zzz { fill:var(--ink); font:700 20px var(--sans); opacity:.8; }
+.halo { fill:none; stroke:var(--accent); stroke-width:4; transform-box:fill-box; transform-origin:center; animation:halo 1.8s ease-out infinite; }
+/* Wake the orchestrator carries a power sign. */
+.wake-ico { flex:none; width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round; }

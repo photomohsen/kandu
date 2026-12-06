@@ -1,0 +1,50 @@
+{
+ "names": {
+  "en": "Construction",
+  "fa": "ساختمان‌سازی"
+ },
+ "colors": {
+  "light": {
+   "bg": "#f3f1ec",
+   "surface": "#ffffff",
+   "sunken": "#ebe7df",
+   "ink": "#1f1d1a",
+   "muted": "#5c564d",
+   "line": "#ddd7cc",
+   "accent": "#a4420a",
+   "honey": "#f6a313",
+   "on-honey": "#1f1400",
+   "bad": "#b42318",
+   "good": "#1a6b35",
+   "site": "#e6e0d4",
+   "site-line": "#d3cbbb",
+   "pad": "#f8f6f2",
+   "pad-edge": "#b3ab9d",
+   "roof": "#fbfaf7",
+   "office": "#f6a313",
+   "office-dark": "#b5730a",
+   "steel": "#4b5563"
+  },
+  "dark": {
+   "bg": "#121110",
+   "surface": "#1c1b19",
+   "sunken": "#262421",
+   "ink": "#ece9e3",
+   "muted": "#a8a196",
+   "line": "#33302b",
+   "accent": "#ffad4d",
+   "honey": "#ffad4d",
+   "on-honey": "#1f1400",
+   "bad": "#f08a7e",
+   "good": "#6fcf8f",
+   "site": "#181715",
+   "site-line": "#2a2723",
+   "pad": "#26241f",
+   "pad-edge": "#0b0a09",
+   "roof": "#34312b",
+   "office": "#d98a0b",
+   "office-dark": "#8a5706",
+   "steel": "#9aa3ad"
+  }
+ }
+}

@@ -73,5 +73,41 @@ class PullTest(unittest.TestCase):
         self.assertEqual(ran.returncode, 1)
         self.assertIn("merge was aborted", ran.stderr)
 
+    def busy(self):
+        """The PR changes page.txt while someone edits it on the server and has not committed yet."""
+        self.commit(self.other, "page.txt", "from the PR\n")
+        git(self.other, "push", "-q", "origin", "HEAD:main")
+        (self.live / "page.txt").write_text("being edited\n")
+
+    def test_a_copy_with_uncommitted_changes_is_tried_again_after_a_wait(self):
+        self.busy()
+        waited = []
+
+        def sleep(seconds):
+            waited.append(seconds)
+            git(self.live, "checkout", "--", "page.txt")  # the writer finishes while the deploy waits
+
+        code, line = pull(self.live, waits=(5, 10), sleep=sleep)
+        self.assertEqual((code, waited), (0, [5]))
+        self.assertIn("after 2 tries", line)
+        self.assertEqual((self.live / "page.txt").read_text(), "from the PR\n")
+
+    def test_a_copy_still_busy_fails_untouched_and_names_the_file(self):
+        self.busy()
+        before = self.head(self.live)
+        waited = []
+        code, line = pull(self.live, waits=(5, 10), sleep=waited.append)
+        self.assertEqual((code, waited), (1, [5, 10]))
+        self.assertIn("after 3 tries", line)
+        self.assertIn("page.txt", line)
+        self.assertEqual(self.head(self.live), before)
+        self.assertEqual((self.live / "page.txt").read_text(), "being edited\n")
+
+    def test_a_conflict_is_not_tried_again(self):
+        self.conflict()
+        waited = []
+        self.assertEqual(pull(self.live, waits=(5,), sleep=waited.append)[0], 1)
+        self.assertEqual(waited, [])
+
     def test_not_a_checkout(self):
         self.assertEqual(pull(self.tmp / "nowhere")[0], 2)

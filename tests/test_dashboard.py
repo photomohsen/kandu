@@ -16,12 +16,12 @@ from pathlib import Path
 from unittest import mock
 
 from kandu import flights, dashboard, queen, review, sessions, split, version
+from tests.words import words
 from kandu.config import load_config
 from kandu.dashboard import Api, actions_in, dispatch, make_handler, new_events, recommendation
 from kandu.github import BoardItem, GitHubError
 from kandu.state import EVENT_FIELDS, StateStore
 from kandu.tasks import TaskError
-from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "acme-org/website"
@@ -38,6 +38,8 @@ def assistant_line(*tools):
     return json.dumps({"type": "assistant", "message": {"content": content}})
 
 
+HIVE_OVERVIEW = ROOT / "kandu" / "themes" / "hive" / "overview.js"  # the Hive theme's drawing of the overview
+
 class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -45,7 +47,7 @@ class Base(unittest.TestCase):
         self.root = Path(tmp.name)
         local = self.root / "local"
         local.mkdir()
-        copy_kandu_yaml(local, self.root / "backups")
+        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         self.config = load_config(local)
         self.store = StateStore(self.root / "state")
@@ -63,7 +65,7 @@ class ReadTest(Base):
         self.store.write_current({"supervisor": "asleep", "usage": USAGE})
         status, body = self.get("/api/v1/state")
         self.assertEqual((status, body["supervisor"], body["stop_requested"]), (200, "asleep", False))
-        self.assertEqual(body["limits"], {"session": 70, "week": 60})
+        self.assertEqual(body["limits"], {"session": 70, "week": 50, "weekly_pace": False, "pace": None})
         self.assertEqual(body["language"], "en")
 
     def test_state_says_while_github_refuses_calls_and_when_kandu_tries_again(self):
@@ -79,7 +81,7 @@ class ReadTest(Base):
         self.assertIsNone(self.get("/api/v1/state")[1]["github_refused"])
 
     def test_the_header_says_while_github_refuses_calls(self):
-        page = (ROOT / "kandu" / "dashboard.html").read_text(encoding="utf-8")
+        page = (ROOT / "kandu" / "classic-new.html").read_text(encoding="utf-8")
         self.assertIn('const refused = githubRefused(s);', page)
         self.assertIn('refused ? "refused"', page)
 
@@ -135,51 +137,6 @@ class ReadTest(Base):
         self.github.board_items.return_value = [BoardItem(REPO, 1, "t", "u", "Backlog", [], "Just do it.")]
         entry = self.get("/api/v1/queue")[1]["projects"]["website"]["Backlog"][0]
         self.assertEqual((entry["goal"], entry["criteria"]), ("", ""))
-
-    def test_every_task_carries_its_goal_labels_as_ids_from_the_copy(self):
-        self.github.board_items.return_value = [
-            BoardItem(REPO, 1, "t", "u", "Ready", ["agent", "goal:G3"], ""),
-            BoardItem(REPO, 2, "t", "u", "Backlog", ["goal:G0", "bug", "goal:G2"], "## Goal\nPaint the fence.\n"),
-            BoardItem(REPO, 3, "t", "u", "Ready", ["agent", "goals", "goal"], ""),
-        ]
-        projects = self.get("/api/v1/queue")[1]["projects"]["website"]
-        goals = {t["task"]: t["goals"] for column in projects.values() for t in column}
-        self.assertEqual(goals, {f"{REPO}#1": ["G3"], f"{REPO}#2": ["G0", "G2"], f"{REPO}#3": []})
-        self.assertEqual(projects["Backlog"][0]["goal"], "Paint the fence.")  # The by-hand dialog's text stays.
-        self.assertNotIn("goal", projects["Ready"][0])
-        called = {name.split(".")[0] for name, *_ in self.github.mock_calls}
-        self.assertLessEqual(called, {"board_items", "board_version"})  # The copy only, never GitHub.
-
-    def test_a_goal_label_added_or_removed_on_github_shows_after_the_next_sync(self):
-        from types import SimpleNamespace
-        from kandu.mirror import Mirror
-        from kandu.sync import sync
-        from tests.test_mirror import FakeRemote
-        remote, url = FakeRemote(), f"https://github.com/{REPO}/issues/3"
-        remote.items = [BoardItem(REPO, 3, "Task 3", url, "Backlog", ["agent"], "body", item_id="card-3")]
-        remote.issues[3].update(url=url)
-        mirror = Mirror(remote, self.root / "mirror", ACCOUNT, clock=lambda: self.time[0], pause=lambda s: None)
-        board = next(p.board for p in self.config.projects if p.name == "website")
-        synced = SimpleNamespace(projects=[SimpleNamespace(name="website", board=board, repos=[REPO])])
-        self.api.github = mirror
-
-        def goals():
-            self.time[0] += 1000  # past the queue's cache
-            return self.get("/api/v1/queue")[1]["projects"]["website"]["Backlog"][0]["goals"]
-
-        sync(synced, mirror)
-        self.assertEqual(goals(), [])
-        remote.items[0].labels.append("goal:G3")
-        remote.issues[3]["labels"].append("goal:G3")
-        calls = len(remote.calls)
-        self.assertEqual(goals(), [])  # GitHub is not read to serve the queue: the label waits for the sync.
-        self.assertEqual(remote.calls[calls:], [])
-        sync(synced, mirror)
-        self.assertEqual(goals(), ["G3"])
-        remote.items[0].labels.remove("goal:G3")
-        remote.issues[3]["labels"].remove("goal:G3")
-        sync(synced, mirror)
-        self.assertEqual(goals(), [])
 
     def test_the_count_of_what_waits_for_the_user_adds_by_hand_tasks_to_the_marked_ones(self):
         self.github.board_items.return_value = [BoardItem(REPO, 1, "t", "u", "Backlog", [], ""),
@@ -683,7 +640,7 @@ class ControlTest(Base):
         limits = load_config(self.root / "local").settings.claude.limits
         self.assertEqual((limits.session_5h_percent, limits.weekly_percent), (85, 40))
         self.assertIn("# stop when weekly usage", (self.root / "local" / "kandu.yaml").read_text(encoding="utf-8"))
-        self.assertEqual(self.get("/api/v1/state")[1]["limits"], {"session": 85, "week": 40})
+        self.assertEqual(self.get("/api/v1/state")[1]["limits"], {"session": 85, "week": 40, "weekly_pace": False, "pace": None})
         self.assertEqual(self.store.last_event("limits_changed")["week"], 40)
 
     def test_a_wrong_limit_changes_nothing(self):
@@ -838,13 +795,25 @@ class ControlTest(Base):
         self.assertTrue(pr["approved"])
 
     def ran_tests(self, passed, head="abc"):
-        self.store.record("tests_passed" if passed else "tests_failed", task=f"{REPO}#1", project="website", head_sha=head)
+        self.store.record("tests_passed" if passed else "tests_failed", task=f"{REPO}#1", project="website", head_sha=head,
+                          stage="merge")
 
     def test_a_head_whose_tests_failed_is_shown_so_with_the_time_of_the_run(self):
         self.reviewed()
         self.ran_tests(False)
         tests = self.get(f"/api/v1/reviews/{REPO}/1")[1]["pr"]["tests"]
         self.assertEqual((tests["failed"], tests["can_test_again"]), (False, False))  # the gate retries by itself
+        self.ran_tests(False)
+        tests = self.get(f"/api/v1/reviews/{REPO}/1")[1]["pr"]["tests"]
+        self.assertEqual((tests["failed"], tests["can_test_again"]), (True, True))
+        self.assertEqual(tests["last_run"], self.store.last_event("tests_failed")["ts"])
+
+    def test_a_failed_run_before_review_counts_as_one_of_the_gates_tries(self):
+        self.reviewed()
+        self.store.record("tests_failed", task=f"{REPO}#1", project="website", head_sha="abc", stage="review")
+        tests = self.get(f"/api/v1/reviews/{REPO}/1")[1]["pr"]["tests"]
+        self.assertEqual((tests["failed"], tests["can_test_again"], tests["last_run"]), (False, False, None))
+        self.assertEqual(self.post(f"/api/v1/reviews/{REPO}/1/test-again?head=abc")[0], 409)
         self.ran_tests(False)
         tests = self.get(f"/api/v1/reviews/{REPO}/1")[1]["pr"]["tests"]
         self.assertEqual((tests["failed"], tests["can_test_again"]), (True, True))
@@ -892,11 +861,11 @@ class ControlTest(Base):
         self.assertIsNone(self.store.last_event("tests_again_requested"))
 
     def test_the_page_shows_the_wait_the_time_and_the_control_in_both_languages(self):
-        page = dashboard.PAGE.read_text(encoding="utf-8")
+        page = dashboard.CLASSIC_NEW_PAGE.read_text(encoding="utf-8")
         for text in ('data-test-again', 'pr.tests', 'tests.last_run', '/test-again?head='):
             self.assertIn(text, page)
         for key in ("tests_waiting", "tests_last_run", "test_again", "tests_asked"):
-            self.assertEqual(page.count(f'"{key}":'), 2, key)
+            self.assertEqual(sum(key in words()[lang] for lang in ("en", "fa")), 2, key)
 
     def test_approve_needs_the_token(self):
         self.reviewed()
@@ -977,11 +946,6 @@ class ControlTest(Base):
         self.assertEqual(self.store.paused_projects(), set())
         self.assertEqual(self.post("/api/v1/projects/ghost/pause")[0], 404)
 
-    def test_a_pause_in_the_config_cannot_be_lifted_here(self):
-        self.api.config.projects[0].paused = True
-        self.assertEqual(self.post("/api/v1/projects/website/resume")[0], 409)
-        self.assertEqual(self.get("/api/v1/state")[1]["paused_projects"], ["website"])
-
     def test_the_settings_list_every_project_in_the_registrys_order(self):
         self.api.config.projects[0].priority, self.api.config.projects[1].priority = 2, 1
         self.store.pause_project("internal-tool")
@@ -993,9 +957,15 @@ class ControlTest(Base):
              "queen_answers_one_way": False, "priority": 2},
             {"name": "internal-tool", "paused": True, "paused_in_config": False, "split_approval": "user",
              "queen_answers_one_way": False, "priority": 1}])
-        self.assertEqual(set(rows[0]), set(keys) | {"max_parallel_workers", "base_branch", "daily_token_limit", "auto_merge", "frozen",
+        self.assertEqual(set(rows[0]), set(keys) | {"max_parallel_workers", "daily_token_limit", "auto_merge", "frozen",
                                                          "multi_user", "watch_main", "model_worker", "model_reviewer", "model_splitter",
-                                                         "model_live_check", "model_bazras", "global_models"})
+                                                         "model_live_check", "model_bazras", "global_models", "secrets_from",
+                                                         "task_tokens", "forbidden", "repo_rules", "queen_rules", "reports",
+                                                         "inspect_tests", "inspect_units", "inspect_cron", "inspect_logs",
+                                                         "inspect_checks", "inspect_ignore", "test", "setup_command",
+                                                         "setup_inputs", "run_local", "deploy_command", "deploy_mode",
+                                                         "deploy_live_url", "allowed_tools", "machine", "path", "run",
+                                                         "repos", "board", "family", "description"})
 
     def test_the_split_switch_is_kept_wins_over_the_registry_and_is_logged(self):
         self.api.config.projects[0].split_approval = "queen"
@@ -1143,29 +1113,30 @@ class DocsTest(unittest.TestCase):
         self.assertEqual(documented, {(method, path) for method, path, _ in dashboard.ROUTES})
 
     def test_the_page_uses_only_the_public_api(self):
-        page = dashboard.PAGE.read_text(encoding="utf-8")
+        page = dashboard.CLASSIC_NEW_PAGE.read_text(encoding="utf-8")
         self.assertNotIn("state/", page)
         self.assertIn('fetch("/api/v1"', page)
 
 
 class HiveTest(unittest.TestCase):
     def setUp(self):
-        self.page = dashboard.PAGE.read_text(encoding="utf-8")
+        self.page = dashboard.CLASSIC_NEW_PAGE.read_text(encoding="utf-8")
+        self.drawing = HIVE_OVERVIEW.read_text(encoding="utf-8")
 
     def test_every_queue_column_has_a_flower(self):
-        flowers = re.search(r"const FLOWERS = \{(.*?)\n\};", self.page, re.DOTALL).group(1)
+        flowers = re.search(r"const FLOWERS = \{(.*?)\n  \};", self.drawing, re.DOTALL).group(1)
         for column in dashboard.QUEUE_COLUMNS:
             self.assertIn(f'"{column}":', flowers)
 
     def test_a_finished_task_fills_the_comb_and_opens_its_cost(self):
-        self.assertIn('<div id="hivebox"', self.page)
+        self.assertIn('<div id="comb" class="comb">', self.page)
         self.assertIn('class="cell full" data-review=', self.page)
         self.assertIn('get(`/tasks/${repo}/${number}`)', self.page)
 
     def test_every_flower_has_a_sign_and_a_place_in_the_legend(self):
-        signs = re.search(r"const SIGNS = \{(.*?)\n\};", self.page, re.DOTALL).group(1)
-        kinds = re.search(r"const kinds = \[(.*?)\];", self.page).group(1)
-        flowers = re.findall(r'^  "([\w ]+)":', re.search(r"const FLOWERS = \{(.*?)\n\};", self.page, re.DOTALL).group(1), re.MULTILINE)
+        signs = re.search(r"const SIGNS = \{(.*?)\n  \};", self.drawing, re.DOTALL).group(1)
+        kinds = re.search(r"const kinds = \[(.*?)\];", self.drawing).group(1)
+        flowers = re.findall(r'^    "([\w ]+)":', re.search(r"const FLOWERS = \{(.*?)\n  \};", self.drawing, re.DOTALL).group(1), re.MULTILINE)
         for column in flowers:
             if column == dashboard.DONE:  # It leaves the field for the comb.
                 continue
@@ -1175,11 +1146,11 @@ class HiveTest(unittest.TestCase):
 
     def test_technical_debt_is_counted_and_its_weeds_are_not_called_unsized(self):
         self.assertIn('columns["Technical debt"].length', self.page)
-        self.assertIn('size || item.column === "Technical debt"', self.page)
+        self.assertIn('size || item.column === "Technical debt"', self.drawing)
 
     def test_every_action_shows_it_is_working(self):
         self.assertEqual(self.page.count("post("), 2)  # Its definition, and the one call in `act`.
-        self.assertIn("() => post(path)", self.page)
+        self.assertIn("() => post(path, form)", self.page)
         self.assertIn('t("split_creating")', self.page)
 
     def test_an_unread_board_is_not_called_empty(self):
@@ -1188,8 +1159,8 @@ class HiveTest(unittest.TestCase):
     def test_the_page_shows_the_queen_and_a_task_sent_back(self):
         self.assertIn("state.queen_run", self.page)
         self.assertIn("isFix(worker.phase)", self.page)
-        self.assertIn('"sent_back"', self.page)
-        self.assertIn("bee_queen", self.page)
+        self.assertIn('"sent_back"', self.drawing)
+        self.assertIn("bee_queen", self.drawing)
 
     def test_an_open_run_keeps_updating(self):
         self.assertIn("if (shownRun) showRun(shownRun)", self.page)
@@ -1215,26 +1186,27 @@ class HiveTest(unittest.TestCase):
 class ByHandPageTest(unittest.TestCase):
     """An open by-hand task reads as the user's own work on the page (issue #58)."""
     def setUp(self):
-        self.page = dashboard.PAGE.read_text(encoding="utf-8")
-        text = re.search(r'<script type="application/json" id="text">(.*?)</script>', self.page, re.DOTALL)
-        self.text = json.loads(text.group(1))
+        self.page = dashboard.CLASSIC_NEW_PAGE.read_text(encoding="utf-8")
+        self.drawing = HIVE_OVERVIEW.read_text(encoding="utf-8")
+        self.text = words()
 
     def test_an_open_by_hand_flower_draws_a_hand_and_the_legend_shows_it(self):
-        self.assertIn("const HAND = ", self.page)
-        self.assertIn("bloom(item.column, index, item.yours ? HAND : undefined)", self.page)
-        legend = self.page.split("function renderLegend()")[1].split("\n}\n")[0]
+        self.assertIn("const HAND = ", self.drawing)
+        self.assertIn("bloom(item.column, index, item.yours ? HAND : undefined)", self.drawing)
+        legend = self.drawing.split("function legend(over)")[1].split("\n  }\n")[0]
         self.assertIn('entry(bloom("Backlog", 0, HAND), t("by_hand_yours")', legend)
 
     def test_no_by_hand_flower_is_called_unsized(self):
-        self.assertIn('size || item.column === "Technical debt" || item.by_hand ? null : {key: "unsized", drawing: MARKS.unsized}', self.page)
+        self.assertIn('size || item.column === "Technical debt" || item.by_hand ? null : {key: "unsized", drawing: MARKS.unsized}', self.drawing)
 
     def test_its_state_reads_by_hand_waits_for_you_in_both_languages(self):
         self.assertEqual(self.text["en"]["by_hand_yours"], "By hand, waits for you")
         self.assertEqual(self.text["fa"]["by_hand_yours"], "دستی، منتظر توست")
         self.assertNotIn("ملکه", self.text["fa"]["by_hand_yours"])
         self.assertIn('item.yours ? t("by_hand_yours")', self.page)  # In place of the column's name.
-        rows = self.page.split("function taskRow(")[1].split("\n}\n")[0]
-        self.assertIn("stateText(item)", rows)
+        self.assertIn("const stateBadge = item => item.yours ? `<span class=\"badge\" style=\"--c:#e8590c\">${esc(t(\"by_hand_yours\"))}</span>`", self.page)
+        rows = self.page.split("function projectCard(")[1].split("\n}\n")[0]
+        self.assertIn("stateBadge(item)", rows)
         sheet = self.page.split("function sheetView(")[1].split("\n}\n")[0]
         self.assertIn("stateText(item)", sheet)  # With a PR and without one.
         self.assertNotIn("badge(item.column)", sheet)
@@ -1393,9 +1365,8 @@ class HeldByBlockerTest(Base):
 
 class LanguageTest(unittest.TestCase):
     def setUp(self):
-        self.page = dashboard.PAGE.read_text(encoding="utf-8")
-        text = re.search(r'<script type="application/json" id="text">(.*?)</script>', self.page, re.DOTALL)
-        self.text = json.loads(text.group(1))
+        self.page = dashboard.CLASSIC_NEW_PAGE.read_text(encoding="utf-8")
+        self.text = words()
 
     def translate(self, value):
         if value in self.text["values_fa"]:
@@ -1411,8 +1382,13 @@ class LanguageTest(unittest.TestCase):
             used |= set(pair)
         self.assertEqual(used - set(self.text["en"]), set())
 
+    def test_a_failed_run_before_review_has_its_own_name_in_the_history(self):
+        self.assertIn('"tests_failed_before_review"', self.page)
+        self.assertIn("tests_failed_before_review", self.text["values_fa"])
+        self.assertNotEqual(self.text["values_fa"]["tests_failed_before_review"], self.text["values_fa"]["tests_failed"])
+
     def test_english_is_the_default(self):
-        self.assertIn('let lang = "en"', self.page)
+        self.assertIn('lang = "en"', self.page.split("\nlet field = ", 1)[1].split("\n", 1)[0])
 
     def test_what_the_api_says_has_a_persian_form(self):
         door = {"open": [], "door": "one-way"}
@@ -1469,287 +1445,6 @@ class LanguageTest(unittest.TestCase):
                    f"companion {REPO}#3 is open and unreviewed", f"blocker {REPO}#2 is not merged yet",
                    "the tests fail on this head", "main's tests fail"]
         self.assertEqual([v for v in values if not self.translate(v)], [])
-
-
-class FrameTest(unittest.TestCase):
-    """The Kandu Clean look: its frame, header, tabs, phone bar, More menu and Stop dialog (#43). Classic is in test_looks."""
-    # The design's colour tokens, light and dark (docs/design/kandu-clean.dc.html).
-    TOKENS = {
-        "bg": ("#F7F6F3", "#141413"), "surface": ("#FFFFFF", "#1C1C1A"), "surface2": ("#F0EFEB", "#262624"),
-        "line": ("#E6E4DE", "#32312E"), "ink": ("#1A1A18", "#EDECE8"), "ink2": ("#66655F", "#A6A59F"),
-        "ink3": ("#9A9993", "#76756F"), "dot": ("#CFCDC6", "#4E4D49"), "honey": ("#F5B301", None),
-        "honey-ink": ("#1A1A18", None), "honey-soft": ("#FDF1CC", "#3A2F12"), "amber": ("#B4500A", "#F2A05C"),
-        "amber-soft": ("#FBEBDD", "#3A2516"), "red": ("#BC392C", "#F0796C"), "red-soft": ("#F9E1DE", "#3D1E1B"),
-        "green": ("#2E7B4D", "#6CC38F"), "green-soft": ("#E0F0E6", "#1B3124"), "blue": ("#2F62B0", "#86A9EE"),
-        "blue-soft": ("#E2EAF7", "#1C2638"),
-    }
-    WAKE = "2026-11-15T21:22:00+00:00"
-
-    def setUp(self):
-        self.page = dashboard.PAGE.read_text(encoding="utf-8")
-        text = re.search(r'<script type="application/json" id="text">(.*?)</script>', self.page, re.DOTALL)
-        self.text = json.loads(text.group(1))
-        self.style = self.page.split("<style>")[1].split("</style>")[0]
-        self.header = self.page.split('<header class="top">')[1].split("</header>")[0]
-
-    def function(self, name):
-        begin = self.page.index(f"function {name}(")
-        if self.page[begin - 6:begin] == "async ":
-            begin -= 6
-        return self.page[begin:self.page.index("\n}\n", begin) + 2]
-
-    def line(self, start):
-        return next(line for line in self.page.splitlines() if line.startswith(start)) + "\n"
-
-    def run_js(self, lang, script):
-        """Runs the page's own functions in node, with its texts, in `lang`."""
-        prelude = (f"const TEXT = {json.dumps(self.text)};\nlet lang = {json.dumps(lang)};\nlet flights = {{open: [], flown: []}};\n"
-                   + "".join(self.line(start) for start in (
-                       "const esc = ", "const locale = ", "const t = ", "const num = ", "const when = ", "const clock = ",
-                       "const githubRefused = ", "const bdi = ", "const pct = "))
-                   + "".join(self.function(name) for name in ("tr", "stopWord", "stateChip", "stopText", "moreItems", "gauge", "chooseMore")))
-        done = subprocess.run([NODE, "-"], input=prelude + script, capture_output=True, text=True, timeout=30,
-                              env={**os.environ, "TZ": "UTC"})
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout)
-
-    def state(self, **fields):
-        return {"supervisor": "asleep", "next_wake": self.WAKE, "usage": {"session": 10, "week": 20},
-                "limits": {"session": 80, "week": 90}, "timer_on": True, "stop_requested": False, "workers": []} | fields
-
-    # Nothing of the honeycomb look; its switch goes only to the Classic look.
-
-    def test_it_has_nothing_of_the_honeycomb_look_and_switches_only_to_the_classic_look(self):
-        self.assertIn('<button id="look" class="btn plain head-wide" aria-haspopup="dialog">', self.page)  # the Look menu's
-        self.assertNotIn("dataset.look", self.page)
-        for gone in ("LOOK_KEY", "setLook", "applyLook", "hexCell", "HONEY_", "pcell", "shelf", 'id="honey"', "honey-stripes"):
-            self.assertNotIn(gone, self.page, gone)
-        for key in ("look_cards", "look_switch", "hive_with_tasks", "hive_no_tasks", "legend_cell_sizes"):
-            self.assertNotIn(key, self.text["en"], key)
-        self.assertEqual([key for key in self.text["en"] if key.startswith("look_")], ["look_hint"])
-
-    def test_design_says_the_frame_is_the_kandu_clean_looks(self):
-        section = (ROOT / "DESIGN.md").read_text(encoding="utf-8").split("## 7. Dashboard")[1].split("\n## 8.")[0]
-        frame = next(line for line in section.splitlines() if line.startswith("- **Frame:**"))
-        self.assertIn("the Kandu Clean look has the Kandu Clean design's frame", frame)
-        self.assertIn("More", frame)
-        self.assertIn("the Classic look", frame)
-
-    # The header and the tabs on a wide screen.
-
-    def test_the_wide_header_holds_the_designs_parts_in_its_order(self):
-        order = ['class="mark"', 'id="pulse"', 'id="gauges"', 'id="stop"', 'id="wake"', 'id="didbanbox"', 'id="more"', 'id="lang"']
-        places = [self.header.index(part) for part in order]
-        self.assertEqual(places, sorted(places))
-        for gone in ('id="reload"', 'id="restart"', 'id="zanbourdarbox"'):  # They moved to More.
-            self.assertNotIn(gone, self.header)
-
-    def test_the_usage_bars_show_each_usage_against_its_limit(self):
-        gauges = self.function("gauges")
-        self.assertIn('gauge(t("session"), s.usage?.session, s.limits.session)', gauges)
-        self.assertIn('gauge(t("week"), s.usage?.week, s.limits.week)', gauges)
-        self.assertIn('$("gauges").innerHTML = gauges(s);', self.page)
-
-    @unittest.skipUnless(NODE, "needs node to run the page's script")
-    def test_a_usage_bar_shows_its_usage_amber_at_or_over_its_limit(self):
-        cases = {"below": 79, "at": 80, "above": 95, "unknown": None, "past_full": 130}
-        bars = self.run_js("en", f"console.log(JSON.stringify(Object.fromEntries(Object.entries({json.dumps(cases)}).map(([k, v]) => [k, gauge(\"Week\", v, 80)]))));")
-        def look(bar):
-            return {"over": 'class="gauge over"' in bar, "shown": re.search(r"<b>(.*?)</b>", bar).group(1),
-                    "width": re.search(r'<i style="width:([^"]*)%"', bar).group(1),
-                    "limit": re.search(r'<b style="inset-inline-start:([^"]*)%"', bar).group(1)}
-        self.assertEqual(look(bars["below"]), {"over": False, "shown": "79%", "width": "79", "limit": "80"})
-        self.assertEqual(look(bars["at"]), {"over": True, "shown": "80%", "width": "80", "limit": "80"})
-        self.assertEqual(look(bars["above"]), {"over": True, "shown": "95%", "width": "95", "limit": "80"})
-        self.assertEqual(look(bars["unknown"]), {"over": False, "shown": "—", "width": "0", "limit": "80"})
-        self.assertEqual(look(bars["past_full"]), {"over": True, "shown": "130%", "width": "100", "limit": "80"})
-        self.assertIn("Week · limit 80%", bars["below"])
-        persian = self.run_js("fa", 'console.log(JSON.stringify(gauge("هفته", 45, 80)));')
-        self.assertIn("<b>۴۵٪</b>", persian)
-
-    def test_didban_is_marked_while_a_session_is_open(self):
-        head = self.function("didbanHead")
-        self.assertIn('class="btn didban open"', head)
-        self.assertIn('<i class="dot"', head)
-        self.assertIn('$("didbanbox").innerHTML = didbanHead(', self.page)
-
-    def test_the_tabs_are_today_tasks_bazras_settings_daily_usage_and_live_stream(self):
-        tabs = self.page.split('<nav class="tabs" role="tablist">')[1].split("</nav>")[0]
-        found = re.findall(r'data-tab="(\w+)" data-t="(\w+)"', tabs)
-        self.assertEqual([self.text["en"][key] for _, key in found],
-                         ["Today", "Tasks", "Bazras", "Settings", "Daily usage", "Live stream"])
-        for name, _ in found:  # A page not yet rebuilt keeps its content, in a panel of its own.
-            self.assertIn(f'<section data-panel="{name}"', self.page)
-        self.assertEqual(found[0][0], "today")
-        self.assertIn('tab = "today"', self.page)
-        for panel, content in (("today", 'id="scene"'), ("tasks", 'id="projects"'), ("bazras", 'id="bazrasreports"'),
-                               ("settings", 'id="projectsettings"'), ("days", 'id="usage"'), ("activity", 'id="live"')):
-            section = self.page.split(f'<section data-panel="{panel}"')[1].split("</section>")[0]
-            self.assertIn(content, section, panel)
-
-    def test_a_tab_saved_under_its_old_name_opens_the_same_page(self):
-        self.assertIn('const OLD_TABS = {meadow: "today", work: "tasks"};', self.page)
-        self.assertIn("OLD_TABS[chosen] || chosen", self.function("showTab"))
-
-    # A phone.
-
-    def test_a_phone_has_a_compact_header_and_a_bottom_bar(self):
-        phone = self.style.split("@media (max-width: 760px) {")[1].split("\n}\n")[0]
-        self.assertRegex(phone, r"\.head-wide, \.tabs \{ display:none !important; \}")
-        self.assertRegex(phone, r"\.bottombar \{ display:grid; \}")
-        self.assertRegex(self.style, r"\.bottombar \{[^}]*display:none;[^}]*grid-template-columns:repeat\(4, minmax\(0, 1fr\)\)")
-        for part in ('class="mark"', 'id="pulse"', 'id="stop"', 'id="more"'):  # what stays on a phone
-            tag = self.header.split(part)[0].rsplit("<", 1)[1] + part + self.header.split(part)[1].split(">")[0]
-            self.assertNotIn("head-wide", tag, part)
-        for part in ('id="gauges"', 'id="wake"', 'id="didbanbox"', 'id="lang"'):
-            tag = self.header.split(part)[0].rsplit("<", 1)[1] + part + self.header.split(part)[1].split(">")[0]
-            self.assertIn("head-wide", tag, part)
-        bar = self.page.split('<nav class="bottombar"')[1].split("</nav>")[0]
-        self.assertEqual(re.findall(r'data-tab="(\w+)"', bar), ["today", "tasks", "settings"])
-        self.assertIn('id="morenav"', bar)
-        self.assertIn('id="waitcount"', bar.split('data-tab="today"')[1].split("</button>")[0])
-
-    def test_today_counts_what_waits_for_the_user_in_the_bottom_bar(self):
-        count = self.function("renderWaitCount")
-        self.assertIn('$("waitcount").textContent = num(waiting);', count)
-        self.assertIn('$("waitcount").hidden = !waiting;', count)
-        self.assertIn("renderWaitCount(s.waits_for_you || 0);", self.page)
-
-    def test_nothing_pushes_a_phone_page_sideways(self):
-        self.assertRegex(self.style, r"\.bar \{[^}]*flex-wrap:wrap")
-        self.assertRegex(self.style, r"\.gauges \{[^}]*min-width:0;[^}]*overflow:hidden")
-        self.assertRegex(self.style, r"\.tabs \{[^}]*overflow-x:auto")
-        self.assertRegex(self.style, r"\.settings \{[^}]*flex-wrap:wrap")
-
-    # The state chip.
-
-    @unittest.skipUnless(NODE, "needs node to run the page's script")
-    def test_the_chip_says_awake_asleep_holding_or_stopped_with_the_next_wake(self):
-        cases = {
-            "awake": self.state(supervisor="awake"),
-            "asleep": self.state(),
-            "holding": self.state(usage={"session": 85, "week": 20}),
-            "holding_week": self.state(usage={"session": 1, "week": 90}),
-            "stopped": self.state(stop_requested=True),
-            "stopping": self.state(supervisor="awake", stop_requested=True, stopping=2),
-            "stopping_one": self.state(supervisor="awake", stop_requested=True, stopping=1),
-            "timer_off": self.state(timer_on=False, next_wake=None),
-        }
-        chips = self.run_js("en", f"console.log(JSON.stringify(Object.fromEntries(Object.entries({json.dumps(cases)}).map(([k, s]) => [k, stateChip(s)]))));")
-        self.assertEqual(chips["awake"], {"kind": "awake", "short": "Awake", "long": "Awake · wakes 21:22"})
-        self.assertEqual(chips["asleep"], {"kind": "asleep", "short": "Asleep", "long": "Asleep · wakes 21:22"})
-        self.assertEqual(chips["holding"], {"kind": "holding", "short": "Asleep", "long": "Holding at a usage limit · wakes 21:22"})
-        self.assertEqual(chips["holding_week"]["kind"], "holding")
-        self.assertEqual(chips["stopped"], {"kind": "stopped", "short": "Stopped", "long": "Stopped"})
-        self.assertEqual(chips["stopping"], {"kind": "stopped", "short": "Stopping · 2 bees still at work",
-                                             "long": "Stopping · 2 bees still at work"})
-        self.assertEqual(chips["stopping_one"]["short"], "Stopping · 1 bee still at work")
-        self.assertEqual(chips["timer_off"]["long"], "Asleep · timer off")
-
-    @unittest.skipUnless(NODE, "needs node to run the page's script")
-    def test_the_chip_reads_in_persian(self):
-        chip = self.run_js("fa", f"console.log(JSON.stringify(stateChip({json.dumps(self.state())})));")
-        self.assertEqual(chip["short"], "خواب")
-        self.assertIn("۲۱:۲۲", chip["long"])
-
-    # More.
-
-    @unittest.skipUnless(NODE, "needs node to run the page's script")
-    def test_more_lists_what_the_frame_does_not_show(self):
-        open_ = [{"kind": "didban", "status": "open", "key": "didban-1", "url": "https://claude.ai/code/x"},
-                 {"kind": "zanbourdar", "status": "open", "key": "zan-1", "url": "https://claude.ai/code/y"}]
-        menus = self.run_js("en", f"""
-const pick = items => items.map(i => i.label);
-console.log(JSON.stringify({{phone: pick(moreItems([], false)), wide: pick(moreItems([], true)),
-  phoneOpen: moreItems({json.dumps(open_)}, false), wideOpen: pick(moreItems({json.dumps(open_)}, true))}}));""")
-        self.assertEqual(menus["phone"], ["Wake the queen", "Read the board", "Restart Kandu", "Open Didban", "Open Zanbourdar",
-                                          "Bazras", "Daily usage", "Live stream", "Calm", "Look", "فارسی"])
-        self.assertEqual(menus["wide"], ["Read the board", "Restart Kandu", "Open Zanbourdar", "Bazras", "Daily usage",
-                                         "Live stream", "Look", "فارسی"])
-        self.assertEqual(menus["wideOpen"], ["Read the board", "Restart Kandu", "Close Didban", "Go to Zanbourdar",
-                                             "Close Zanbourdar", "Bazras", "Daily usage", "Live stream", "Look", "فارسی"])
-        items = {i["label"]: i for i in menus["phoneOpen"]}
-        self.assertEqual(items["Go to Didban"]["href"], "https://claude.ai/code/x")
-        self.assertEqual(items["Close Didban"]["attrs"], 'data-land="didban-1"')
-        self.assertEqual(items["Restart Kandu"]["attrs"], 'data-menu="restart"')
-        self.assertEqual(items["Restart Kandu"]["hint"], "asks first")
-        self.assertEqual(items["Bazras"]["attrs"], 'data-tab="bazras"')
-        self.assertEqual(items["Daily usage"]["attrs"], 'data-tab="days"')
-        self.assertEqual(items["Live stream"]["attrs"], 'data-tab="activity"')
-
-    def test_more_opens_from_the_header_and_the_bottom_bar(self):
-        self.assertIn('$("more").onclick = $("morenav").onclick = openMore;', self.page)
-        self.assertIn('$("moremenu").showModal();', self.function("openMore"))
-        self.assertIn('<dialog id="moremenu"', self.page)
-
-    @unittest.skipUnless(NODE, "needs node to run the page's script")
-    def test_each_more_action_does_its_work_then_closes_the_menu(self):
-        done = self.run_js("en", """
-const calls = [];
-const dialogs = {};
-const $ = id => dialogs[id] ||= {close: () => calls.push(`close ${id}`), showModal: () => calls.push(`open ${id}`)};
-let lastState = {supervisor: "asleep"};
-const act = async (button, path) => calls.push(`act ${button.dataset.menu} ${path}`);
-const busy = async (button, work) => { calls.push(`busy ${button.dataset.menu}`); await work(); };
-const refreshQueue = async (state, force) => calls.push(`refreshQueue ${state === lastState} ${force}`);
-const setLanguage = chosen => calls.push(`setLanguage ${chosen}`);
-(async () => {
-  const runs = {};
-  for (const what of ["wake", "reload", "restart", "lang"]) {
-    calls.length = 0;
-    await chooseMore({dataset: {menu: what}});
-    runs[what] = [...calls];
-  }
-  console.log(JSON.stringify(runs));
-})();""")
-        self.assertEqual(done["wake"], ["act wake /wake", "close moremenu"])
-        self.assertEqual(done["reload"], ["busy reload", "refreshQueue true true", "close moremenu"])
-        self.assertEqual(done["restart"], ["close moremenu", "open restartbox"])
-        self.assertEqual(done["lang"], ["close moremenu", "setLanguage fa"])
-
-    def test_restart_asks_first(self):
-        self.assertIn('$("restartnow").onclick = e => confirmed(e.currentTarget, "/restart", "restartbox");', self.page)
-        box = self.page.split('<dialog id="restartbox"')[1].split("</dialog>")[0]
-        self.assertIn('value="no" data-t="cancel"', box)
-
-    # Stop.
-
-    @unittest.skipUnless(NODE, "needs node to run the page's script")
-    def test_stop_says_the_bees_at_work_finish_their_step_and_nothing_new_starts(self):
-        texts = self.run_js("en", """console.log(JSON.stringify([0, 1, 3].map(n => stopText({workers: Array(n).fill({})}))));""")
-        kept = "No bee is cut off: what each one makes is kept. No new run, merge or deploy starts until you resume Kandu."
-        self.assertEqual(texts, [f"No bee is at work. {kept}", f"1 bee finishes its step, then rests. {kept}",
-                                 f"3 bees finish their step, then rest. {kept}"])
-        persian = self.run_js("fa", """console.log(JSON.stringify(stopText({workers: Array(3).fill({})})));""")
-        self.assertIn("۳", persian)
-
-    def test_stop_asks_first_and_stop_now_stops_as_stop_did(self):
-        self.assertIn('$("stop").onclick = askStop;', self.page)
-        self.assertIn('$("stoptext").textContent = stopText(lastState || {});', self.function("askStop"))
-        self.assertIn('$("stopnow").onclick = e => confirmed(e.currentTarget, "/stop", "stopbox");', self.page)
-        box = self.page.split('<dialog id="stopbox"')[1].split("</dialog>")[0]
-        self.assertIn('value="no" data-t="keep_running"', box)  # closes it and changes nothing
-        self.assertIn('id="stopnow"', box)
-        self.assertEqual((self.text["en"]["keep_running"], self.text["en"]["stop_now"]), ("Keep running", "Stop now"))
-        self.assertIn("await act(button, path);\n  $(box).close();", self.function("confirmed"))
-
-    # Colours.
-
-    def test_the_colours_are_the_designs_tokens_in_light_and_dark(self):
-        root = self.style.split(":root {")[1].split("}")[0]
-        dark = self.style.split("@media (prefers-color-scheme: dark) { :root {")[1].split("}")[0]
-        for name, (light, night) in self.TOKENS.items():
-            self.assertRegex(root, rf"--{name}:{light};", name)
-            if night:
-                self.assertRegex(dark, rf"--{name}:{night};", name)
-        self.assertIn("color-scheme:light dark;", root)
-
-    def test_the_new_words_read_in_both_languages(self):
-        for key in ("tab_today", "keep_running", "stop_now", "stop_ask", "stop_none", "stop_one", "stop_many", "stop_kept",
-                    "restart_ask", "restart_why", "restart_now", "chip_awake", "chip_asleep", "chip_holding", "chip_stopped",
-                    "chip_wakes", "chip_timer_off", "hint_restart", "hint_land", "hint_zanbourdar", "hint_bazras",
-                    "hint_usage", "hint_live", "hint_language", "hint_didban"):
-            self.assertEqual(self.page.count(f'"{key}": '), 2, key)
 
 
 class StreamTest(Base):
@@ -1961,9 +1656,11 @@ class CleanMergedTest(Base):
         self.assertEqual(self.store.last_event("clean_merged_changed")["enabled"], False)
 
     def test_the_settings_section_has_its_switch(self):
-        page = (ROOT / "kandu" / "dashboard.html").read_text(encoding="utf-8")
-        self.assertIn('flag(s.clean_merged, "clean_merged", "/clean-merged"', page)
-        self.assertIn('data-switch="${esc(path)}"', page)
+        page = (ROOT / "kandu" / "classic-new.html").read_text(encoding="utf-8")
+        settings = page.split("function renderSettings(", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn('<input type="checkbox" data-clean-merged${s.clean_merged ? " checked" : ""}> ${t("clean_merged")}', settings)
+        self.assertIn('if (e.target.matches?.("[data-clean-merged]")) changeCleanMerged(e.target);', page)
+        self.assertIn("act(box, `/clean-merged?enabled=${box.checked}`)", page)
 
 
 class RequestsTest(Base):
@@ -2009,7 +1706,7 @@ class RequestsTest(Base):
         self.assertEqual(self.store.last_event("requests_shown_changed")["enabled"], True)
 
     def test_the_page_shows_each_map_read_only_and_says_when_there_is_none(self):
-        page = dashboard.PAGE.read_text(encoding="utf-8")
+        page = dashboard.CLASSIC_NEW_PAGE.read_text(encoding="utf-8")
         body = page.split("function renderRequests")[1].split("\n}\n")[0]
         marks = page.split("const MAP_MARKS")[1].split("\n")[0]
         for mark in ("✅", "❓", "⏳", "✂️"):

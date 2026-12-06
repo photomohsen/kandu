@@ -6,7 +6,6 @@ dashboard only ever runs it, so the fake is the one thing outside the dashboard.
 import contextlib
 import io
 import json
-import re
 import subprocess
 import tempfile
 import threading
@@ -15,15 +14,15 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from kandu import dashboard, release
+from tests.words import words as page_words
 from kandu.dashboard import Api, dispatch, make_handler
 from kandu.github import GitHub
 from tests.test_dashboard import Base, TOKEN
 from tests.test_release import MIX, MIX_PRS, FakeGh, remotes
-from tests.test_looks import NODE, browser, browser_env, profile_folder
+from tests.test_looks import NODE, browser
 
 ROOT = Path(__file__).resolve().parent.parent
-TEXT = re.compile(r'<script type="application/json" id="text">(.*?)</script>', re.DOTALL)
-LOOKS = {"clean": dashboard.PAGE, "classic": dashboard.CLASSIC_PAGE, "classic-new": dashboard.LOOKS["classic-new"]}
+LOOKS = {"classic-new": dashboard.CLASSIC_NEW_PAGE}
 
 ENTRY = "## 1.1.0 - 2026-11-19\n\n### Features\n- Show the queen's brief (#12)\n\n### Fixes\n- Keep the meadow still (#13)\n"
 PROPOSAL = ("Changes since 1.0.0:\n  #12 Show the queen's brief (Feature)\n  #13 Keep the meadow still (Bug)\n\n"
@@ -196,7 +195,7 @@ class PagesTest(unittest.TestCase):
     def test_every_look_has_the_action_its_dialog_and_its_words_in_both_languages(self):
         for look, path in LOOKS.items():
             page = path.read_text(encoding="utf-8")
-            words = json.loads(TEXT.search(page).group(1))
+            words = page_words()
             for key in ("release_cut", "release_ask", "release_none", "release_open", "release_opened"):
                 self.assertTrue(words["en"].get(key), f"{look}: {key}")
                 self.assertTrue(words["fa"].get(key), f"{look}: fa {key}")
@@ -241,9 +240,9 @@ class BrowserTest(Base):
         self.base = f"http://127.0.0.1:{server.server_address[1]}"
 
     def drive(self, plan):
-        with browser_env() as env, profile_folder() as profile:
+        with tempfile.TemporaryDirectory() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_release.js"), browser(), self.base, profile, TOKEN,
-                                   json.dumps(plan)], capture_output=True, text=True, env=env, timeout=170)
+                                   json.dumps(plan)], capture_output=True, text=True, timeout=170)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
         self.assertEqual(report["errors"], [])

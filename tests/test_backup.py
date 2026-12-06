@@ -19,7 +19,6 @@ from kandu.config import ConfigError, load_config, set_backup
 from kandu.dashboard import Api, dispatch
 from kandu.notify import Notifier
 from kandu.state import StateStore
-from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SECRET = "s3cr3t-value-never-shown"
@@ -55,8 +54,7 @@ class Base(unittest.TestCase):
         self.root = self.tmp / "install"
         local, state = self.root / "local", self.root / "state"
         local.mkdir(parents=True)
-        self.destination = self.tmp / "backups"
-        copy_kandu_yaml(local, self.destination)
+        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         (local / ".env").write_text(f"KANDU_DASHBOARD_TOKEN={SECRET}\n", encoding="utf-8")
         (local / "reports" / "bazras" / "website").mkdir(parents=True)
@@ -68,6 +66,7 @@ class Base(unittest.TestCase):
         (state / "mirror" / "issues.json").write_bytes(b"\x00\x01binary")
         (self.root / "logs").mkdir()
         (self.root / "logs" / "run-1.jsonl").write_text("{}\n", encoding="utf-8")
+        self.destination = self.tmp / "backups"
 
     def make(self, keep=3, day="2026-11-07", clock="03:30:00"):
         return backup.make(self.root, self.destination, keep, now=at(day, clock))

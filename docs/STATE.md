@@ -38,7 +38,7 @@ state/
 | Type | Fields |
 |---|---|
 | `supervisor_woke` | none |
-| `supervisor_slept` | `reason`, `next_wake`, `resets` (when the usage or queen limit that put it to sleep resets; none otherwise) |
+| `supervisor_slept` | `reason`, `next_wake` |
 | `queen_decided` | `task`, `project`, `action`, `note` |
 | `notes_sized` | `task`, `project`, `run_id`, `head_sha`, `notes` |
 | `debt_reported` | `task`, `project`, `finding`, `title`, `body`, `size`, `reason` |
@@ -85,7 +85,12 @@ state/
 | `project_removed` | `project`: the user took a project out of Kandu, from the dashboard or with `kandu.remove` |
 | `project_renamed` | `old`, `new`: the user gave a project a new name in its settings pop-up; earlier events are read under `new` (see Rules) |
 | `machine_added` | `machine`: the user added a machine from the dashboard's form |
+| `machine_changed` | `machine`, `ssh`, `always_on`: the user changed a machine's SSH alias or whether it is always on, from the settings tab; each holds its new value |
+| `machine_removed` | `machine`: the user removed a machine from the settings tab |
 | `project_setting_changed` | `project`, `setting`, `old`, `new`: the user changed a project's setting in the dashboard's settings section; `old` is what it was, from the state or else the registry. `priority`, `daily_token_limit`, `auto_merge` and `frozen` are written in the registry |
+| `project_field_changed` | `project`, `field`, `new`: the user changed one of the project's fields in `projects.yaml` from its settings pop-up (DESIGN §1B), its place among them (`machine`, `path`, `run`, `repos`, `board`, `family`, `description`), or lifted a pause written there (`paused`, false); `new` is the value as written, never a secret value |
+| `project_rules_changed` | `project`, `field`: the user changed `repo_rules` or `queen_rules` from its settings pop-up; the text is never logged |
+| `project_command_changed` | `project`, `field`: the user changed `test`, `setup_command`, `deploy_command` or `run_local` from its settings pop-up; the command is never logged |
 | `pace_changed` | `old`, `new`: the user changed `wake_every_minutes` or `max_cycle_minutes` in the dashboard; each holds both values |
 | `project_setting_carried` | `project`, `setting`, `value`: the first cycle after a setting came set it in the state, once, for a project the install already had, so it keeps its earlier behaviour (`queen_answers_one_way`, true) |
 | `limits_changed` | `session`, `week` |
@@ -95,10 +100,10 @@ state/
 | `telegram_pressed` | `action` (`a` approve, `y` sure, `n` cancel), `task` and `result` (`asked`, `approved`, `changed`, `refused`, `cancelled`, `no_pr`, `off`, `not_your_chat`, `too_long`, `unknown`): a button pressed in Telegram |
 | `requests_shown_changed` | `enabled`: the user showed the open requests on the dashboard, or hid them |
 | `clean_merged_changed` | `enabled`: the user turned the cleanup after a merge on or off from the dashboard |
+| `setting_changed` | `setting`, `old`, `new`: the user changed an install-wide option in `kandu.yaml` from the settings tab, by its key, such as `github.sync_every_minutes`; never a secret, as none of them is one |
+| `first_run_setup_done` | `settings`: the dashboard's first-run setup wrote its answers in `kandu.yaml`, by key: `github.account`, `github.owners`, `language`, `dashboard.theme` and the two usage limits; never a secret |
 | `run_tmp_changed` | `machine`, `enabled`, `folder`: the user turned a machine's run temporary folder on or off, or set its folder, from the dashboard |
-| `pr_test_output` | `code`: Kandu ran the project's `test` on the pushed branch and wrote the PR body's `pr_test_output` section; the run's exit code |
 | `reference_copy_changed` | `enabled`: the user turned the read-only copy of a task's reference on or off from the dashboard |
-| `refining_way_changed` | `way`: the user set the install's refining way, `rounds` or `grilling`, from the dashboard |
 | `reference_copied` | task, project, `repos` (the repos copied), `paths` (how many): a run was given a read-only copy of a reference |
 | `reference_note` | task, project, `note`: why a reference was not, or not wholly, copied; also said once on the task's issue |
 | `parallel_changed` | `total` (or null), `projects`: name → number, for those changed |
@@ -113,8 +118,6 @@ state/
 | `main_tested` | `project`, `repo`, `commit`, `run` (1 or 2), `passed`, `failing`: one run of the project's tests on a `main` commit, with the failing tests' names the run's log gave; at most two for a commit |
 | `main_red` | `project`, `repo`, `commit`, `failing`, `since`: two runs on this commit failed, so merges wait and no new task starts; `since` is when the red began and stays through later red commits, so the user hears once |
 | `main_green` | `project`, `repo`, `commit`: a commit passed after a red one, so the project is no longer red |
-| `base_missing` | `project`, `branch`, `repos`: the base branch the project names is not on GitHub in these repos, so none of its tasks starts; recorded when found missing, and again only when the branch or the repos change |
-| `base_found` | `project`, `branch`: the missing base branch is on GitHub again, so the project's tasks start again |
 | `main_fix_opened` | `project`, `repo`, `commit`, `task`, `url`: the one fix task of a red commit |
 | `main_updated` | `project`, `repo`, `commit`, `task`: `main` was brought into a PR that waited on a red one |
 | `check_skipped` | `project`, `machine` |
@@ -125,7 +128,6 @@ state/
 | `backup_changed` | `enabled`, `at`, `destination`, `keep` |
 | `upstream_checked` | `remote`, `branch`, `behind`, `ahead`: the install's `main` counted against the upstream branch |
 | `upstream_check_failed` | `remote`, `branch`, `reason`: git could not fetch or count; the reason holds no password |
-| `copies_checked` | `copies`: by project, one entry per repo with `repo` and either `error` or `branch`, `on`, `behind`, `ahead`, `dirty` and `updated`: each copy fetched from `origin` and counted, a clean one moved forward |
 | `release_read` | `repo`, `tag`, `url`: the upstream's newest release, read once a day for the header's version badge |
 | `release_read_failed` | `repo`, `reason`: GitHub could not say, or the upstream has no release yet |
 | `upgrade_read` | `version`: the user pressed «Mark as read» on the upgrade notice; the newest version it showed is read |

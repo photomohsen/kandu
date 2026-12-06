@@ -17,12 +17,11 @@ const endpoint = new Promise((resolve, reject) => {
   browser.on("exit", () => reject(new Error(`the browser stopped: ${said}`)));
 });
 let socket, next = 0, session = null;
-const waiting = new Map(), listeners = [], errors = [];
+const waiting = new Map(), errors = [];
 const send = (method, params = {}) => new Promise((resolve, reject) => {
   const id = ++next; waiting.set(id, {resolve, reject});
   socket.send(JSON.stringify({id, method, params, ...(session ? {sessionId: session} : {})}));
 });
-const once = method => new Promise(resolve => listeners.push({method, resolve}));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function evaluate(expression) {
   const answer = await send("Runtime.evaluate", {expression, awaitPromise: true, returnByValue: true});
@@ -56,22 +55,14 @@ async function ready() {
   fail("the page never drew the state");
 }
 
-// Opens the address and waits until the page has loaded and drawn the state.
 async function load(url) {
-  const loaded = once("Page.loadEventFired");
   await send("Page.navigate", {url});
-  await loaded;
+  await sleep(300);
   await ready();
 }
 
-// The meadow's page: Today with the meadow opened in Kandu Clean, the Meadow tab in the classic looks.
-const MEADOW = `(() => {
-  if (document.documentElement.dataset.look === "clean") {
-    document.querySelector('[data-tab="today"]').click();
-    const box = document.getElementById("meadowbox");
-    if (!box.open) box.querySelector("summary").click();
-  } else document.querySelector('.tabs [data-tab="meadow"]').click();
-})()`;
+// The meadow's page: the Meadow tab.
+const MEADOW = `document.querySelector('.tabs [data-tab="meadow"]').click()`;
 // What moves on the meadow: each running animation's name and what it moves, and the bees that fly.
 const MOTION = `new Promise(done => setTimeout(() => done({
   css: document.getAnimations().filter(a => a.playState === "running").map(a => a.animationName + " " + (a.effect.target.closest(".flying") ? "flying" : a.effect.target.closest("#scene") ? "meadow" : "frame")).sort(),
@@ -79,17 +70,10 @@ const MOTION = `new Promise(done => setTimeout(() => done({
 // Each tab that draws from the state and what it holds; "" while it was never drawn.
 const TABS = `(() => Object.fromEntries([["tasks", "projects"], ["settings", "projectsettings"], ["bazras", "bazrasreports"], ["days", "byday"]]
   .map(([tab, id]) => [tab, document.getElementById(id).innerHTML.trim() ? "drawn" : ""])))()`;
-const TASKS_TAB = `document.documentElement.dataset.look === "clean" ? "tasks" : "work"`;
-// The Calm switch: in the header, or in More on a phone in Kandu Clean.
-const CALM = `(() => {
-  const head = document.getElementById("calm");
-  if (head && head.offsetParent) { head.click(); return "header"; }
-  document.getElementById(document.getElementById("morenav")?.offsetParent ? "morenav" : "more").click();
-  document.querySelector('#moremenu [data-menu="calm"]').click();
-  return "more";
-})()`;
-const CALM_SEEN = `({calm: document.documentElement.dataset.calm === "on",
-  pressed: [...document.querySelectorAll("#calm, #moremenu [data-menu=calm]")].filter(b => b.offsetParent || b.id === "calm").map(b => b.getAttribute("aria-pressed"))})`;
+const TASKS_TAB = `"work"`;
+// The Calm switch, in the header.
+const CALM = `(() => { document.getElementById("calm").click(); return "header"; })()`;
+const CALM_SEEN = `({calm: document.documentElement.dataset.calm === "on", pressed: [document.getElementById("calm").getAttribute("aria-pressed")]})`;
 
 (async () => {
   socket = new WebSocket(await endpoint);
@@ -97,7 +81,6 @@ const CALM_SEEN = `({calm: document.documentElement.dataset.calm === "on",
     const message = JSON.parse(data);
     if (message.id && waiting.has(message.id)) { const {resolve, reject} = waiting.get(message.id); waiting.delete(message.id);
       message.error ? reject(new Error(message.error.message)) : resolve(message.result); }
-    for (const listener of listeners.filter(l => l.method === message.method)) { listeners.splice(listeners.indexOf(listener), 1); listener.resolve(message.params); }
     if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
   };
   await new Promise(resolve => { socket.onopen = resolve; });
@@ -108,10 +91,9 @@ const CALM_SEEN = `({calm: document.documentElement.dataset.calm === "on",
   const results = [];
   for (const c of cases) {
     await send("Network.clearBrowserCookies");
-    await send("Network.setCookie", {name: "kandu-look", value: c.look, url: base});
     await send("Emulation.setDeviceMetricsOverride", {width: c.width, height: c.height, deviceScaleFactor: 1, mobile: c.mobile});
-    await load(base + "/");
-    await evaluate(`localStorage.clear(); localStorage.setItem("kandu-tab", document.documentElement.dataset.look === "clean" ? "today" : "meadow")`);
+    await send("Page.navigate", {url: base + "/"}); await sleep(300);
+    await evaluate(`localStorage.clear(); localStorage.setItem("kandu-tab", "meadow")`);
     await load(base + "/");
     const seen = {};
     seen.hidden_tabs = await evaluate(TABS);

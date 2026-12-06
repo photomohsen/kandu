@@ -2,28 +2,24 @@
 import json
 import re
 import subprocess
+import tempfile
 import unittest
 
+from tests.words import languages_js
 from kandu import dashboard
-from tests.test_looks import NODE, ROOT, Served, browser, browser_env, function, line, profile_folder, read, run_js, words
+from tests.test_looks import NODE, ROOT, Served, browser, function, line, read, run_js, words
 
 PAGE = read(dashboard.CLASSIC_NEW_PAGE)
 TEXT = words(PAGE)
 
 
 def js(*parts):
-    return f"const TEXT = {json.dumps(TEXT)};\nlet lang = \"en\";\n" + "".join(parts)
+    return languages_js() + f"const TEXT = {json.dumps(TEXT)};\nlet lang = \"en\";\n" + "".join(parts)
 
 
 class ClassicNewPageTest(unittest.TestCase):
-    def test_it_is_its_own_look_in_the_menu_and_the_config(self):
+    def test_it_is_marked_as_classic_new(self):
         self.assertIn('<html lang="en" data-look="classic-new">', PAGE)
-        self.assertIn('const LOOK_HERE = "classic-new";', PAGE)
-        self.assertEqual(list(dashboard.LOOKS)[1], "classic-new")
-        for lang in ("en", "fa"):
-            self.assertIn("default_look_classic-new", words(read(dashboard.CLASSIC_PAGE))[lang])
-            self.assertIn("default_look_classic-new", words(read(dashboard.PAGE))[lang])
-        self.assertNotEqual(TEXT["fa"]["default_look_classic-new"], TEXT["en"]["default_look_classic-new"])
 
     def test_every_explanation_in_its_markup_has_words_in_both_languages(self):
         keys = set(re.findall(r'data-hint="(\w+)"', PAGE)) | set(re.findall(r'hint_\w+', PAGE.split("<script>")[1]))
@@ -157,11 +153,11 @@ class ClassicNewBrowserTest(Served):
                               models={"m": {"input": tokens, "output": 0, "cache_read": 0, "cache_creation": 0}}, duration_ms=1, is_error=False)
 
     def test_the_header_is_one_row_at_every_width_and_explains_its_buttons(self):
-        cases = [{"lang": lang, "width": w, "height": h, "mobile": False} for w, h in self.WIDTHS for lang in ("en", "fa")]
-        cases += [{"lang": lang, "width": 390, "height": 844, "mobile": True} for lang in ("en", "fa")]
-        with browser_env() as env, profile_folder() as profile:
+        cases = [{"lang": lang, "width": w, "height": h, "mobile": False, "patches": 2} for w, h in self.WIDTHS for lang in ("en", "fa")]
+        cases += [{"lang": lang, "width": 390, "height": 844, "mobile": True, "patches": 2} for lang in ("en", "fa")]
+        with tempfile.TemporaryDirectory() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_classic_new.js"), browser(), self.base, profile, json.dumps(cases)],
-                                  capture_output=True, text=True, env=env, timeout=180)
+                                  capture_output=True, text=True, timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
         self.assertEqual(report["errors"], [])
@@ -191,14 +187,51 @@ class ServedClassicNewTest(Served):
         self.assertEqual(self.open("kandu-look=classic-new")[1], dashboard.CLASSIC_NEW_PAGE.read_bytes())
 
 
+class MachinesCardTest(unittest.TestCase):
+    """Classic new lists the machines with their SSH alias; each can be changed or removed (#180)."""
+
+    def test_each_machine_shows_its_alias_and_offers_change_and_remove(self):
+        machines = [{"name": "hive-box", "ssh": None, "always_on": True},
+                    {"name": "studio", "ssh": "studio-alias", "always_on": False}]
+        for lang in ("en", "fa"):
+            with self.subTest(lang=lang):
+                html = run_js(js(f"lang = {json.dumps(lang)};\n", line(PAGE, "const t = "), line(PAGE, "const esc = "),
+                                 line(PAGE, "const bdi = "), function(PAGE, "machinesCard"),
+                                 f"\nconsole.log(JSON.stringify(machinesCard({json.dumps(machines)})));"))
+                self.assertIn("ssh studio-alias", html)
+                self.assertIn(TEXT[lang]["machine_local"], html)
+                self.assertIn(TEXT[lang]["machine_always_on"], html)
+                self.assertIn('data-machine-edit="studio"', html)
+                self.assertIn('data-machine-remove="studio"', html)
+        self.assertNotEqual(TEXT["fa"]["machines_title"], TEXT["en"]["machines_title"])
+        self.assertIn('id="machinesettings"', PAGE)
+        self.assertIn('id="machinebox"', PAGE)
+
+
+class RunTmpTest(unittest.TestCase):
+    """Classic new lists the machines' run temporary folders (#120); Change opens their pop-up."""
+
+    def test_each_machine_shows_its_folder_and_change_opens_its_pop_up(self):
+        machines = [{"name": "hive-box", "run_tmp": True, "run_tmp_dir": "~/kandu-tmp"},
+                    {"name": "studio", "run_tmp": False, "run_tmp_dir": None}]
+        html = run_js(js(line(PAGE, "const t = "), line(PAGE, "const esc = "), line(PAGE, "const bdi = "), function(PAGE, "runTmpCard"),
+                         f"\nconsole.log(JSON.stringify(runTmpCard({json.dumps(machines)})));"))
+        self.assertIn('<bdi dir="ltr">~/kandu-tmp</bdi>', html)
+        self.assertIn(TEXT["en"]["run_tmp_off"], html)
+        self.assertIn('data-run-tmp="studio"', html)
+        self.assertIn('if (hit("run-tmp")) { changeRunTmp(hit("run-tmp")); return; }', PAGE)
+        self.assertIn('id="runtmpsettings"', PAGE)
+        self.assertIn("function changeRunTmp(", PAGE)
+
+
 if __name__ == "__main__":
     unittest.main()
 
 
-class StoppingInTheClassicLooksTest(unittest.TestCase):
-    """After Stop, both classic looks say Kandu is stopping, with the bees still at work, and then stopped."""
+class StoppingTest(unittest.TestCase):
+    """After Stop, Classic new says Kandu is stopping, with the bees still at work, and then stopped."""
 
-    PAGES = {"classic": read(dashboard.CLASSIC_PAGE), "classic-new": PAGE}
+    PAGES = {"classic-new": PAGE}
 
     @unittest.skipUnless(NODE, "needs node to run the page's script")
     def test_the_state_says_stopping_with_how_many_bees_still_work_then_stopped(self):
@@ -206,7 +239,7 @@ class StoppingInTheClassicLooksTest(unittest.TestCase):
             for lang, words_of in (("en", ("Stopping · 2 bees still at work", "Stopping · 1 bee still at work", "stopped")),
                                    ("fa", ("در حال توقف · ۲ زنبور هنوز سر کار هستند", "در حال توقف · ۱ زنبور هنوز سر کار است",
                                            "متوقف"))):
-                seen = run_js(f"const TEXT = {json.dumps(words(page))};\nlet lang = {json.dumps(lang)};\n"
+                seen = run_js(languages_js() + f"const TEXT = {json.dumps(words(page))};\nlet lang = {json.dumps(lang)};\n"
                               + line(page, "const t = ") + line(page, "const num = ") + line(page, "const faDigits = ")
                               + function(page, "tr") + function(page, "stopWord")
                               + """console.log(JSON.stringify([{stop_requested: true, stopping: 2}, {stop_requested: true, stopping: 1},
@@ -222,4 +255,3 @@ class StoppingInTheClassicLooksTest(unittest.TestCase):
         self.assertIn("finish their step, nothing new starts", TEXT["en"]["hint_stop_queen"])
         self.assertNotIn("the running cycle ends", TEXT["en"]["hint_stop_queen"])
         self.assertIn("قدمشان را تمام می‌کنند", TEXT["fa"]["hint_stop_queen"])
-        self.assertIn('$("stop").title = t("hint_stop");', function(self.PAGES["classic"], "refreshState"))

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 
+from tests.words import languages_js
 from kandu import dashboard
 from kandu.config import NOTIFY_EVENTS, ConfigError, load_config, set_notify_events
 from kandu.dashboard import dispatch
@@ -15,7 +16,7 @@ from tests.test_dashboard import Base, TOKEN
 from tests.test_looks import NODE, function, line, read, run_js, words
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "config.example"
-PAGES = {"classic": dashboard.CLASSIC_PAGE, "classic-new": dashboard.CLASSIC_NEW_PAGE, "clean": dashboard.PAGE}
+PAGES = {"classic-new": dashboard.CLASSIC_NEW_PAGE}
 
 
 def some_words(page):
@@ -104,7 +105,7 @@ class NotifyPagesTest(unittest.TestCase):
                     for lang in ("en", "fa"):
                         self.assertTrue(text[lang].get(key), f"{look} {lang}: {key}")
                     self.assertNotEqual(text["fa"][key], text["en"][key], f"{look}: {key}")
-            self.assertEqual(line(read(path), "const NOTIFY_ORDER = "), line(read(dashboard.CLASSIC_PAGE), "const NOTIFY_ORDER = "))
+            self.assertEqual(line(read(path), "const NOTIFY_ORDER = "), line(read(dashboard.CLASSIC_NEW_PAGE), "const NOTIFY_ORDER = "))
             self.assertEqual(sorted(json.loads(line(read(path), "const NOTIFY_ORDER = ").split("= ")[1].rstrip(";\n"))), sorted(NOTIFY_EVENTS))
 
     def test_classic_new_has_the_telegram_button_and_its_pop_up(self):
@@ -117,7 +118,7 @@ class NotifyPagesTest(unittest.TestCase):
     @unittest.skipUnless(NODE, "needs node to run the page's script")
     def test_the_pop_up_changes_nothing_until_save_and_then_sends_the_whole_list(self):
         page = read(dashboard.CLASSIC_NEW_PAGE)
-        seen = run_js(f"const TEXT = {json.dumps(some_words(page))};\nlet lang = \"fa\";\n" + line(page, "const esc = ") + line(page, "const t = ")
+        seen = run_js(languages_js() + f"const TEXT = {json.dumps(some_words(page))};\nlet lang = \"fa\";\n" + line(page, "const esc = ") + line(page, "const t = ")
                       + "const shown = {}; const $ = id => (shown[id] ??= {innerHTML: '', showModal() { this.open = true; }, close() { this.open = false; }});\n"
                       + "const calls = []; const act = async (b, path) => { calls.push(path); return {}; }; const toast = () => {}; const refreshState = async () => {};\n"
                       + line(page, "const NOTIFY_ORDER = ") + line(page, "const notifyKinds = ") + line(page, "const notifyPath = ")
@@ -142,7 +143,7 @@ class NotifyPagesTest(unittest.TestCase):
     @unittest.skipUnless(NODE, "needs node to run the page's script")
     def test_the_pop_up_connects_telegram_and_turns_on_the_approve_button_on_save(self):
         page = read(dashboard.CLASSIC_NEW_PAGE)
-        seen = run_js(f"const TEXT = {json.dumps(some_words(page))};\nlet lang = \"en\";\n" + line(page, "const esc = ") + line(page, "const t = ")
+        seen = run_js(languages_js() + f"const TEXT = {json.dumps(some_words(page))};\nlet lang = \"en\";\n" + line(page, "const esc = ") + line(page, "const t = ")
                       + "const shown = {}; const $ = id => (shown[id] ??= {innerHTML: '', value: '', showModal() { this.open = true; }, close() { this.open = false; }});\n"
                       + "const calls = []; const act = async (b, path) => { calls.push(path); return {}; }; const toast = () => {}; const refreshState = async () => {};\n"
                       + line(page, "const NOTIFY_ORDER = ") + line(page, "const notifyKinds = ") + line(page, "const notifyPath = ")
@@ -185,8 +186,8 @@ class NotifyPagesTest(unittest.TestCase):
 
     @unittest.skipUnless(NODE, "needs node to run the page's script")
     def test_find_my_chat_lists_the_chats_and_a_press_uses_one(self):
-        page = read(dashboard.PAGE)
-        seen = run_js(f"const TEXT = {json.dumps(some_words(page))};\nlet lang = \"en\";\n" + line(page, "const esc = ") + line(page, "const t = ")
+        page = read(dashboard.CLASSIC_NEW_PAGE)
+        seen = run_js(languages_js() + f"const TEXT = {json.dumps(some_words(page))};\nlet lang = \"en\";\n" + line(page, "const esc = ") + line(page, "const t = ")
                       + "const shown = {}; const $ = id => (shown[id] ??= {innerHTML: '', value: '', focus() {}});\n"
                       + "const sent = []; const sendForm = async (b, path, fields) => { sent.push([path, fields]); return path.endsWith('chats') ? {chats: [{id: '42', name: 'Ana'}]} : {notify: {telegram: {token_set: true, chat_set: true}}}; };\n"
                       + "const toast = () => {}; let lastState = {notify: {}}; let drawn = 0; const tgRedraw = () => { drawn++; };\n"
@@ -206,29 +207,6 @@ class NotifyPagesTest(unittest.TestCase):
         self.assertTrue(seen["chat"])
         self.assertEqual(seen["field"], "")
         self.assertEqual(seen["drawn"], 3)  # an empty token field sends nothing and draws nothing
-
-    @unittest.skipUnless(NODE, "needs node to run the page's script")
-    def test_classic_and_kandu_clean_flip_one_kind_at_a_time(self):
-        clean = read(dashboard.PAGE)
-        seen = run_js(f"const TEXT = {json.dumps(some_words(clean))};\nlet lang = \"en\";\n" + line(clean, "const esc = ") + line(clean, "const t = ")
-                      + line(clean, "const NOTIFY_ORDER = ") + line(clean, "const notifyKinds = ") + line(clean, "const notifyPath = ")
-                      + function(clean, "switchRow") + function(clean, "notifyHtml")
-                      + 'console.log(JSON.stringify(notifyHtml({adapter: "telegram", events: ["pr_ready", "failure"], kinds: ["failure", "pr_ready", "task_done"], language: "en"})));')
-        self.assertEqual(re.findall(r'aria-checked="(\w+)" data-switch="([^"]+)"', seen),
-                         [("true", "/notify?events=failure"), ("false", "/notify?events=pr_ready%2Cfailure%2Ctask_done"), ("true", "/notify?events=pr_ready")])
-        with_bot = run_js(f"const TEXT = {json.dumps(some_words(clean))};\nlet lang = \"en\";\n" + line(clean, "const esc = ") + line(clean, "const t = ")
-                          + line(clean, "const NOTIFY_ORDER = ") + line(clean, "const notifyKinds = ") + line(clean, "const notifyPath = ")
-                          + TG_FUNCTIONS(clean) + function(clean, "switchRow") + function(clean, "notifyHtml")
-                          + 'console.log(JSON.stringify(notifyHtml({adapter: "telegram", events: [], kinds: ["pr_ready"], language: "en", telegram: {token_set: false, chat_set: false, bot: null, buttons: false, listening: false, error: "Telegram answered 401"}})));')
-        self.assertIn('aria-checked="false" data-switch="/telegram/buttons?enabled=true"', with_bot)
-        self.assertIn('id="tg-token" type="password"', with_bot)
-        self.assertIn("Telegram answered 401", with_bot)
-        classic = read(dashboard.CLASSIC_PAGE)
-        self.assertIn('<div id="notifysettings" class="card pad"></div>', classic)
-        self.assertIn('if (e.target.matches?.("[data-notify-kind]")) changeNotify(e.target);', classic)
-        self.assertIn('if (e.target.matches?.("[data-tg-buttons]")) changeTgButtons(e.target);', classic)
-        self.assertIn("data-tg-buttons", function(classic, "notifyCard"))
-        self.assertIn("s.notify", function(classic, "renderSettings").split("const key = ")[1].split("\n")[0])
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 """Kandu's dashboard and its public HTTP API (DESIGN §7). Documented in docs/API.md.
 
-The page has two looks, Kandu Clean in dashboard.html and Classic in classic.html; each uses only this API, so
-all it shows is open to any other system. Reads are open on the bound address; controls need a token.
+The page has one look, Classic new in classic-new.html; it uses only this API, so all it shows is open to any other
+system. Reads are open on the bound address; controls need a token.
 """
 import argparse
 import hashlib
@@ -15,36 +15,37 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import (add, backup, base, bazras, clean, flights, ghlimit, ghmeter, mainred, merge, notify, openprs, queen, questions, remove,
-               rename, review, sessions, split, tasks, timer, tries, upstream, version, waits)
-from . import copies as copy_check
-from .config import (DEFAULT_LOCAL_DIR, NOTIFY_EVENTS, PACE_SETTINGS, PROJECT_MODEL_ROLES, REGISTRY_SETTINGS,
-                     TECHNICAL_DEBT, ConfigError, Inspect, MODEL, load_config, set_project_model, set_backup, set_clean_merged, set_drop_blockers, set_reference_copy, set_refining_way, set_run_tmp, set_inspect, set_limits, set_pace,
-                     set_default_look, set_notify_events, set_parallel, set_project_values, set_show_requests,
+from . import (add, archive, backup, bazras, clean, firstrun, flights, ghlimit, ghmeter, mainred, merge, queen, questions, remove, rename, review, sessions, split,
+               tasks, text, theme, timer, tries, upstream, version, waits)
+from .config import (DEFAULT_LOCAL_DIR, INSTALL_SETTINGS, NOTIFY_EVENTS, PACE_SETTINGS, PROJECT_FIELDS, PROJECT_MODEL_ROLES, REGISTRY_SETTINGS,
+                     RESTART_SETTINGS, RULE_FIELDS, COMMAND_FIELDS, PLACE_FIELDS, install_setting_values, set_install_settings, project_field_values,
+                     resume_in_config, set_project_fields, set_first_run, FIRST_RUN_LIMITS,
+                     TECHNICAL_DEBT, ConfigError, Inspect, MODEL, load_config, set_project_model, set_backup, set_clean_merged, set_drop_blockers, set_weekly_pace, set_reference_copy, set_run_tmp, set_inspect, set_limits, set_pace,
+                     set_notify_events, set_parallel, set_project_values, set_show_requests,
                      set_telegram_buttons)
-from .github import AGENT_LABEL, GitHubError, task_blockers
+from .github import AGENT_LABEL, GitHubError, reachable_owners, task_blockers
 from . import telegram_bot
+from .usage import pace as pace_now
 from .mirror import FRESH_SECONDS, open_github
 from .runner import DEFAULT_LOGS_DIR
 from .state import PROJECT_SETTINGS, StateStore, is_project_setting
 from .tasks import TaskError
 
-PAGE = Path(__file__).with_name("dashboard.html")  # the Kandu Clean look
-CLASSIC_PAGE = Path(__file__).with_name("classic.html")
-CLASSIC_NEW_PAGE = Path(__file__).with_name("classic-new.html")
-LOOK_COOKIE = "kandu-look"  # the look each browser chose; the page sets it
-LOOKS = {"classic": CLASSIC_PAGE, "classic-new": CLASSIC_NEW_PAGE, "clean": PAGE}  # in the order the Look menu lists them
+CLASSIC_NEW_PAGE = Path(__file__).with_name("classic-new.html")  # the dashboard's one look, on every address (ADR 0002)
 FONT = Path(__file__).with_name("vazirmatn.woff2")
+THEME_PATH = "/theme/"  # the active theme's picture: its drawing, its styles and colours, its logo (theme.py)
+THEME_FILES = {"overview": "overview.js", "style": "overview.css", "logo": "logo.svg"}
 TOKEN_ENV = "KANDU_DASHBOARD_TOKEN"
 MAX_BODY = 16384  # a POST's form body; a longer one is refused whole, never cut, as a cut form would save half a command
 BODY_ONLY = ("token", "chat_id")  # secrets a POST takes only from its body, so no URL or log ever holds one
 API = "/api/v1"
 # Every view of the dashboard has its own address: a tab, then what is open over it, as the page reads it. Each answers
 # with the page, so a reload, Back and Forward or a copied link open the same view; what it names is the page's to find.
-VIEW_TABS = ("today", "tasks", "bazras", "settings", "days", "activity", "meadow", "work")  # the Classic looks' own names last
+VIEW_TABS = ("today", "tasks", "bazras", "settings", "days", "activity", "meadow", "work")  # today and tasks, Kandu Clean's names, open Meadow and Work
 VIEW = re.compile(rf"/(?:{'|'.join(VIEW_TABS)})(?:/.*)?")
 QUEUE_CACHE_SECONDS = 900  # GitHub's hourly limit is shared with all else on the account, however many pages are open.
 QUEUE_FRESH_SECONDS = 60
@@ -62,17 +63,10 @@ QUEUE_COLUMNS = (DONE, "Backlog", "Ready", "In progress", "In review", "Needs in
 TOOL_DETAIL_KEYS = ("file_path", "path", "pattern", "command")
 MAX_DETAIL = 200
 CARD_KEYS = ("title", "url", "status", "labels", "priority", "kind", "size", "deadline", "closed_at", "item_id")
-GOAL_LABEL_PREFIX = "goal:"  # a label naming a goal an issue serves, such as `goal:G3`
 USER_DECIDES = waits.USER_DECIDES
 WAITS_FOR_BLOCKER = re.compile(r"blocker \S+#\d+ is not merged yet")  # as the merge gate words it
 REASONS_APART = "; "  # how the merge gate joins its reasons in one decision
 ONE_WAY_DOOR = "this is a one-way door"  # as `merge.merge_waits` words it: with the review's questions, all a yes answers
-
-
-def goal_ids(labels):
-    """The goals an issue's `goal:<id>` labels name, as ids without the prefix, in the labels' order."""
-    return [label[len(GOAL_LABEL_PREFIX):] for label in labels
-            if label.startswith(GOAL_LABEL_PREFIX) and len(label) > len(GOAL_LABEL_PREFIX)]
 
 
 def held_by_blockers(reasons):
@@ -210,7 +204,7 @@ def tests_state(store, task, head, is_open):
     last = None
     asked = False  # the last thing on this head is a request made while it waited
     for i, event in enumerate(events):
-        if event["type"] in ("tests_failed", "tests_passed"):
+        if event["type"] in ("tests_failed", "tests_passed") and event.get("stage") != merge.REVIEW_STAGE:
             last, asked = event, False
         elif event["type"] == "tests_again_requested":
             asked = merge.tests_wait(events[:i], task, head)
@@ -240,8 +234,6 @@ def flower_marks(store):
         elif kind == "decision" and event["decision"] == "merge_waits":
             reasons = event["reason"].split(REASONS_APART)
             mark |= {"pr": "held" if held_by_blockers(reasons) else "waits", "waited": reasons}
-            if merge.WRONG_BASE in reasons:
-                mark["yours"] = True  # only the user can point the PR at the base branch, or close it
         elif kind == "decision" and waits.user_decides(event["reason"]):
             holds = event["reason"].split(REASONS_APART)[1:]  # what holds the merge whatever the user says
             mark |= {"pr": "held" if held_by_blockers(holds) else "waits", "yours": True, "waited": holds}
@@ -304,6 +296,11 @@ def _holds(card, blocker):
     return queen.names_blocker(card.body, card.repo, blocker) or queen.in_relationships(card.blocked_by, blocker)
 
 
+def _ssh_alias(reach):
+    """The SSH alias in a machine's `reach`, or None for the machine Kandu runs on."""
+    return reach[4:] if reach.startswith("ssh ") else None
+
+
 class ApiError(Exception):
     def __init__(self, status, message, extra=None):
         super().__init__(message)
@@ -315,8 +312,10 @@ class ApiError(Exception):
 class Api:
     def __init__(self, config, store, github, logs_dir, token=None, clock=time.monotonic, start_cycle=timer.start_cycle,
                  local_dir=DEFAULT_LOCAL_DIR, timer_on=timer.timer_on, flights_=None, restart=timer.restart,
-                 backup_timer=timer.enable_backup, install_dir=upstream.INSTALL_DIR, gate=None, release=None):
+                 backup_timer=timer.enable_backup, install_dir=upstream.INSTALL_DIR, gate=None, release=None,
+                 owners=reachable_owners, prerequisites=firstrun.prerequisites):
         self.config = config
+        self.prerequisites = prerequisites  # what bin/install finds missing, read again for the first-run setup
         self.gate = gate or ghlimit.GATE
         self.store = store
         self.github = github
@@ -326,11 +325,11 @@ class Api:
         self.start_cycle = start_cycle
         self.timer_on = timer_on
         self.local_dir = local_dir
-        self.flights = flights_ or flights.Flights(config, store, logs_dir, github=github)
+        self.flights = flights_ or flights.Flights(config, store, logs_dir, github=github, local_dir=local_dir)
         self.restart_kandu = restart
+        self.reachable_owners = owners
         self.backup_timer = backup_timer
         self.upstream = upstream.Upstream(install_dir)
-        self.copies = copy_check.Copies()
         self.releases = version.Releases(install_dir)
         self.release_command = release or (lambda args: run_release(install_dir, args))
         self._release_lock = threading.Lock()  # one release at a time
@@ -375,14 +374,14 @@ class Api:
             "paused_in_config": sorted(p.name for p in self.config.projects if p.paused),
             "project_order": [p.name for p in sorted(self.config.projects, key=lambda p: p.priority)],
             "project_settings": self._project_settings(),
+            "archived_projects": [{"name": p.name, "description": p.description} for p in self.config.archived],
             "language": self.config.settings.language,
             "machines": self._machines(),
-            "limits": {"session": limits.session_5h_percent, "week": limits.weekly_percent},
+            "limits": {"session": limits.session_5h_percent, "week": limits.weekly_percent,
+                       "weekly_pace": limits.weekly_pace, "pace": self._weekly_pace()},
             "parallel": self._parallel(),
             "pace": self._pace(),
             "main_red": self._main_red(),
-            "base_missing": self._base_missing(),
-            "open_prs_held": self._open_prs_held(),
             "over_limit": {name: spent for name, spent in tokens.items() if spent["today"] >= spent["limit"]},
             "project_tokens": tokens,
             "queen": self._queen_report(),
@@ -394,13 +393,10 @@ class Api:
             "drop_blockers": self.config.settings.supervisor.queen_drop_blockers,
             "notify": self._notify(),
             "show_requests": self.config.settings.dashboard.show_requests,
-            "default_look": self.config.settings.dashboard.look,
-            "refining_way": self.config.settings.refining.way,
-            "looks": list(LOOKS),
             "clean_merged": self.config.settings.supervisor.clean_merged,
             "reference_copy": self.config.settings.supervisor.reference_copy,
+            "install_settings": self._install_settings(),
             "upstream": self._upstream(),
-            "copies": copy_check.status(self.store, self.config.settings.copies),
             "version_badge": self.releases.status(self.store, self.config.settings.upstream),
             "upgrade": self.releases.upgrade(self.store, self.config.settings.upstream),
             "github_refused": self._github_refused(),
@@ -436,7 +432,7 @@ class Api:
 
     def check_upstream(self, query):
         """Fetches the upstream branch and counts, now. A failure is shown, not raised: the page keeps working."""
-        self.upstream.check(self.store, self._upstream_on(), tell=self._tell)
+        self.upstream.check(self.store, self._upstream_on())
         return self._upstream()
 
     def upstream_tick(self, now=None):
@@ -448,26 +444,7 @@ class Api:
             self.releases.tick(self.store, self.github, settings, now)
         except Exception:  # A failed read is logged by the tick; anything else must not stop the count.
             pass
-        return self.upstream.tick(self.store, settings, now, tell=self._tell)
-
-    def check_copies(self, query):
-        """Fetches every project's copy and counts, now, moving the clean ones forward. A copy that fails is shown."""
-        if not self.config.settings.copies.enabled:
-            raise ApiError(409, "the copy check is off: turn it on in kandu.yaml")
-        self.copies.check(self.config, self.store)
-        return copy_check.status(self.store, self.config.settings.copies)
-
-    def copies_tick(self, now=None):
-        """The dashboard's own clock for the copies: checks when `copies.every_hours` passed since the last check."""
-        self.refresh_config()
-        return self.copies.tick(self.config, self.store, now)
-
-    def _tell(self, message):
-        """Sends a notification the dashboard's own work found, with the config's notifier as it is now; nothing
-        while notifications are off or its kind is."""
-        notifier = notify.notifier_for(self.config.settings, self.store)
-        if notifier is not None:
-            notifier.tell(message)
+        return self.upstream.tick(self.store, settings, now)
 
     def bring_in_updates(self, query):
         """Creates one task on the board of Kandu's own project to bring the commits in through a PR.
@@ -483,6 +460,31 @@ class Api:
             raise ApiError(409, str(e)) from None
         self._queue_time = None
         return {"task": task, "url": url, "created": created}
+
+    def languages(self, query):
+        """The words of every language Kandu has a file for (text.py), keyed by its code, English first, each with
+        English for a key it lacks, and each themed word in the active theme's vocabulary."""
+        return {"languages": text.all_languages(self.theme_name(), self.local_dir)}
+
+    def theme_name(self):
+        """The install's theme, `dashboard.theme`; Hive when it names none that is present (theme.py)."""
+        return theme.chosen(self.config.settings.dashboard.theme, self.local_dir)
+
+    def theme(self, query):
+        """The active theme (theme.py, ADR 0003): its name, its own names, whether it is the install's own, its
+        colours, its vocabulary in every language Kandu has a file for, and the addresses of its picture's files; and
+        every theme present. Only what the user sees changes with it: fields, routes and events keep Kandu's words."""
+        name = self.theme_name()
+        shown = theme.describe(name, self.local_dir)
+        shown["vocabulary"] = {code: theme.vocabulary(name, code, self.local_dir) for code in text.languages()}
+        shown["files"] = {key: f"{THEME_PATH}{filename}" for key, filename in THEME_FILES.items()}
+        every = [{key: value for key, value in theme.describe(each, self.local_dir).items() if key in ("name", "names", "own")}
+                 for each in theme.themes(self.local_dir)]
+        return {"theme": shown, "themes": every}
+
+    def theme_file(self, filename):
+        """A file of the active theme's picture, as bytes, with its content type."""
+        return theme.file(self.theme_name(), filename, self.local_dir), theme.FILES[filename]
 
     def release(self, query):
         """What the next release would be, from `python -m kandu.release` with no yes: it changes nothing.
@@ -635,7 +637,8 @@ class Api:
         return {"enabled": project.inspect.enabled, "at": project.inspect.at or self.config.settings.bazras.at}
 
     def _paused(self):
-        return self.store.paused_projects() | {p.name for p in self.config.projects if p.paused}
+        active = {p.name for p in self.config.projects}  # an archived project stays paused in the state, unseen
+        return (self.store.paused_projects() & active) | {p.name for p in self.config.projects if p.paused}
 
     def _queen_report(self):
         report = queen.last_report(self.store)
@@ -736,7 +739,7 @@ class Api:
                 continue  # Accepted: it waits for nobody, and its slices stand for it until the last one closes it.
             # A task without `agent` is the user's to do by hand: shown for a free flight, never worked by Kandu.
             entry = {"task": task, "title": item.title, "url": item.url, "by_hand": item.by_hand,
-                     "yours": item.waits_by_hand, "goals": goal_ids(item.labels)}
+                     "yours": item.waits_by_hand}
             if item.by_hand:  # Its dialog shows what the user is to do, read from the copy: no GitHub call.
                 entry |= {"goal": (tasks.section_text(item.body or "", "Goal") or "").strip(),
                           "criteria": (tasks.section_text(item.body or "", "Acceptance criteria") or "").strip()}
@@ -789,6 +792,99 @@ class Api:
         names += [None] if None in groups else []
         return {"show_requests": True, "projects": [{"project": n, "requests": groups[n]} for n in names]}
 
+    def _install_settings(self):
+        """Each install-wide option the settings tab changes: its value, its kind and choices, and which take effect
+        only after a restart."""
+        projects = ["", *(p.name for p in self.config.projects)]
+        fields = {key: {"kind": kind, "choices": list(choices)} if choices else {"kind": kind}
+                  for key, (kind, choices) in INSTALL_SETTINGS.items()}
+        for key, (kind, _) in INSTALL_SETTINGS.items():
+            if kind == "language":  # offered as a choice of the languages Kandu has a file for
+                fields[key] = {"kind": "choice", "choices": text.languages()}
+        fields["upstream.project"] = {"kind": "choice", "choices": projects}  # empty: none
+        # Offered: every theme present and whole; listed: every one, a broken one with its problem (theme.py).
+        fields["dashboard.theme"] = {"kind": "theme", "choices": theme.offered(self.local_dir),
+                                     "themes": theme.catalog(self.local_dir)}
+        return {"values": install_setting_values(self.config.settings), "fields": fields,
+                "restart": [key for key in RESTART_SETTINGS if key in INSTALL_SETTINGS]}
+
+    def change_install_settings(self, query):
+        """Changes install-wide options in `kandu.yaml`, each key as the config names it. Nothing is written unless
+        the whole config passes its check on a copy; `permissions`, `brain.*` and secrets are refused. Each change is
+        logged with its option and its new value; none of them is a secret."""
+        given = dict(query)
+        if not given:
+            raise ApiError(400, "give a setting to change, such as github.sync_every_minutes=10")
+        old = install_setting_values(self.config.settings)
+        try:
+            with self._add_lock:
+                written = set_install_settings(given, self.local_dir)
+        except ConfigError as e:
+            raise ApiError(400, e.problems[0]) from None
+        self.refresh_config()
+        for key, value in written.items():
+            if old.get(key) != value:
+                self.store.record("setting_changed", setting=key, old=old.get(key), new=value)
+        return {"install_settings": self._install_settings(),
+                "restart": [key for key in written if key in RESTART_SETTINGS and old.get(key) != written[key]]}
+
+    def setup(self, query):
+        """Whether the first-run setup waits (DESIGN §1A): while it does, every address of the page opens it."""
+        return {"pending": firstrun.pending(self.local_dir)}
+
+    def setup_check(self, query):
+        """What the first-run setup asks, each with its recommended value, and what `bin/install` finds missing, read
+        again now. A POST, with the token, as it runs `gh` and `claude`; the page asks the token before anything."""
+        missing = self.prerequisites()
+        logins = firstrun.logins_missing(missing)
+        try:
+            reachable = [] if any(what.startswith("gh") for what in logins) else self.reachable_owners()
+        except GitHubError:
+            reachable = []
+        github = self.config.settings.github
+        account = reachable[0] if reachable else ""
+        chosen = [owner for owner in github.owners if owner]
+        session, week = firstrun.RECOMMENDED_LIMITS
+        offered = theme.offered(self.local_dir)
+        return {
+            "pending": firstrun.pending(self.local_dir),
+            "missing": [{"what": what, "fix": fix, "login": what in logins} for what, fix in missing],
+            "logged_in": not logins,
+            "account": account,
+            "owners": list(dict.fromkeys([*reachable, *chosen])),
+            "recommended": {"github.account": account or github.account, "github.owners": chosen or ([account] if account else []),
+                            "language": self.config.settings.language, "dashboard.theme": theme.DEFAULT,
+                            FIRST_RUN_LIMITS[0]: session, FIRST_RUN_LIMITS[1]: week},
+            "choices": {"language": text.languages(),
+                        "dashboard.theme": [each for each in theme.catalog(self.local_dir) if each["name"] in offered]},
+        }
+
+    def setup_finish(self, query):
+        """Writes the first-run setup's answers in `kandu.yaml`, after the whole config passes its check on a copy, and
+        marks the setup done, so it never shows again. Refused while `claude` or `gh` is not logged in."""
+        if not firstrun.pending(self.local_dir):
+            raise ApiError(409, "the first-run setup is done: change these in the settings tab")
+        if query.get("confirmed", [""])[0] != "true":
+            raise ApiError(400, "confirm the GitHub account Kandu works as")
+        logins = firstrun.logins_missing(self.prerequisites())
+        if logins:
+            raise ApiError(409, f"not logged in yet: {', '.join(logins)}; log in, then finish again", {"logins": logins})
+        try:
+            with self._add_lock:
+                written = set_first_run(query, self.local_dir)
+        except ConfigError as e:
+            raise ApiError(400, e.problems[0]) from None
+        firstrun.mark_done(self.local_dir)
+        self.refresh_config()
+        self.store.record("first_run_setup_done", settings=written)
+        return {"pending": False, "settings": written}
+
+    def github_owners(self, query):
+        """The users and organizations the GitHub login `gh` uses can reach, so the owners are picked, not typed."""
+        reachable = self.reachable_owners()
+        chosen = self.config.settings.github.owners
+        return {"owners": list(dict.fromkeys([*reachable, *chosen])), "reachable": reachable, "chosen": chosen}
+
     def change_show_requests(self, query):
         """Shows open requests on the dashboard, or hides them, through the config."""
         enabled = query.get("enabled", [""])[0]
@@ -802,33 +898,12 @@ class Api:
         self.store.record("requests_shown_changed", enabled=enabled == "true")
         return {"show_requests": enabled == "true"}
 
-    def change_default_look(self, query):
-        """The look a browser opens in until it chooses its own, in the config."""
-        look = query.get("look", [""])[0]
-        try:
-            set_default_look(look, self.local_dir)
-        except ConfigError as e:
-            raise ApiError(400, e.problems[0]) from None
-        self.config.settings.dashboard.look = look
-        return {"default_look": look}
-
-    def change_refining_way(self, query):
-        """The install's refining way, rounds or grilling, in the config (DESIGN §13)."""
-        way = query.get("way", [""])[0]
-        try:
-            set_refining_way(way, self.local_dir)
-        except ConfigError as e:
-            raise ApiError(400, e.problems[0]) from None
-        self.config.settings.refining.way = way
-        self.store.record("refining_way_changed", way=way)
-        return {"refining_way": way}
-
     def list_flights(self, query):
         return self.flights.list()
 
     def _language(self, query):
         language = query.get("language", [self.config.settings.language])[0]
-        if language not in flights.LANGUAGES:
+        if language not in text.languages():
             raise ApiError(400, "no such language")
         return language
 
@@ -1061,13 +1136,15 @@ class Api:
             self.github.refresh_repo(item.repo)
         except GitHubError as e:
             raise ApiError(503, f"GitHub could not be read: {e}")
-        why = queen.why_no_resume(self.github, item)
-        if why is not None:
-            raise ApiError(409, why)
+        if not self.github.issue_is_open(item.repo, item.number):
+            raise ApiError(409, "its issue is closed")
+        pr = self.github.find_pr(item.repo, item.number)
+        if pr is not None and pr["state"] == "MERGED":
+            raise ApiError(409, "its PR is already merged")
         events = queen.all_events(self.store)
         to = split.BACKLOG if queen.last_outcome(events, key) == "sizing_failed" else "Ready"
         self.github.set_status(project.board, item.url, to)
-        queen.resume(self.store, key, project.name, to)
+        self.store.record("user_resumed", task=key, project=project.name, to=to)
         self._queue_time = None
         return {"task": key, "to": to, "cycle_started": self.start_cycle()}
 
@@ -1253,6 +1330,24 @@ class Api:
         self.store.record("reference_copy_changed", enabled=enabled == "true")
         return {"reference_copy": enabled == "true"}
 
+    def _weekly_pace(self):
+        """Today's step of the weekly pace, from the week's reset the last cycle read; None when it is off or unknown."""
+        today = pace_now(self.config.settings.claude.limits, (self.store.read_current().get("usage") or {}).get("week_resets"))
+        return today and {"day": today.day, "allowed": today.allowed, "next_step": today.next_step}
+
+    def change_weekly_pace(self, query):
+        """Turns the weekly pace on or off, through the config. The next cycle uses it."""
+        enabled = query.get("enabled", [""])[0]
+        if enabled not in ("true", "false"):
+            raise ApiError(400, "give enabled=true or enabled=false")
+        try:
+            set_weekly_pace(enabled == "true", self.local_dir)
+        except ConfigError as e:
+            raise ApiError(400, e.problems[0]) from None
+        self.config.settings.claude.limits.weekly_pace = enabled == "true"
+        self.store.record("weekly_pace_changed", enabled=enabled == "true")
+        return {"weekly_pace": enabled == "true", "pace": self._weekly_pace()}
+
     def change_clean_merged(self, query):
         """Turns the cleanup after a merge on or off, through the config. The next cycle uses it."""
         enabled = query.get("enabled", [""])[0]
@@ -1289,6 +1384,45 @@ class Api:
             raise ApiError(400, str(e)) from None
         self.refresh_config()
         self.store.record("machine_added", machine=result["machine"])
+        return result
+
+    def _known_machine(self, name):
+        if not any(m.name == name for m in self.config.settings.machines):
+            raise ApiError(404, f"no machine named {name}")
+
+    def change_machine(self, query, name):
+        """Changes a machine's SSH alias or whether it is always on, through the config. A new alias is saved only
+        after the machine answers on it."""
+        self._known_machine(name)
+        always_on = query.get("always_on", [None])[0]
+        if always_on not in (None, "true", "false"):
+            raise ApiError(400, "give always_on=true or always_on=false")
+        ssh = query.get("ssh", [None])[0]
+        try:
+            with self._add_lock:
+                result = add.change_machine(name, ssh if ssh else None,
+                                            None if always_on is None else always_on == "true", self.local_dir)
+        except ConfigError as e:
+            raise ApiError(400, e.problems[0]) from None
+        except add.AddError as e:
+            raise ApiError(400, str(e)) from None
+        self.refresh_config()
+        if result["changed"]:
+            self.store.record("machine_changed", machine=name, ssh=_ssh_alias(result["reach"]),
+                              always_on=result["always_on"])
+        return next(m for m in self._machines() if m["name"] == name)
+
+    def remove_machine(self, query, name):
+        """Takes a machine out of the config: refused for the brain's own machine and while a project, archived ones
+        included, runs on it."""
+        self._known_machine(name)
+        try:
+            with self._add_lock:
+                result = add.remove_machine(name, self.local_dir)
+        except (add.AddError, ConfigError) as e:
+            raise ApiError(409, e.problems[0] if isinstance(e, ConfigError) else str(e)) from None
+        self.refresh_config()
+        self.store.record("machine_removed", machine=name)
         return result
 
     def change_run_tmp(self, query, name):
@@ -1346,6 +1480,30 @@ class Api:
         except remove.MemoryPrError as e:
             raise ApiError(409, str(e), {"memory_pr_failed": True}) from None
         except (remove.RemoveError, ConfigError) as e:
+            raise ApiError(409, e.problems[0] if isinstance(e, ConfigError) else str(e)) from None
+        finally:
+            self.refresh_config()
+        return result
+
+    def archive_project(self, query, name):
+        """Archives the project, a soft delete: its entry, memory, board and issues stay, and no agent, sync or view
+        reaches it until it is restored. Refused while anything runs for it."""
+        project = self._project(name)
+        try:
+            with self._add_lock:
+                result = archive.archive_project(project.name, self.store, self.local_dir)
+        except (archive.ArchiveError, ConfigError) as e:
+            raise ApiError(409, e.problems[0] if isinstance(e, ConfigError) else str(e)) from None
+        finally:
+            self.refresh_config()
+        return result
+
+    def restore_project(self, query, name):
+        """Brings an archived project back, paused."""
+        try:
+            with self._add_lock:
+                result = archive.restore_project(name, self.store, self.local_dir)
+        except (archive.ArchiveError, ConfigError) as e:
             raise ApiError(409, e.problems[0] if isinstance(e, ConfigError) else str(e)) from None
         finally:
             self.refresh_config()
@@ -1430,26 +1588,23 @@ class Api:
         return {"paused": True}
 
     def resume_project(self, query, name):
+        """Lifts the project's pause: the dashboard's, and a `paused: true` in its entry in `projects.yaml`, which
+        becomes `paused: false` once the config passes its check on a copy."""
         project = self._project(name)
+        was_paused = project.name in self._paused()
         if project.paused:
-            raise ApiError(409, "this project is paused in its config")
-        if project.name in self._paused():
+            try:
+                with self._add_lock:
+                    resume_in_config(project.name, self.local_dir)
+            except ConfigError as e:
+                raise ApiError(400, e.problems[0]) from None
+            self.refresh_config()
+            self.store.record("project_field_changed", project=project.name, field="paused", new=False)
+        if project.name in self.store.paused_projects():
             self.store.resume_project(project.name)
+        if was_paused:
             self.store.record("project_resumed", project=project.name)
         return {"paused": False}
-
-    def _base_missing(self):
-        """Each project whose base branch the supervisor last found missing on GitHub: the branch and the repos
-        that lack it. Read from the local log."""
-        return {p.name: {"branch": event["branch"], "repos": event["repos"], "why": base.why(event)}
-                for p in self.config.projects if p.base_branch and (event := base.missing(self.store, p)) is not None}
-
-    def _open_prs_held(self):
-        """Each project at its open-PR limit: the limit and the open PRs that hold it. Read from the copy, as the
-        supervisor reads it, so it costs GitHub nothing."""
-        account = self.config.settings.github.account
-        return {p.name: {"limit": p.max_open_prs, "prs": prs} for p in self.config.projects
-                if (prs := openprs.at_limit(self.github, p, account)) is not None}
 
     def _main_red(self):
         """Each project that watches `main` and whose `main` is red, until it passes: the repo, the commit, the
@@ -1473,12 +1628,106 @@ class Api:
         the dashboard may change, from Kandu's state or the registry."""
         paused = self._paused()
         return [{"name": p.name, "paused": p.name in paused, "paused_in_config": p.paused,
-                 "max_parallel_workers": p.max_parallel_workers, "base_branch": p.base_branch}
+                 "max_parallel_workers": p.max_parallel_workers}
                 | {setting: self.store.project_setting(p, setting) for setting in PROJECT_SETTINGS}
                 | {setting: self._registry_value(p, setting) for setting in REGISTRY_SETTINGS}
                 | {f"model_{role}": p.models.get(role, "") for role in PROJECT_MODEL_ROLES}
                 | {"global_models": {role: self.config.settings.claude.models.get(role, "") for role in PROJECT_MODEL_ROLES}}
+                | self._project_fields(p)
                 for p in self.config.projects]
+
+    @staticmethod
+    def _project_fields(project):
+        """Its rules, secret location, task token names, reports, Bazras's lists, test and setup commands, deploy,
+        allowed tools and run_local, as `projects.yaml` has them; a missing one is empty. Only locations, names and
+        commands: the file `secrets_from` names is never read here."""
+        inspect, setup, deploy = project.inspect or Inspect(), project.setup, project.deploy
+        blocks = {"inspect": inspect, "setup": setup, "deploy": deploy}
+        row = {}
+        for key in PROJECT_FIELDS:
+            block, _, name = key.rpartition(".")
+            owner = blocks[block] if block else project
+            row[key.replace(".", "_")] = getattr(owner, name) if owner is not None else []
+        empty = {"secrets_from": project.secrets_from, "run_local": project.run_local,
+                 "setup_command": setup and setup.command, "deploy_command": deploy and deploy.command,
+                 "deploy_mode": deploy and deploy.mode, "deploy_live_url": deploy and deploy.live_url}
+        board = project.board and {"owner": project.board.owner, "number": project.board.number}
+        return row | {key: value or "" for key, value in empty.items()} | {"board": board or ""}
+
+    @staticmethod
+    def _field_key(field_name):
+        """The PROJECT_FIELDS key a settings row's field names: `inspect_units` is `inspect.units`."""
+        block, _, rest = field_name.partition("_")
+        key = f"{block}.{rest}" if block in ("inspect", "setup", "deploy") and rest else field_name
+        return key if key in PROJECT_FIELDS else None
+
+    def change_project_field(self, query, name):
+        """Changes a project's fields after it is added (DESIGN §1B): `field` names one, as the settings row does, and
+        `value` is its new value in JSON; or `fields` maps several to their values, in JSON, saved together or not at
+        all. They are checked on a copy of the config first, then written in its entry in `projects.yaml`; the next run
+        uses them, and a run at work keeps what it started with. The log holds each new value; a rule text or a
+        command is logged only as changed, and a command is answered only as changed.
+
+        Where and how it runs (PLACE_FIELDS) changes only while nothing runs on the project and no cycle runs, and a
+        new machine, path or repo is saved only once the machine answers and the path holds a git copy of the repo,
+        a new board once it exists with Kandu's columns."""
+        project = self._project(name)
+        given = self._given_fields(project, query)
+        values = {self._field_key(field_name): value for field_name, value in given.items()}
+        if None in values:
+            wrong = next(field_name for field_name in given if self._field_key(field_name) is None)
+            raise ApiError(400, f"{project.name}.{wrong}: not a setting the dashboard changes")
+        place = any(key in PLACE_FIELDS for key in values)
+        try:
+            with self._add_lock, (rename.while_idle(self.store, project.name) if place else nullcontext()):
+                if place:
+                    values = self._checked_place(project, project_field_values(project.name, values))
+                values = set_project_fields(project.name, values, self.local_dir)
+        except rename.RenameError as e:
+            raise ApiError(409, str(e)) from None
+        except add.AddError as e:
+            raise ApiError(400, str(e)) from None
+        except ConfigError as e:
+            raise ApiError(400, e.problems[0]) from None
+        self.refresh_config()
+        row, answer = self._project_fields(self._project(project.name)), {}
+        for key, value in values.items():
+            field_name = key.replace(".", "_")
+            if key in COMMAND_FIELDS:  # a command may hold more than the user means to show; it stays in projects.yaml
+                self.store.record("project_command_changed", project=project.name, field=field_name)
+                answer[field_name] = "changed"
+                continue
+            if key in RULE_FIELDS:
+                self.store.record("project_rules_changed", project=project.name, field=field_name)
+            else:
+                self.store.record("project_field_changed", project=project.name, field=field_name, new=value)
+            answer[field_name] = row[field_name]
+        return answer
+
+    @staticmethod
+    def _given_fields(project, query):
+        """The fields a call changes, by the settings row's names, with their values read from JSON."""
+        try:
+            if "fields" in query:
+                given = json.loads(query["fields"][0])
+                if not isinstance(given, dict) or not given:
+                    raise ValueError
+                return given
+            return {query.get("field", [""])[0]: json.loads(query.get("value", [""])[0])}
+        except ValueError:
+            raise ApiError(400, f"{project.name}: give each value in JSON") from None
+
+    def _checked_place(self, project, values):
+        """The values with a new path written as the config writes it, once the new place is checked. Raises
+        AddError with what failed."""
+        if any(key in values for key in ("machine", "path", "repos")) and values.get("repos", project.repos):
+            machine, path = values.get("machine", project.machine), values.get("path", project.path)
+            written = add.check_copy(self.config, project.name, machine, path, values.get("repos", project.repos)[0])
+            if "path" in values or written != project.path:
+                values = values | {"path": written}
+        if "board" in values:
+            add.check_board(self.github, values["board"]["owner"], values["board"]["number"])
+        return values
 
     @staticmethod
     def _read_value(kind, setting, text):
@@ -1529,9 +1778,12 @@ class Api:
             changes[setting] = value
         if registry:
             old = {setting: self._registry_value(project, setting) for setting in registry}
+            idle = rename.while_idle(self.store, project.name) if "multi_user" in registry else nullcontext()
             try:
-                with self._add_lock:
+                with self._add_lock, idle:  # who the board's cards are for is where it runs, as a machine is
                     set_project_values(project.name, registry, self.local_dir)
+            except rename.RenameError as e:
+                raise ApiError(409, str(e)) from None
             except ConfigError as e:
                 raise ApiError(400, e.problems[0]) from None
             self.refresh_config()
@@ -1571,7 +1823,7 @@ class Api:
     def _machines(self):
         """Each machine, and since when it has not answered, as the supervisor last saw it, or null while it does."""
         down = {m["machine"]: m["since"] for m in self.store.read_current().get("unreachable_machines") or []}
-        return [{"name": m.name, "always_on": m.always_on, "down_since": down.get(m.name),
+        return [{"name": m.name, "ssh": _ssh_alias(m.reach), "always_on": m.always_on, "down_since": down.get(m.name),
                  "run_tmp": m.run_tmp, "run_tmp_dir": m.run_tmp_dir}
                 for m in self.config.settings.machines]
 
@@ -1619,8 +1871,11 @@ ROUTES = [
     ("GET", "/didban", Api.didban),
     ("GET", "/requests", Api.requests),
     ("POST", "/requests", Api.change_show_requests),
-    ("POST", "/default-look", Api.change_default_look),
-    ("POST", "/refining-way", Api.change_refining_way),
+    ("POST", "/settings", Api.change_install_settings),
+    ("POST", "/github/owners", Api.github_owners),
+    ("GET", "/setup", Api.setup),
+    ("POST", "/setup/check", Api.setup_check),
+    ("POST", "/setup/finish", Api.setup_finish),
     ("GET", "/bazras", Api.bazras_reports),
     ("GET", "/flights", Api.list_flights),
     ("POST", "/flights/didban", Api.open_didban),
@@ -1648,6 +1903,7 @@ ROUTES = [
     ("POST", "/telegram/test", Api.telegram_test),
     ("POST", "/telegram/buttons", Api.telegram_buttons),
     ("POST", "/clean-merged", Api.change_clean_merged),
+    ("POST", "/weekly-pace", Api.change_weekly_pace),
     ("POST", "/drop-blockers/{owner}/{repo}/{number}", Api.drop_blocker),
     ("POST", "/stop", Api.stop),
     ("POST", "/resume", Api.resume),
@@ -1657,6 +1913,8 @@ ROUTES = [
     ("POST", "/restart", Api.restart),
     ("POST", "/machines", Api.add_machine),
     ("POST", "/machines/{name}/run-tmp", Api.change_run_tmp),
+    ("POST", "/machines/{name}/edit", Api.change_machine),
+    ("POST", "/machines/{name}/remove", Api.remove_machine),
     ("POST", "/projects/detect", Api.detect_project),
     ("POST", "/projects", Api.add_project),
     ("POST", "/wake", Api.wake),
@@ -1665,15 +1923,22 @@ ROUTES = [
     ("POST", "/projects/{name}/resume", Api.resume_project),
     ("POST", "/projects/{name}/inspect", Api.change_inspect),
     ("POST", "/projects/{name}/settings", Api.change_project_settings),
+    ("POST", "/projects/{name}/fields", Api.change_project_field),
     ("POST", "/projects/{name}/remove", Api.remove_project),
+    ("POST", "/projects/{name}/archive", Api.archive_project),
+    ("POST", "/projects/{name}/restore", Api.restore_project),
     ("POST", "/backup", Api.change_backup),
     ("POST", "/upstream/check", Api.check_upstream),
-    ("POST", "/copies/check", Api.check_copies),
     ("POST", "/upstream/bring-in", Api.bring_in_updates),
     ("GET", "/release", Api.release),
+    ("GET", "/languages", Api.languages),
+    ("GET", "/theme", Api.theme),
     ("POST", "/release", Api.cut_release),
     ("POST", "/upgrade/read", Api.upgrade_read),
 ]
+
+# Routes whose empty values count: an empty install setting takes its line out of kandu.yaml.
+KEEPS_BLANK = (Api.change_install_settings,)
 
 
 # What `python -m kandu.release` prints (DESIGN §12): the dashboard reads its words, and never imports it.
@@ -1729,11 +1994,12 @@ def dispatch(api, method, target, supplied_token=None, body=""):
         if method != "GET" and not _token_ok(api.token, supplied_token):
             return 403, {"error": "a valid token is required"}
         try:
-            query = parse_qs(url.query)
+            blank = handler in KEEPS_BLANK  # an empty value means something there, such as "back to the default"
+            query = parse_qs(url.query, keep_blank_values=blank)
             leaked = [name for name in BODY_ONLY if name in query]
             if leaked:
                 return 400, {"error": f"send {leaked[0]} in the request's body, not in the URL"}
-            for key, values in parse_qs(body or "").items():
+            for key, values in parse_qs(body or "", keep_blank_values=blank).items():
                 query.setdefault(key, values)
             return 200, handler(api, query, *map(unquote, match.groups()))
         except ApiError as e:
@@ -1815,11 +2081,12 @@ def make_handler(api):
         def do_GET(self):
             path = urlparse(self.path).path
             if path == "/" or VIEW.fullmatch(path):
-                api.refresh_config()  # a default look changed by hand counts at once
-                page = page_for(self.headers.get("Cookie"), api.config.settings.dashboard.look)
-                self._send(200, page.read_bytes(), "text/html; charset=utf-8", cache=False)
+                self._send(200, CLASSIC_NEW_PAGE.read_bytes(), "text/html; charset=utf-8", cache=False)
             elif path == f"/{FONT.name}":
                 self._send(200, FONT.read_bytes(), "font/woff2")
+            elif path.startswith(THEME_PATH) and path[len(THEME_PATH):] in THEME_FILES.values():
+                api.refresh_config()
+                self._send(200, *api.theme_file(path[len(THEME_PATH):]), cache=False)
             elif path == f"{API}/stream":
                 self._stream()
             else:
@@ -1829,18 +2096,6 @@ def make_handler(api):
             self._answer("POST")
 
     return Handler
-
-
-def page_for(cookie_header, default_look="classic"):
-    """The page of the look a browser chose, from its Cookie header. A browser that chose nothing, or a look that is
-    gone such as the honeycomb, opens in the install's default look. The header is split by hand: the cookies of
-    127.0.0.1 are shared by every local app, and one malformed cookie would stop a strict parser before it reaches ours."""
-    default = LOOKS.get(default_look, CLASSIC_PAGE)
-    for pair in (cookie_header or "").split(";"):
-        name, _, value = pair.partition("=")
-        if name.strip() == LOOK_COOKIE:
-            return LOOKS.get(value.strip(), default)
-    return default
 
 
 def main():
@@ -1856,7 +2111,6 @@ def main():
     bind, port = config.settings.dashboard.bind, config.settings.dashboard.port
     ghmeter.sample_forever()  # the limit as GitHub sees it, beside the calls the meter counts
     upstream.tick_forever(api.upstream_tick)  # does nothing while `upstream.enabled` is off; reads releases daily
-    upstream.tick_forever(api.copies_tick, name="copies")  # does nothing while `copies.enabled` is off
     threading.Thread(target=api.bot.run_forever, daemon=True).start()  # Telegram's buttons; idle without a token
     server = ThreadingHTTPServer((bind, port), make_handler(api))
     print(f"dashboard: http://{bind}:{port}")

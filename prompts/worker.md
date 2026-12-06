@@ -33,6 +33,7 @@ Work the queen sends you on a PR is done the same way: her order is your finding
 ## Stay inside the task
 - Write commits, PRs and comments in English.
 - Change only what the issue asks. Anything else you notice goes in your report, not in the diff.
+- When a criterion, built as written, goes against how the project already does the same kind of thing (where such a thing lives, how it looks or is named, how it runs), build it as written, and start the PR description with one line: `Clash with the project:` the criterion, and the existing case it goes against, with its path.
 - Never touch a forbidden area of the project.
 - Never show a secret. Write `<REDACTED>` in commands, output and PR text.
 - On a public repo, the PR and the issue are public: no private details in them.

@@ -224,7 +224,7 @@ def main():
             print(copy)
         return 0
     store = StateStore()
-    notifier = notifier_for(config.settings, store)
+    notifier = notifier_for(config.settings, store, args.local)
     if notifier is not None:
         store.listeners.append(notifier.on_event)
     destination = Path(args.destination) if args.destination else None

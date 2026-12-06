@@ -1,21 +1,21 @@
 """The dashboard's upgrade notice: what a new version brought, until the user marks it as read (issue #123)."""
 import json
-import re
 import subprocess
+import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from kandu import dashboard
+from tests.words import words as page_words
 from kandu.dashboard import dispatch, make_handler
-from tests.test_looks import NODE, browser, browser_env, profile_folder
+from tests.test_looks import NODE, browser
 from tests.test_upstream import TOKEN
 from tests.test_version import NOW, Installed
 
 ROOT = Path(__file__).resolve().parent.parent
-TEXT = re.compile(r'<script type="application/json" id="text">(.*?)</script>', re.DOTALL)
-LOOKS = {"clean": dashboard.PAGE, "classic": dashboard.CLASSIC_PAGE, "classic-new": dashboard.CLASSIC_NEW_PAGE}
+LOOKS = {"classic-new": dashboard.CLASSIC_NEW_PAGE}
 
 E120 = "## 1.2.0 - 2026-11-20\n\n### Features\n- Show the **queen's** brief (#12)\n\n### Fixes\n- Keep the <meadow> still (#13)"
 E111 = "## 1.1.1 - 2026-11-15\n\n### Fixes\n- Count tokens once (#11)"
@@ -181,7 +181,7 @@ class PagesTest(unittest.TestCase):
             main = page[page.index("<main>"):]
             self.assertRegex(main, r'^<main>\s*<section id="upgrade" class="upgrade"[^>]*hidden', look)
             self.assertIn("renderUpgrade(s.upgrade)", page, look)
-            words = json.loads(TEXT.search(page).group(1))
+            words = page_words()
             self.assertEqual(words["en"]["upgrade_title"], "Kandu was upgraded to {v}", look)
             self.assertEqual(words["en"]["upgrade_read"], "Mark as read", look)
             self.assertTrue(words["fa"]["upgrade_title"].count("{v}") == 1, look)
@@ -214,9 +214,9 @@ class BrowserTest(Upgraded):
         self.base = f"http://127.0.0.1:{server.server_address[1]}"
 
     def drive(self, plan):
-        with browser_env() as env, profile_folder() as profile:
+        with tempfile.TemporaryDirectory() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_upgrade.js"), browser(), self.base, profile, TOKEN,
-                                   json.dumps(plan)], capture_output=True, text=True, env=env, timeout=170)
+                                   json.dumps(plan)], capture_output=True, text=True, timeout=170)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
         self.assertEqual(report["errors"], [])
@@ -231,7 +231,7 @@ class BrowserTest(Upgraded):
             where = f"{look} {lang}"
             self.assertEqual(case["page"], look, where)
             self.assertFalse(shown["hidden"], where)
-            words = json.loads(TEXT.search(LOOKS[look].read_text(encoding="utf-8")).group(1))[lang]
+            words = page_words()[lang]
             self.assertEqual(shown["title"], words["upgrade_title"].replace("{v}", "1.2.0"), where)
             self.assertEqual(shown["button"], words["upgrade_read"], where)
             self.assertEqual(shown["entries"], [E120, E111, E110], where)

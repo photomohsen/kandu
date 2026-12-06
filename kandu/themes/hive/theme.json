@@ -1,0 +1,46 @@
+{
+ "names": {
+  "en": "Hive",
+  "fa": "کندو"
+ },
+ "colors": {
+  "light": {
+   "bg": "#f6f5f2",
+   "surface": "#fff",
+   "sunken": "#f1efea",
+   "ink": "#1d1b18",
+   "muted": "#6c675e",
+   "line": "#e6e3dc",
+   "accent": "#9a6400",
+   "honey": "#f5b301",
+   "on-honey": "#2a1d00",
+   "bad": "#c43d2f",
+   "good": "#2f8a4e",
+   "sky-top": "#cfe9f5",
+   "sky-low": "#fdf2cf",
+   "grass": "#a9cf6b",
+   "grass-deep": "#7fb24d",
+   "soil": "#b98b4e",
+   "hive": "#e9a820",
+   "hive-dark": "#b87b0f"
+  },
+  "dark": {
+   "bg": "#131210",
+   "surface": "#1b1a17",
+   "sunken": "#23211d",
+   "ink": "#eeece6",
+   "muted": "#a29d92",
+   "line": "#2f2c27",
+   "accent": "#f5b301",
+   "bad": "#f0806f",
+   "good": "#6fce8e",
+   "sky-top": "#141b33",
+   "sky-low": "#3a2a2c",
+   "grass": "#3f5a2b",
+   "grass-deep": "#2e4620",
+   "soil": "#5e4221",
+   "hive": "#d39516",
+   "hive-dark": "#8d5e0b"
+  }
+ }
+}

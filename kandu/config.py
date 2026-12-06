@@ -17,6 +17,8 @@ from typing import Union, get_args, get_origin, get_type_hints
 
 import yaml
 
+from . import text, theme
+
 DEFAULT_LOCAL_DIR = Path(__file__).resolve().parent.parent / "local"
 SSH_REACH = re.compile(r"ssh \w[\w.@-]*")
 RUN_MODES = ("clone", "in-place")  # where a project runs: always set by the user, never inferred
@@ -27,21 +29,16 @@ CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
 MODEL = re.compile(r"[a-z][\w.\[\]-]*")  # It reaches `claude --model`, so it cannot be a flag.
 GIT_NAME = re.compile(r"\w[\w./-]*")  # a remote or branch that reaches git as an argument, so never a flag
 TECHNICAL_DEBT = "Technical debt"
+WEEK_STARTS = re.compile(r"(mon|tue|wed|thu|fri|sat|sun) ([01]\d|2[0-3]):[0-5]\d")
 SPLIT_APPROVALS = ("user", "queen")   # who accepts a split proposal; the dashboard's switch wins over the registry
 BOARD_COLUMNS = ("Backlog", TECHNICAL_DEBT, "Ready", "In progress", "In review", "Needs info", "Needs split", "Blocked", "Done")
 BOARD_FIELDS = {"Priority": ("High", "Medium", "Low"), "Kind": ("Bug", "Feature", "Chore"),
                 "Size": ("Small", "Medium", "Large")}
 DEADLINE_FIELD = "Deadline"
 NOTIFY_EVENTS = ("supervisor_stopped", "failure", "needs_decision", "pr_ready", "task_done", "usage_limit", "claude_login",
-                 "machine_unreachable", "upstream")
-NOTIFY_LANGUAGES = ("en", "fa")
+                 "machine_unreachable")
 # A run temporary folder's parent: absolute or under ~, with no `..` and no space, and never the root or ~ itself.
 RUN_TMP_DIR = re.compile(r"(/|~/)[\w.@+/-]*[\w@+-][\w.@+/-]*")
-LOOKS = ("classic", "classic-new", "clean")  # the dashboard's looks: Classic, Classic new and Kandu Clean
-# The refining way (GLOSSARY): how a request becomes tasks in this install. `rounds` is `/kandu-task`'s own rounds;
-# `grilling` is `/kandu-grill-with-docs`, then `/kandu-to-issue`.
-ROUNDS, GRILLING = "rounds", "grilling"
-REFINING_WAYS = (ROUNDS, GRILLING)
 
 
 class ConfigError(Exception):
@@ -83,7 +80,10 @@ class Machine:
 @dataclass
 class ClaudeLimits:
     session_5h_percent: int
-    weekly_percent: int
+    weekly_percent: int = 50         # when kandu.yaml names none
+    weekly_pace: bool = False        # spread weekly_percent over the 7 days of Claude's week: day n allows n/7 of it
+    week_starts: str | None = None   # "fri 20:00", this machine's time; without it the week starts 7 days before
+                                     # the weekly reset `/usage` names
 
 
 @dataclass
@@ -168,21 +168,6 @@ class Upstream:
 
 
 @dataclass
-class Copies:
-    """How far each project's copy is from GitHub (DESIGN §9): fetched and counted every `every_hours`, a clean copy
-    on its default branch moved forward, and the counts shown beside the project's name on the meadow."""
-    enabled: bool = True
-    every_hours: int = 6           # how often the dashboard checks by itself; «Refresh copies now» checks at once
-
-
-@dataclass
-class Refining:
-    """The install's refining way (DESIGN §13): one for every project, read by Didban, `/kandu-task` and the
-    terminal, and held in code by `kandu.tasks`."""
-    way: str = ROUNDS
-
-
-@dataclass
 class Rules:
     allow: list[str] = field(default_factory=list)
     deny: list[str] = field(default_factory=list)
@@ -203,7 +188,7 @@ class Dashboard:
     bind: str
     port: int
     show_requests: bool = False    # list open requests with their decision maps; off until the user turns it on
-    look: str = "classic"          # the look a browser opens in until it chooses its own (LOOKS)
+    theme: str = "hive"            # what the user sees: a shipped theme, or the install's own under `<local>/themes/`
 
 
 @dataclass
@@ -257,16 +242,13 @@ class Project:
     max_parallel_workers: int
     paused: bool
     daily_token_limit: int
-    max_open_prs: int | None = None  # this many open PRs by `github.account` on its repos hold its new work; none: no limit
     description: str = ""
-    base_branch: str = ""            # the branch Kandu works on and merges into; empty: the repo's default branch
     board: Board | None = None
     run_local: str | None = None
     setup: Setup | None = None       # run before Kandu runs `test` in a checkout of its own, when that needs it
     deploy: Deploy | None = None
     inspect: Inspect | None = None   # Bazras's daily look; without it, or with it off, Bazras leaves the project alone
-    secrets_from: str | None = None  # a dotenv file, or one sealed with age when it ends in `.age`
-    secrets_identity: str | None = None  # the age identity file that opens a sealed `secrets_from`
+    secrets_from: str | None = None
     task_tokens: dict[str, str] = field(default_factory=dict)  # token name -> what it is for
     forbidden: list[str] = field(default_factory=list)
     repo_rules: str = ""
@@ -278,13 +260,11 @@ class Project:
     watch_main: bool = False         # test `main` when a PR's tests fail; two failures on one commit hold the project
     multi_user: bool = False         # several people share the board, each with a Kandu of their own: this install
                                      # sees only the cards assigned to its `github.account`; off, assignees do not matter
-    # A team repo's own rule on PRs (DESIGN §4): the heading of a PR body section Kandu fills with the tail of its own run of `test` on the pushed branch, such as
-    # "Local test output"; the worker's own text there is replaced. Empty: none.
-    pr_test_output: str = ""
     allowed_tools: list[str] = field(default_factory=list)   # added to the worker's and live check's rules, if they have any
     reports: list[str] = field(default_factory=list)   # files on its machine that `kandu.brief show` reads, read-only
     models: dict[str, str] = field(default_factory=dict)   # role -> model for this project; a role not named here
                                                            # runs on `claude.models`, and without it on Claude's default
+    archived: bool = False           # kept in the registry, out of every run, sync and look; `kandu.archive` sets it
 
 
 @dataclass
@@ -302,8 +282,6 @@ class Settings:
     bazras: BazrasSettings = field(default_factory=BazrasSettings)
     backup: Backup = field(default_factory=Backup)
     upstream: Upstream = field(default_factory=Upstream)
-    copies: Copies = field(default_factory=Copies)
-    refining: Refining = field(default_factory=Refining)
 
 
 @dataclass
@@ -325,7 +303,8 @@ class DidbanConfig:
 @dataclass
 class Config:
     settings: Settings
-    projects: list[Project]
+    projects: list[Project]          # every project that is not archived: the only ones any agent, sync or look sees
+    archived: list[Project] = field(default_factory=list)
 
     def machine(self, name):
         return next(m for m in self.settings.machines if m.name == name)
@@ -341,17 +320,6 @@ class Config:
         if project.auto_merge is not None:
             return project.auto_merge
         return self.settings.supervisor.auto_merge
-
-
-def sealed(secrets_from):
-    """True for a secrets file sealed with age: its name ends in `.age`."""
-    return bool(secrets_from) and secrets_from.endswith(".age")
-
-
-def secret_paths(project):
-    """The files that hold or open a project's secrets: no agent may read them."""
-    return [path for path in (getattr(project, "secrets_from", None), getattr(project, "secrets_identity", None))
-            if path]
 
 
 def _type_name(tp):
@@ -421,6 +389,13 @@ def _check_one_of(value, allowed, where, problems):
         problems.append(f"{where}: must be one of {', '.join(allowed)}, got {value!r}")
 
 
+def _check_language(code, where, problems):
+    """A language is one Kandu has a file for (text.py)."""
+    if code not in text.languages():
+        problems.append(f"{where}: Kandu has no text in {code!r}: there is no file kandu/languages/{code}.json. "
+                        f"Choose one of {', '.join(text.languages())}")
+
+
 def _check_positive(value, where, problems):
     if value < 1:
         problems.append(f"{where}: must be at least 1, got {value}")
@@ -436,6 +411,7 @@ def _is_inside(path, folder):
 
 
 def _check_settings(s, problems):
+    _check_language(s.language, "language", problems)
     names = [m.name for m in s.machines]
     if len(set(names)) != len(names):
         problems.append("machines: names must be unique")
@@ -457,6 +433,9 @@ def _check_settings(s, problems):
     _check_one_of(s.claude.auth, ("subscription", "api_key"), "claude.auth", problems)
     _check_percent(s.claude.limits.session_5h_percent, "claude.limits.session_5h_percent", problems)
     _check_percent(s.claude.limits.weekly_percent, "claude.limits.weekly_percent", problems)
+    if s.claude.limits.week_starts is not None and not WEEK_STARTS.fullmatch(s.claude.limits.week_starts):
+        problems.append(f"claude.limits.week_starts: give a day and a time such as 'fri 20:00', "
+                        f"got {s.claude.limits.week_starts!r}")
     _check_positive(s.claude.login_warn_days, "claude.login_warn_days", problems)
     for role, model in s.claude.models.items():
         _check_one_of(role, MODEL_ROLES, "claude.models", problems)
@@ -469,7 +448,7 @@ def _check_settings(s, problems):
     for event in s.notify.events:
         _check_one_of(event, NOTIFY_EVENTS, "notify.events", problems)
     if s.notify.language is not None:
-        _check_one_of(s.notify.language, NOTIFY_LANGUAGES, "notify.language", problems)
+        _check_language(s.notify.language, "notify.language", problems)
 
     for name in ("wake_every_minutes", "max_cycle_minutes", "max_parallel_workers", "max_parallel_sizers",
                  "queen_max_retries", "queen_daily_token_limit", "unreachable_alert_hours"):
@@ -482,8 +461,8 @@ def _check_settings(s, problems):
     _check_backup(s.backup.enabled, s.backup.at, s.backup.destination, s.backup.keep, problems)
     if not 1 <= s.dashboard.port <= 65535:
         problems.append(f"dashboard.port: must be between 1 and 65535, got {s.dashboard.port}")
-    _check_one_of(s.dashboard.look, LOOKS, "dashboard.look", problems)
-    _check_one_of(s.refining.way, REFINING_WAYS, "refining.way", problems)
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", s.dashboard.theme):
+        problems.append(f"dashboard.theme: a theme's folder name, lowercase letters, digits and dashes, got {s.dashboard.theme!r}")
 
 
 def _check_run_tmp(enabled, folder, where, problems):
@@ -536,12 +515,7 @@ def _check_projects(projects, s, problems):
                                 "so they must all be multi_user or none")
         elif p.multi_user:
             problems.append(f"{where}.multi_user: needs a board")
-        if p.pr_test_output != p.pr_test_output.strip() or "\n" in p.pr_test_output or p.pr_test_output.startswith("#"):
-            problems.append(f"{where}.pr_test_output: must be a heading's words on one line, without '#', "
-                            f"got {p.pr_test_output!r}")
         _check_one_of(p.run, RUN_MODES, f"{where}.run", problems)
-        if p.base_branch and not GIT_NAME.fullmatch(p.base_branch):
-            problems.append(f"{where}.base_branch: not a branch name: {p.base_branch!r}")
         if p.machine not in machines:
             problems.append(f"{where}.machine: unknown machine {p.machine!r}")
         if p.run == "clone" and p.machine != s.brain.machine:
@@ -551,10 +525,6 @@ def _check_projects(projects, s, problems):
                             f"written the same way, got {p.path!r}")
         if p.task_tokens and not p.secrets_from:
             problems.append(f"{where}.task_tokens: needs secrets_from, the file they are read from")
-        if sealed(p.secrets_from) and not p.secrets_identity:
-            problems.append(f"{where}.secrets_identity: needed for a secrets_from that ends in .age")
-        if p.secrets_identity and not sealed(p.secrets_from):
-            problems.append(f"{where}.secrets_identity: only for a secrets_from that ends in .age")
         for name, purpose in p.task_tokens.items():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
                 problems.append(f"{where}.task_tokens: not a variable name: {name!r}")
@@ -573,6 +543,8 @@ def _check_projects(projects, s, problems):
         for report in p.reports:
             if not report.strip():
                 problems.append(f"{where}.reports: a path must not be empty")
+        if not p.test.strip():   # Kandu has no "no tests" mode: `sh -c ""` would pass every change untested
+            problems.append(f"{where}.test: must not be empty")
         if p.setup is not None:
             if not p.setup.command.strip():
                 problems.append(f"{where}.setup.command: must not be empty")
@@ -588,8 +560,6 @@ def _check_projects(projects, s, problems):
         _check_positive(p.priority, f"{where}.priority", problems)
         _check_positive(p.max_parallel_workers, f"{where}.max_parallel_workers", problems)
         _check_positive(p.daily_token_limit, f"{where}.daily_token_limit", problems)
-        if type(p.max_open_prs) is int:  # another kind is refused when the entry is read
-            _check_positive(p.max_open_prs, f"{where}.max_open_prs", problems)
 
 
 def _check_upstream(s, projects, problems):
@@ -602,6 +572,21 @@ def _check_upstream(s, projects, problems):
         project = next((p for p in projects if p.name == u.project), None)
         if project is None or project.board is None:
             problems.append(f"upstream.project: must name a project with a board, Kandu's own repo, got {u.project!r}")
+
+
+def set_weekly_pace(enabled, local_dir=DEFAULT_LOCAL_DIR):
+    """Turns the weekly pace on or off in `kandu.yaml`'s `claude.limits`, line by line: the line goes right after
+    `weekly_percent`, at its indent, when it is not there yet."""
+    path = Path(local_dir) / "kandu.yaml"
+    text, value = path.read_text(encoding="utf-8"), "true" if enabled else "false"
+    text, found = re.subn(r"^(\s+weekly_pace:\s*)(true|false)", rf"\g<1>{value}", text, flags=re.MULTILINE)
+    if found == 0:
+        text, found = re.subn(r"^(\s+)(weekly_percent:.*)$", rf"\g<1>\g<2>\n\g<1>weekly_pace: {value}", text,
+                              count=1, flags=re.MULTILINE)
+    loaded = ((yaml.safe_load(text) or {}).get("claude") or {}).get("limits") or {}
+    if found != 1 or loaded.get("weekly_pace") is not enabled:
+        raise ConfigError(["claude.limits.weekly_pace: could not be written; change it in kandu.yaml by hand"])
+    _replace_file(path, text)
 
 
 def set_limits(session, week, local_dir=DEFAULT_LOCAL_DIR):
@@ -901,34 +886,6 @@ def set_show_requests(enabled, local_dir=DEFAULT_LOCAL_DIR):
     _replace_file(path, text)
 
 
-def set_default_look(look, local_dir=DEFAULT_LOCAL_DIR):
-    """Sets the install's default look in `kandu.yaml`'s `dashboard` block, line by line. Nothing is written if it is
-    not one of LOOKS."""
-    problems = []
-    _check_one_of(look, LOOKS, "dashboard.look", problems)
-    if problems:
-        raise ConfigError(problems)
-    path = Path(local_dir) / "kandu.yaml"
-    text = _set_top_block(path.read_text(encoding="utf-8"), "dashboard", {"look": look})
-    if ((yaml.safe_load(text) or {}).get("dashboard") or {}).get("look") != look:
-        raise ConfigError(["dashboard.look: could not be written; change it in kandu.yaml by hand"])
-    _replace_file(path, text)
-
-
-def set_refining_way(way, local_dir=DEFAULT_LOCAL_DIR):
-    """Sets the install's refining way in `kandu.yaml`'s `refining` block, line by line. Nothing is written if it is
-    not one of REFINING_WAYS."""
-    problems = []
-    _check_one_of(way, REFINING_WAYS, "refining.way", problems)
-    if problems:
-        raise ConfigError(problems)
-    path = Path(local_dir) / "kandu.yaml"
-    text = _set_top_block(path.read_text(encoding="utf-8"), "refining", {"way": way})
-    if ((yaml.safe_load(text) or {}).get("refining") or {}).get("way") != way:
-        raise ConfigError(["refining.way: could not be written; change it in kandu.yaml by hand"])
-    _replace_file(path, text)
-
-
 # What the dashboard's settings tab changes in a project's entry, and the kind of each value. The next cycle uses them.
 REGISTRY_SETTINGS = {"priority": int, "daily_token_limit": int, "auto_merge": bool, "frozen": bool, "multi_user": bool}
 # The supervisor's pace in `kandu.yaml`. A new wake interval reaches the timer on "Restart Kandu".
@@ -1071,6 +1028,234 @@ def _set_project_map_value(text, name, block, key, value):
     return "\n".join(lines)
 
 
+# What a project's settings pop-up changes after the project is added, each written in its entry in `projects.yaml`
+# (DESIGN §1B), with the kind of its value. Only locations, names and commands: no secret value is read or written here.
+# A key with a dot is in that block of the entry: `inspect`, Bazras's look, `setup` or `deploy`. The next run uses them;
+# a run at work keeps its own.
+PROJECT_FIELDS = {"secrets_from": "location", "task_tokens": "tokens", "forbidden": "list", "repo_rules": "text",
+                  "queen_rules": "text", "reports": "list", "inspect.tests": "bool", "inspect.units": "list",
+                  "inspect.cron": "list", "inspect.logs": "list", "inspect.checks": "list", "inspect.ignore": "list",
+                  "test": "command", "setup.command": "command", "setup.inputs": "list", "deploy.command": "command",
+                  "deploy.mode": "line", "deploy.live_url": "location", "allowed_tools": "list", "run_local": "command",
+                  "machine": "name", "path": "name", "run": "name", "repos": "list", "board": "board", "family": "name",
+                  "description": "line"}
+# Where and how a project runs: changed only while nothing runs on it and no supervisor cycle runs, and a new machine,
+# path, repo or board is checked before it is saved (DESIGN §1B).
+PLACE_FIELDS = ("machine", "path", "run", "repos", "board", "family", "description")
+RULE_FIELDS = ("repo_rules", "queen_rules")   # free text, logged only as changed
+COMMAND_FIELDS = ("test", "setup.command", "deploy.command", "run_local")   # commands, logged only as changed
+# An empty command takes these out: run_local its key, setup.command and deploy.command their whole block.
+DROPPED_WHEN_EMPTY = ("run_local", "setup.command", "deploy.command")
+
+
+def _one_line(text, where, problems):
+    if not isinstance(text, str):
+        problems.append(f"{where}: must be text")
+        return ""
+    if "\n" in text or "\r" in text:
+        problems.append(f"{where}: must be one line")
+    return text.strip()
+
+
+def _field_value(name, field_name, value):
+    """The value as it is written, from what the dashboard sent; raises ConfigError on a wrong kind."""
+    kind, where, problems = PROJECT_FIELDS.get(field_name), f"{name}.{field_name}", []
+    if kind is None:
+        raise ConfigError([f"{where}: not a setting the dashboard changes"])
+    if kind == "bool":
+        if type(value) is not bool:
+            problems.append(f"{where}: must be true or false")
+    elif kind == "location":
+        value = _one_line(value or "", where, problems) or None
+    elif kind == "line":
+        value = _one_line(value, where, problems)
+    elif kind == "name":
+        value = _one_line(value, where, problems)
+        if not value and not problems:
+            problems.append(f"{where}: must not be empty")
+    elif kind == "board":
+        owner, number = (value.get("owner"), value.get("number")) if isinstance(value, dict) else (None, None)
+        if not isinstance(owner, str) or not owner.strip() or type(number) is not int or number < 1:
+            problems.append(f"{where}: give the board's owner and its number, such as acme-org #1")
+        else:
+            value = {"owner": _one_line(owner, where, problems), "number": number}
+    elif kind in ("text", "command"):
+        if not isinstance(value, str):
+            problems.append(f"{where}: must be text")
+        else:
+            value = "\n".join(line.rstrip() for line in value.replace("\r\n", "\n").split("\n")).strip("\n")
+            if kind == "command":
+                value = value.strip() or (None if field_name in DROPPED_WHEN_EMPTY else "")
+    elif kind == "list":
+        if not isinstance(value, list):
+            problems.append(f"{where}: must be a list")
+        else:
+            value = [_one_line(entry, f"{where}[{i}]", problems) for i, entry in enumerate(value)]
+            if any(not entry for entry in value):
+                problems.append(f"{where}: an entry must not be empty")
+    elif not isinstance(value, dict):
+        problems.append(f"{where}: must map each token's name to what it is for")
+    else:
+        value = {_one_line(k, f"{where}", problems): _one_line(v, f"{where}.{k}", problems) for k, v in value.items()}
+    if problems:
+        raise ConfigError(problems)
+    return value
+
+
+def _written(kind, value, pad):
+    """The lines that hold `value` after its key, the first one beside it. None takes the key out."""
+    if value is None:
+        return None
+    if kind == "bool":
+        return ["true" if value else "false"]
+    if kind in ("text", "command") and "\n" in value and not value.startswith((" ", "\t")):
+        return ["|-"] + [f"{pad}  {line}" if line else "" for line in value.split("\n")]
+    return [json.dumps(value, ensure_ascii=False)]  # JSON's text, lists and maps are YAML's flow style too
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def _set_key(lines, lo, hi, indent, key, value_lines, where):
+    """Writes `key:` at `indent` in lines[lo:hi] with `value_lines`, in place of its old lines. A comment beside the key,
+    and the comment lines that go on from it, stay: they say what the key is for. A missing key goes after the last
+    line with a value; None takes the key out."""
+    pad = " " * indent
+    hits = [i for i in range(lo, hi) if re.match(rf"^{pad}{re.escape(key)}:(\s|$)", lines[i])]
+    if len(hits) > 1:
+        raise ConfigError([f"{where}: expected one such line in its entry, found {len(hits)}"])
+    if not hits:
+        if value_lines is None:
+            return lines
+        last = max(i for i in range(lo, hi) if lines[i].strip() and not lines[i].lstrip().startswith("#"))
+        return lines[:last + 1] + [f"{pad}{key}: {value_lines[0]}"] + value_lines[1:] + lines[last + 1:]
+    first = stop = hits[0]
+    stop += 1
+    while stop < hi and (not lines[stop].strip() or _indent(lines[stop]) > indent
+                         or _indent(lines[stop]) == indent and lines[stop].lstrip().startswith("- ")):
+        stop += 1
+    while stop > first + 1 and not lines[stop - 1].strip():
+        stop -= 1  # blank lines after it stay
+    found = re.match(rf"^{pad}{re.escape(key)}:[ \t]*([^#]*?)([ \t]+#.*)?$", lines[first])
+    old, comment = (found.group(1), found.group(2) or "") if found else ("", "")
+    if value_lines is None:
+        return lines[:first] + lines[stop:]
+    went_on = []  # comment lines under the key's own comment, when its value is on its line
+    if comment and not old.startswith(("|", ">")):
+        for i in range(first + 1, stop):
+            if not lines[i].lstrip().startswith("#"):
+                break
+            went_on.append(lines[i])
+    head = f"{pad}{key}: {value_lines[0]}"
+    if comment:  # it stays in its column, as long as the value leaves room, or as far from it as it was
+        column = len(lines[first]) - len(comment.lstrip())
+        gap = column - lines[first].index(":") - 1 - len(old) - (1 if old else 0)
+        column = column if not old or gap > 3 else len(head) + gap
+        head += " " * max(1, column - len(head)) + comment.lstrip()
+    tail = value_lines[1:] if len(value_lines) > 1 else went_on
+    return lines[:first] + [head] + tail + lines[stop:]
+
+
+def _set_project_field(text, name, field_name, value):
+    kind = PROJECT_FIELDS[field_name]
+    lines = text.split("\n")
+    starts = [i for i, l in enumerate(lines) if re.match(r"^\s*- name:", l)]
+    start = next((i for i in starts if re.fullmatch(rf"\s*- name:\s*[\"']?{re.escape(name)}[\"']?\s*(#.*)?", lines[i])), None)
+    if start is None:
+        raise ConfigError([f"projects: no entry named {name!r} in projects.yaml"])
+    end = next((i for i in starts if i > start), len(lines))
+    key_indent = lines[start].index("name:")
+    block, _, key = field_name.rpartition(".")
+    if not block:
+        written = _written(kind, value, " " * key_indent)
+        return "\n".join(_set_key(lines, start, end, key_indent, key, written, f"{name}.{key}"))
+    if value is None and field_name in DROPPED_WHEN_EMPTY:  # no command: the block goes, with its other keys
+        return "\n".join(_set_key(lines, start, end, key_indent, block, None, f"{name}.{block}"))
+    found = [i for i in range(start + 1, end) if re.match(rf"^ {{{key_indent}}}{block}:", lines[i])]
+    if not found:
+        if value is None:
+            return text
+        last = max(i for i in range(start, end) if lines[i].strip() and not lines[i].lstrip().startswith("#"))
+        pad = " " * key_indent
+        written = _written(kind, value, pad + "  ")
+        new = [f"{pad}{block}:", f"{pad}  {key}: {written[0]}"] + written[1:]
+        if field_name == "deploy.command":  # a new deploy is direct, as when a project is added; its mode can change
+            new.insert(1, f"{pad}  mode: direct")
+        return "\n".join(lines[:last + 1] + new + lines[last + 1:])
+    head = found[0]
+    if re.match(rf"^ {{{key_indent}}}{block}:\s*[^\s#]", lines[head]):
+        raise ConfigError([f"{name}.{block}: written on one line; change it in projects.yaml by hand"])
+    block_end = head + 1
+    while block_end < end and (not lines[block_end].strip() or _indent(lines[block_end]) > key_indent):
+        block_end += 1
+    children = [i for i in range(head + 1, block_end) if lines[i].strip() and not lines[i].lstrip().startswith("#")]
+    child = _indent(lines[children[0]]) if children else key_indent + 2
+    if not children:
+        if value is None:
+            return text
+        written = _written(kind, value, " " * child)
+        return "\n".join(lines[:head + 1] + [f"{' ' * child}{key}: {written[0]}"] + written[1:] + lines[head + 1:])
+    written = _written(kind, value, " " * child)
+    return "\n".join(_set_key(lines, head + 1, block_end, child, key, written, f"{name}.{field_name}"))
+
+
+def _read_field(project, field_name):
+    if field_name == "board":
+        return project.board and {"owner": project.board.owner, "number": project.board.number}
+    block, _, key = field_name.rpartition(".")
+    owner = getattr(project, block) if block else project
+    if owner is None and block != "inspect":
+        return None
+    return getattr(owner or Inspect(), key)
+
+
+def set_project_field(name, field_name, value, local_dir=DEFAULT_LOCAL_DIR):
+    """Changes one of PROJECT_FIELDS in a project's entry in `projects.yaml`, and returns the value as written.
+
+    Only the key's own lines change: every other entry and comment stays, and so does the comment beside the key. The
+    whole config is checked on a copy first, so a value the check refuses writes nothing, and its message is raised.
+    """
+    return set_project_fields(name, {field_name: value}, local_dir)[field_name]
+
+
+def project_field_values(name, values):
+    """Each value as it is written, from what the dashboard sent; raises ConfigError on a wrong kind or none given."""
+    if not values:
+        raise ConfigError([f"{name}: give a field to change"])
+    return {field_name: _field_value(name, field_name, value) for field_name, value in values.items()}
+
+
+def set_project_fields(name, values, local_dir=DEFAULT_LOCAL_DIR):
+    """Changes several of PROJECT_FIELDS in a project's entry at once, as set_project_field changes one: the config is
+    checked on a copy with all of them, so fields that only go together, such as a machine and its path, are saved
+    together or not at all. Returns the values as written, by field."""
+    values = project_field_values(name, values)
+    path = Path(local_dir) / "projects.yaml"
+    text = path.read_text(encoding="utf-8")
+    for field_name, value in values.items():
+        text = _set_project_field(text, name, field_name, value)
+    config = _check_on_copy(local_dir, "projects.yaml", text)
+    project = next(p for p in config.projects if p.name == name)
+    for field_name, value in values.items():
+        got = _read_field(project, field_name)
+        if got not in (None, "", [], {}) if value is None else got != value:
+            raise ConfigError([f"{name}.{field_name}: could not be written; change it in projects.yaml by hand"])
+    _replace_file(path, text)
+    return values
+
+
+def resume_in_config(name, local_dir=DEFAULT_LOCAL_DIR):
+    """Takes a project's pause out of its entry in `projects.yaml`: `paused: true` becomes `paused: false`, keeping
+    every other line and comment, once the config passes its check on a copy."""
+    path = Path(local_dir) / "projects.yaml"
+    text = _set_project_values(path.read_text(encoding="utf-8"), name, {"paused": False})
+    config = _check_on_copy(local_dir, "projects.yaml", text)
+    if next(p for p in config.projects if p.name == name).paused:
+        raise ConfigError([f"{name}.paused: could not be written; change it in projects.yaml by hand"])
+    _replace_file(path, text)
+
+
 def set_pace(values, local_dir=DEFAULT_LOCAL_DIR):
     """Changes how often the supervisor wakes and how long a cycle may run, in `kandu.yaml`'s `supervisor` block."""
     problems = []
@@ -1110,6 +1295,264 @@ def set_parallel(total=None, projects=None, local_dir=DEFAULT_LOCAL_DIR):
         _replace_file(registry_path, registry)
 
 
+# The install-wide options the dashboard's settings tab changes in `kandu.yaml`, and the kind of each value. Nothing
+# else is changed from the dashboard: `permissions`, the install paths (`brain.*`) and secret values stay in the file.
+# A `text` value may be empty to take the line out, so the option goes back to its default.
+GITHUB_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+BIND_ADDRESS = re.compile(r"[\w.:-]+")
+INSTALL_SETTINGS = {
+    "language": ("language", None),  # the install's default; each browser may choose its own
+    "dashboard.theme": ("theme", None),  # a theme present and whole (theme.py)
+    "notify.language": ("language", None),  # the languages with a file (text.py)
+    "notify.adapter": ("choice", ("telegram", "none")),
+    "github.account": ("login", None),
+    "github.owners": ("logins", None),
+    "github.sync_every_minutes": ("int", None),
+    **{f"claude.models.{role}": ("model", None) for role in MODEL_ROLES},
+    "claude.login_warn_days": ("int", None),
+    "claude.limits.week_starts": ("text", None),
+    "supervisor.queen": ("bool", None),
+    "supervisor.queen_max_retries": ("int", None),
+    "supervisor.queen_daily_token_limit": ("int", None),
+    "supervisor.max_parallel_sizers": ("int", None),
+    "supervisor.auto_merge": ("bool", None),
+    "supervisor.auto_revert": ("bool", None),
+    "supervisor.unreachable_alert_hours": ("int", None),
+    "bazras.at": ("clock", None),
+    "upstream.enabled": ("bool", None),
+    "upstream.remote": ("git", None),
+    "upstream.branch": ("git", None),
+    "upstream.every_hours": ("int", None),
+    "upstream.project": ("text", None),
+    "dashboard.bind": ("address", None),
+    "dashboard.port": ("int", None),
+}
+# What the running install takes only after a restart: the dashboard's own address, and the wake timer.
+RESTART_SETTINGS = ("dashboard.bind", "dashboard.port", "supervisor.wake_every_minutes")
+# Never changed from the dashboard, whatever the key under them.
+SEALED_SETTINGS = ("permissions", "brain", "notify.telegram")
+
+
+def install_setting_values(settings):
+    """The value of each option in INSTALL_SETTINGS, as the loaded config has it."""
+    values = {}
+    for key in INSTALL_SETTINGS:
+        node = settings
+        for part in key.split("."):
+            node = node.get(part) if isinstance(node, dict) else getattr(node, part, None)
+        values[key] = list(node) if isinstance(node, list) else node
+    return values
+
+
+def _read_install_value(key, raw, problems, local_dir=DEFAULT_LOCAL_DIR):
+    """Turns what the page sent for `key` into its value, or names the problem. A list comes as several values."""
+    if any(key == sealed or key.startswith(sealed + ".") for sealed in SEALED_SETTINGS):
+        problems.append(f"{key}: cannot be changed from the dashboard; change it in kandu.yaml by hand")
+        return None
+    if key not in INSTALL_SETTINGS:
+        problems.append(f"{key}: not a setting the dashboard changes")
+        return None
+    kind, choices = INSTALL_SETTINGS[key]
+    if kind == "logins":
+        items = [item.strip() for value in raw for item in value.split(",") if item.strip()]
+        wrong = [item for item in items if not GITHUB_LOGIN.fullmatch(item)]
+        if wrong or not items:
+            problems.append(f"{key}: give one or more GitHub logins" + (f", not {wrong[0]!r}" if wrong else ""))
+        return list(dict.fromkeys(items))
+    value = raw[-1].strip() if raw else ""
+    if kind == "bool":
+        if value not in ("true", "false"):
+            problems.append(f"{key}: must be true or false")
+        return value == "true"
+    if kind == "int":
+        if not value.isdigit() or int(value) < 1:
+            problems.append(f"{key}: must be a whole number of 1 or more")
+            return None
+        return int(value)
+    if kind == "choice":
+        _check_one_of(value, choices, key, problems)
+        return value
+    if kind == "language":
+        _check_language(value, key, problems)
+        return value
+    if kind == "theme":
+        _check_theme(value, key, local_dir, problems)
+        return value
+    if kind in ("model", "text"):
+        if kind == "model" and value and not MODEL.fullmatch(value):
+            problems.append(f"{key}: not a model name: {value!r}")
+        if "\n" in value:
+            problems.append(f"{key}: must be one line")
+        return value or None  # empty takes the line out: back to the default
+    patterns = {"login": GITHUB_LOGIN, "clock": CLOCK, "git": GIT_NAME, "address": BIND_ADDRESS}
+    if not patterns[kind].fullmatch(value) or value.startswith("-"):
+        problems.append(f"{key}: not a valid value: {value!r}")
+    return value
+
+
+def _check_theme(name, where, local_dir, problems):
+    """A theme chosen from the settings tab is present and whole; a broken one is named with its problem, and the
+    install keeps its theme. A config that names a missing theme still loads, with Hive (theme.chosen)."""
+    found = theme.problem(name, local_dir) if theme.NAME.fullmatch(name) else {"code": "missing", "detail": ""}
+    if found is None:
+        return
+    if found["code"] == "missing":
+        problems.append(f"{where}: there is no theme {name!r}; choose one of {', '.join(theme.offered(local_dir))}")
+    else:
+        problems.append(f"{where}: the theme {name!r} is broken: {found['file']}: {found['detail']}")
+
+
+def _yaml_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str) and re.fullmatch(r"[\w./@~-][\w./@~ -]*", value) and yaml.safe_load(value) == value:
+        return value  # plain, as a person writes it, when YAML reads it back as the same text
+    return json.dumps(value)  # JSON's text and numbers are YAML too
+
+
+def _content(line):
+    return line.strip() and not line.lstrip().startswith("#")
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def _set_path(text, path, value):
+    """Sets `a.b.c` in a YAML mapping's text, line by line, so every comment but the changed line's own stays.
+
+    A missing block or key is added at the end of its parent; None takes the key and what is under it out; a list
+    is written one `- item` a line."""
+    lines = text.split("\n")
+    lo, hi, depth = 0, len(lines), 0
+    parts = path.split(".")
+    for n, part in enumerate(parts):
+        children = [i for i in range(lo, hi) if _content(lines[i]) and _indent(lines[i]) == depth]
+        hit = next((i for i in children if re.match(rf"{re.escape(part)}:(\s|$)", lines[i].lstrip())), None)
+        last = n == len(parts) - 1
+        if hit is None:
+            if value is None:
+                return text
+            where = max((i for i in range(lo, hi) if _content(lines[i])), default=lo - 1) + 1
+            pad = " " * depth
+            new = [f"{pad}{part}:"] + [f"{pad}{'  ' * (k + 1)}{p}:" for k, p in enumerate(parts[n + 1:])]
+            inner = " " * (depth + 2 * (len(parts) - n - 1))
+            if isinstance(value, list):
+                new[-1] += " []" if not value else ""
+                new += [f"{inner}  - {_yaml_value(item)}" for item in value]
+            else:
+                new[-1] += f" {_yaml_value(value)}"
+            if depth == 0:
+                new = [""] + new
+                while where > 0 and not lines[where - 1].strip():
+                    where -= 1
+            lines[where:where] = new
+            return "\n".join(lines)
+        end = hit + 1
+        while end < hi and (not _content(lines[end]) or _indent(lines[end]) > depth
+                            or lines[end].lstrip().startswith("- ") and _indent(lines[end]) == depth):
+            end += 1
+        if not last:
+            if not re.fullmatch(rf"{re.escape(part)}:[ \t]*(#.*)?", lines[hit].strip()):
+                raise ConfigError([f"{'.'.join(parts[:n + 1])}: written on one line; change it in kandu.yaml by hand"])
+            inner = [i for i in range(hit + 1, end) if _content(lines[i])]
+            lo, hi, depth = hit + 1, end, (_indent(lines[inner[0]]) if inner else depth + 2)
+            if not inner:
+                lo = hi = hit + 1
+            continue
+        stop = max(i for i in range(hit, end) if _content(lines[i])) + 1  # comments after it belong to what follows
+        pad = " " * depth
+        if value is None:
+            new = []
+        elif isinstance(value, list):
+            new = [f"{pad}{part}:" + ("" if value else " []")] + [f"{pad}  - {_yaml_value(item)}" for item in value]
+            comment = re.search(r"[ \t]+#.*$", lines[hit])  # a comment beside the key says what the list is for
+            if comment and value:
+                new[0] += comment.group(0)
+        else:
+            found = re.match(rf"^({re.escape(pad + part)}:[ \t]*)([^#]*?)([ \t]+#.*)?$", lines[hit])
+            written, comment = _yaml_value(value), (found.group(3) or "") if found and stop == hit + 1 else ""
+            if comment:  # it stays in its column, as long as the value leaves room
+                width = len(found.group(2)) + len(comment) - len(comment.lstrip())
+                comment = " " * max(1, width - len(written)) + comment.lstrip()
+            new = [f"{pad}{part}: {written}{comment}"]
+        lines[hit:stop] = new
+        return "\n".join(lines)
+    return text
+
+
+def _get_path(raw, path):
+    for part in path.split("."):
+        if not isinstance(raw, dict) or part not in raw:
+            return None
+        raw = raw[part]
+    return raw
+
+
+def set_install_settings(given, local_dir=DEFAULT_LOCAL_DIR):
+    """Changes install-wide options in `kandu.yaml`: `given` maps each key of INSTALL_SETTINGS to what the page sent,
+    a list of strings. The file is changed line by line, so its comments stay, and only after the whole config passes
+    its check on a copy: a refused value leaves it as it was. Returns the values written, by key."""
+    problems = []
+    values = {key: _read_install_value(key, raw, problems, local_dir) for key, raw in given.items()}
+    if not values:
+        problems.append("give a setting to change")
+    if problems:
+        raise ConfigError(problems)
+    return _write_values(values, local_dir)
+
+
+def _write_values(values, local_dir):
+    """Writes each `a.b.c` key's value in `kandu.yaml` line by line, so its comments stay, and only after the whole
+    config passes its check on a copy."""
+    path = Path(local_dir) / "kandu.yaml"
+    text = path.read_text(encoding="utf-8")
+    for key, value in values.items():
+        text = _set_path(text, key, value)
+    written = yaml.safe_load(text) or {}
+    for key, value in values.items():
+        if _get_path(written, key) != value:
+            raise ConfigError([f"{key}: could not be written; change it in kandu.yaml by hand"])
+    _check_on_copy(local_dir, "kandu.yaml", text)
+    _replace_file(path, text)
+    return values
+
+
+# What the dashboard's first-run setup asks (DESIGN §1A), beside the two usage limits.
+FIRST_RUN_SETTINGS = ("github.account", "github.owners", "language", "dashboard.theme")
+FIRST_RUN_LIMITS = ("claude.limits.session_5h_percent", "claude.limits.weekly_percent")
+
+
+def set_first_run(given, local_dir=DEFAULT_LOCAL_DIR):
+    """Writes the first-run setup's answers in `kandu.yaml`: `given` maps each key of FIRST_RUN_SETTINGS and
+    FIRST_RUN_LIMITS to what the page sent, a list of strings. Every answer is needed; nothing is written unless all
+    are right and the whole config passes its check on a copy. Returns the values written, by key."""
+    problems = []
+    values = {key: _read_install_value(key, given.get(key, []), problems, local_dir) for key in FIRST_RUN_SETTINGS}
+    for key in FIRST_RUN_LIMITS:
+        raw = (given.get(key) or [""])[-1].strip()
+        if not raw.isdigit():
+            problems.append(f"{key}: must be a whole number between 1 and 100")
+            continue
+        values[key] = int(raw)
+        _check_percent(values[key], key, problems)
+    if problems:
+        raise ConfigError(problems)
+    return _write_values(values, local_dir)
+
+
+# Keys Kandu once read and no longer does. An old config may still hold them: they are ignored, never an error.
+RETIRED_KEYS = {"dashboard": ("look",)}
+
+
+def _drop_retired_keys(raw_settings):
+    for block, keys in RETIRED_KEYS.items():
+        section = raw_settings.get(block) if isinstance(raw_settings, dict) else None
+        if isinstance(section, dict):
+            for key in keys:
+                section.pop(key, None)
+
+
 def load_config(local_dir=DEFAULT_LOCAL_DIR):
     """Returns a validated Config, or raises ConfigError listing every problem."""
     local_dir = Path(local_dir)
@@ -1119,6 +1562,7 @@ def load_config(local_dir=DEFAULT_LOCAL_DIR):
     if problems:
         raise ConfigError(problems)
 
+    _drop_retired_keys(raw_settings)
     settings = _build(Settings, raw_settings, "", problems)
     registry = _build(Registry, raw_registry, "", problems)
     if problems:
@@ -1127,13 +1571,13 @@ def load_config(local_dir=DEFAULT_LOCAL_DIR):
     _check_settings(settings, problems)
     _check_projects(registry.projects, settings, problems)
     _check_upstream(settings, registry.projects, problems)
-    _check_positive(settings.copies.every_hours, "copies.every_hours", problems)
     if problems:
         raise ConfigError(problems)
     for project in registry.projects:
         if project.multi_user:
             project.board = replace(project.board, assignee=settings.github.account)
-    return Config(settings=settings, projects=registry.projects)
+    return Config(settings=settings, projects=[p for p in registry.projects if not p.archived],
+                  archived=[p for p in registry.projects if p.archived])
 
 
 def load_didban(local_dir=DEFAULT_LOCAL_DIR):
@@ -1153,8 +1597,6 @@ def load_didban(local_dir=DEFAULT_LOCAL_DIR):
 def main():
     parser = argparse.ArgumentParser(description="Validate Kandu's config.")
     parser.add_argument("--local", default=DEFAULT_LOCAL_DIR, help="config directory (default: local/)")
-    parser.add_argument("--refining-way", action="store_true",
-                        help="print the install's refining way, rounds or grilling, and nothing else")
     args = parser.parse_args()
     try:
         config = load_config(args.local)
@@ -1163,9 +1605,6 @@ def main():
         for problem in e.problems:
             print(f"  - {problem}", file=sys.stderr)
         return 1
-    if args.refining_way:
-        print(config.settings.refining.way)
-        return 0
     print(f"config ok: {len(config.settings.machines)} machine(s), {len(config.projects)} project(s)")
     return 0
 

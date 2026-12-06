@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from . import reference, sizing
-from .config import BOARD_FIELDS, DEFAULT_LOCAL_DIR, secret_paths
+from .config import BOARD_FIELDS, DEFAULT_LOCAL_DIR
 from .review import CODE_FENCE
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -26,6 +26,7 @@ LIVE_RESULTS = ("pass", "fail")
 QUEEN_ACTIONS = ("release", "retry", "rework", "verify", "new_task", "block_on", "approve", "ask_user", "park",
                  "drop_blocker", "accept_split")
 CHECK_RESULTS = ("pass", "fail", "unclear")
+TEST_TAIL_CHARS = 4000  # how much of the end of a failed test run before review the reviewer's prompt holds
 NEW_TASK_FIELDS = ("title", "body", "priority", "kind", "size")
 # Given to `claude`, so her reply is always one JSON object. parse_queen_report still checks the rest.
 QUEEN_SCHEMA = {
@@ -118,17 +119,11 @@ def worker_tools(project, branch, rules=None, remote=False, reference=None):
     if rules is None:
         return _limits(None, extra_denied=_forbidden(project) + KANDU_ONLY)
     allowed = _test_tools(project) + project.allowed_tools + _reference_rule(reference)
-    return _limits(rules, allowed, secret_rules(project) + _forbidden(project) + KANDU_ONLY, branch, remote)
-
-
-def read_rule(path):
-    """A Read rule for `path`; an absolute one starts with `//`, as Claude Code writes it."""
-    return f"Read({'/' + path if path.startswith('/') else path})"
-
-
-def secret_rules(project):
-    """Read rules for the project's secrets file and, for a sealed one, its identity: no agent reads these."""
-    return [read_rule(path) for path in secret_paths(project)]
+    denied = []
+    if project.secrets_from:
+        path = project.secrets_from
+        denied.append(f"Read({'/' + path if path.startswith('/') else path})")
+    return _limits(rules, allowed, denied + _forbidden(project) + KANDU_ONLY, branch, remote)
 
 
 def _reference_rule(folder):
@@ -209,9 +204,6 @@ def _memory(project, local_dir):
 
 def _project_facts(project):
     facts = [f"- Test command: `{project.test}`"]
-    if project.base_branch:
-        facts.append(f"- Base branch: `{project.base_branch}`. Work starts from it and merges into it. Where these "
-                     "instructions say the default branch, they mean this one.")
     if project.setup:
         facts.append(f"- Setup command: `{project.setup.command}`. Run it before the tests in a checkout that has not "
                      "had it yet, or after its dependencies change.")
@@ -224,9 +216,6 @@ def _project_facts(project):
         facts.append(f"- Forbidden areas: {', '.join(project.forbidden)}")
     if project.repo_rules:
         facts.append(f"- Repo rules: {project.repo_rules}")
-    if project.pr_test_output:
-        facts.append(f"- Kandu writes the PR body's `## {project.pr_test_output}` section from its own test run on the "
-                     "pushed branch: leave it out of `pr_body`.")
     return facts
 
 
@@ -246,7 +235,7 @@ def worker_prompt(project, repo, number, branch, run_id, findings=None, pr=None,
              f"- Your branch: `{branch}`", f"- For the `Kandu-Run:` line: `{run_id}`", *_project_facts(project)]
     if tokens:
         facts += _token_facts(project)
-    parts = [_read("worker.md"), "## This task", *facts, *_memory(project, local_dir),
+    parts = [_read("worker.md"), _read("turns.md"), "## This task", *facts, *_memory(project, local_dir),
              *_spec(spec, WORKER_SPEC_RULE)]
     if open_blockers:
         parts += ["## Blockers not merged yet",
@@ -278,12 +267,25 @@ def _pr_facts(repo, number, pr, head_sha, base, copy):
             _diff(base, head_sha)]
 
 
+def _tests(tests):
+    """What the run before review found: whether the tests passed, and if not, the end of their output."""
+    if tests is None:
+        return []
+    if tests["passed"]:
+        return ["## Tests on this head", "Kandu ran the project's test command on this head before your review. "
+                "They passed."]
+    tail = tests["output"][-TEST_TAIL_CHARS:]
+    return ["## Tests on this head", "Kandu ran the project's test command on this head before your review. "
+            f"They failed. The last {len(tail)} characters of their output:", "```", tail, "```"]
+
+
 def reviewer_prompt(project, repo, number, pr, head_sha, language, companions, criteria, first_n, base,
-                    local_dir=DEFAULT_LOCAL_DIR, copy=None, reference=None, spec=None):
+                    local_dir=DEFAULT_LOCAL_DIR, copy=None, reference=None, spec=None, tests=None):
+    """`tests` is the run before review: {"passed": bool, "output": the test command's output}."""
     facts = [*_pr_facts(repo, number, pr, head_sha, base, copy), f"- Language of `user_brief`: {language}",
              f"- Number new findings from {first_n}", *_project_facts(project)]
-    parts = [_read("reviewer.md"), "## This PR", *facts, *_memory(project, local_dir),
-             *_spec(spec, REVIEWER_SPEC_RULE)]
+    parts = [_read("reviewer.md"), _read("turns.md"), "## This PR", *facts, *_memory(project, local_dir),
+             *_spec(spec, REVIEWER_SPEC_RULE), *_tests(tests)]
     if criteria:
         parts += ["## Acceptance criteria", *[f"{i}. {text}" for i, text in enumerate(criteria, 1)]]
     if companions:
@@ -295,7 +297,7 @@ def reviewer_prompt(project, repo, number, pr, head_sha, language, companions, c
 def second_review_prompt(repo, number, pr, head_sha, language, items, base, copy=None, reference=None, spec=None):
     """Only what the first review listed: this round needs no memory, criteria or companions."""
     facts = [*_pr_facts(repo, number, pr, head_sha, base, copy), f"- Language of `user_brief`: {language}"]
-    return "\n".join([_read("second-review.md"), "## This PR", *facts, *_spec(spec, REVIEWER_SPEC_RULE),
+    return "\n".join([_read("second-review.md"), _read("turns.md"), "## This PR", *facts, *_spec(spec, REVIEWER_SPEC_RULE),
                       "## The items", "```json",
                       json.dumps(items, ensure_ascii=False, indent=2), "```",
                       *([reference] if reference else []), *_copies(copy, [(repo, number), (repo, pr)])])
@@ -304,7 +306,7 @@ def second_review_prompt(repo, number, pr, head_sha, language, items, base, copy
 def splitter_prompt(project, repo, number, language, local_dir=DEFAULT_LOCAL_DIR, copy=None, spec=None):
     facts = [f"- Repo: `{repo}`", f"- Issue: #{number}", f"- {_how(repo, number, copy)}",
              f"- Language of `user_text`: {language}", *_project_facts(project)]
-    return "\n".join([_read("splitter.md"), "## This task", *facts, "## The size scale", *sizing.describe(),
+    return "\n".join([_read("splitter.md"), _read("turns.md"), "## This task", *facts, "## The size scale", *sizing.describe(),
                       "## Issue template", _read("templates/issue.md"), *_memory(project, local_dir),
                       *_spec(spec), *_copies(copy, [(repo, number)])])
 
@@ -312,14 +314,44 @@ def splitter_prompt(project, repo, number, language, local_dir=DEFAULT_LOCAL_DIR
 def notes_prompt(project, repo, number, pr, notes, local_dir=DEFAULT_LOCAL_DIR, copy=None):
     facts = [f"- Repo: `{repo}`", f"- Issue: #{number}", f"- {_how(repo, number, copy)}",
              f"- PR: #{pr}", f"- {_how(repo, pr, copy)}", *_project_facts(project)]
-    return "\n".join([_read("splitter-notes.md"), "## This PR", *facts, "## The size scale", *sizing.describe(),
+    return "\n".join([_read("splitter-notes.md"), _read("turns.md"), "## This PR", *facts, "## The size scale", *sizing.describe(),
                       "## The notes", "```json", json.dumps(notes, ensure_ascii=False, indent=2), "```",
                       *_memory(project, local_dir), *_copies(copy, [(repo, number), (repo, pr)])])
 
 
-def queen_prompt(events, projects, steps, step_limit, language, logs_dir, today, debts=(), drop_blockers=False):
-    facts = [f"- Today: {today}", f"- Language of the brief: {language}", f"- Logs folder: `{logs_dir}`",
-             f"- Read an issue or a PR with: `{show_command('OWNER/REPO', 'NUMBER')}`",
+QUEEN_ITEM_CHARS = 4000  # an issue's or a PR's text in her prompt is cut here
+QUEEN_RESULT_CHARS = 2000  # a last run's result in her prompt is cut here
+
+
+def _cut(text, limit):
+    text = text.rstrip("\n")
+    return text if len(text) <= limit else f"{text[:limit]}\n[cut at {limit} characters]"
+
+
+def _queen_texts(candidates, stopped):
+    """From Kandu's copy: the issue of each task she may release, and the issue, PR and last run's result of each
+    stopped or waiting task, so she need not read them herself."""
+    parts = []
+    if candidates:
+        parts.append("## Issues of the tasks you may release")
+        for task, issue in candidates:
+            parts += [f"### {task}", _cut(issue, QUEEN_ITEM_CHARS)]
+    if stopped:
+        parts.append("## Stopped and waiting tasks")
+        for entry in stopped:
+            parts += [f"### {entry['task']}", "#### Its issue", _cut(entry["issue"], QUEEN_ITEM_CHARS)]
+            if entry.get("pr"):
+                parts += ["#### Its PR", _cut(entry["pr"], QUEEN_ITEM_CHARS)]
+            parts += ["#### What its last run ended with", _cut(entry["last_run"], QUEEN_RESULT_CHARS)]
+    return parts
+
+
+def queen_prompt(events, projects, steps, step_limit, language, today, debts=(), drop_blockers=False,
+                 candidates=(), stopped=()):
+    """She runs with no tools, so everything she decides from is in this prompt.
+    `candidates` holds (task, issue text) of each task she may release; `stopped` holds, for each stopped or
+    waiting task, its `task`, `issue` text, `pr` text or None, and `last_run`: what its last run ended with."""
+    facts = [f"- Today: {today}", f"- Language of the brief: {language}",
              f"- Each of {', '.join(f'`{a}`' for a in ('retry', 'rework', 'verify', 'new_task', 'block_on'))} "
              f"may be taken {step_limit} times per task",
              f"- `drop_blocker` is {'on' if drop_blockers else 'off: code refuses it, so do not use it'}"]
@@ -329,7 +361,7 @@ def queen_prompt(events, projects, steps, step_limit, language, logs_dir, today,
              json.dumps(events, ensure_ascii=False, indent=2), "```"]
     if debts:
         parts += ["## Notes to park", "```json", json.dumps(list(debts), ensure_ascii=False, indent=2), "```"]
-    return "\n".join(parts)
+    return "\n".join(parts + _queen_texts(candidates, stopped))
 
 
 def check_prompt(project, repo, number, pr, head_sha, question, base, local_dir=DEFAULT_LOCAL_DIR, copy=None):
@@ -337,9 +369,8 @@ def check_prompt(project, repo, number, pr, head_sha, question, base, local_dir=
              *_project_facts(project)]
     facts += [f"- PR: #{pr}", f"- {_how(repo, pr, copy)}", f"- Your checkout is its head `{head_sha}`",
               _diff(base, head_sha)] \
-        if pr else ["- The task has no open PR: your checkout is the "
-                    + (f"base branch `{base}`" if project.base_branch else "default branch")]
-    return "\n".join([_read("check.md"), "## This check", *facts, "## The queen's question", question,
+        if pr else ["- The task has no open PR: your checkout is the default branch"]
+    return "\n".join([_read("check.md"), _read("turns.md"), "## This check", *facts, "## The queen's question", question,
                       *_memory(project, local_dir), *_copies(copy, [(repo, number)] + ([(repo, pr)] if pr else []))])
 
 
@@ -359,7 +390,7 @@ def parse_check(text):
 def live_check_prompt(project, repo, number, local_dir=DEFAULT_LOCAL_DIR, copy=None):
     facts = [f"- Repo: `{repo}`", f"- Issue: #{number}", f"- {_how(repo, number, copy)}",
              f"- Live URL: {project.deploy.live_url}"]
-    return "\n".join([_read("live-check.md"), "## This check", *facts, *_memory(project, local_dir),
+    return "\n".join([_read("live-check.md"), _read("turns.md"), "## This check", *facts, *_memory(project, local_dir),
                       *_copies(copy, [(repo, number)])])
 
 

@@ -4,10 +4,10 @@ import unittest
 from pathlib import Path
 
 from kandu import notify
+from tests.words import words
 from kandu.config import NOTIFY_EVENTS, load_config
 from kandu.dashboard import Api, dispatch
 from kandu.state import StateStore
-from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 SINCE = "2026-11-10T08:30:00+01:00"
@@ -34,7 +34,7 @@ class StateTest(unittest.TestCase):
         root = Path(tmp.name)
         local = root / "local"
         local.mkdir()
-        copy_kandu_yaml(local, root / "backups")
+        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         self.store = StateStore(root / "state")
         self.api = Api(load_config(local), self.store, None, root / "logs", "t", timer_on=lambda: True, local_dir=local)
@@ -53,11 +53,11 @@ class StateTest(unittest.TestCase):
 
 class PageTest(unittest.TestCase):
     def test_the_page_lists_each_machine_that_does_not_answer_in_both_languages(self):
-        page = (ROOT / "kandu" / "dashboard.html").read_text(encoding="utf-8")
+        page = (ROOT / "kandu" / "classic-new.html").read_text(encoding="utf-8")
         self.assertIn('<div id="machines" class="list" hidden></div>', page)
         self.assertIn('$("machines").innerHTML = unreachableMachines(s);', page)
         for key in ("machine_off", "machine_waits", "machine_waits_none"):
-            self.assertEqual(page.count(f'"{key}": '), 2, key)
+            self.assertEqual(sum(key in words()[lang] for lang in ("en", "fa")), 2, key)
 
 
 if __name__ == "__main__":

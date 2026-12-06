@@ -25,6 +25,8 @@ CHANGELOG_PATH = "CHANGELOG.md"
 STARTING_VERSION = "1.0.0"
 CHANGELOG_HEAD = "# Changelog\n"
 PR_NUMBER = re.compile(r"\s*\(#(\d+)\)\s*$")
+# The last release's own commits: its PR's branch writes VERSION, then CHANGELOG.md, and a merge commit brings them in.
+RELEASE_COMMIT = re.compile(r"^(Release \d+\.\d+\.\d+: |Merge pull request #\d+ from [^/\s]+/release/\d+\.\d+\.\d+$)")
 # The changelog's groups, in the order they are printed.
 GROUPS = (("breaking", "Breaking"), ("Feature", "Features"), ("Bug", "Fixes"), ("other", "Other"))
 
@@ -91,6 +93,8 @@ def changes_since_release(github, repo):
     version = (github.file_at(repo, VERSION_PATH, head) or STARTING_VERSION).strip() or STARTING_VERSION
     changes = []
     for commit in github.commits_between(repo, base, head):
+        if RELEASE_COMMIT.match(commit["subject"]):
+            continue
         found = PR_NUMBER.search(commit["subject"])
         change = github.merged_change(repo, int(found.group(1))) if found else None
         if change is None:

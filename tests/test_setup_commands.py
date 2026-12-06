@@ -1,5 +1,4 @@
 import json
-import os
 import re
 import tempfile
 import unittest
@@ -8,12 +7,10 @@ from unittest import mock
 
 from kandu import doctor, tasks
 from kandu.boards import missing_columns
-from kandu.config import BOARD_COLUMNS, BOARD_FIELDS, DEADLINE_FIELD, Board, Config, Machine, Project
-from kandu.runner import Runner
+from kandu.config import BOARD_COLUMNS, BOARD_FIELDS, DEADLINE_FIELD, Board, Machine
 from kandu.github import GitHub, GitHubError, blockers_in
 from kandu.state import StateStore
 from kandu.usage import Usage, UsageError
-from tests.agekey import AGE_DIR, NO_AGE, make_key, seal, with_age
 
 import tempfile as _tempfile
 from kandu import ghmeter as _ghmeter
@@ -37,7 +34,7 @@ class TaskTest(unittest.TestCase):
         self.github = mock.Mock()
         self.github.repo_is_public.return_value = False
         self.github.create_issue.return_value = "https://x/1"
-        self.config = mock.Mock(projects=[project()])
+        self.config = mock.Mock(projects=[project()], archived=[])
         self.config.projects[0].name = "site"
 
     def create(self, name="site", repo=None, title="T", body=BODY, priority="High", kind="Bug", size="Small", deadline=None):
@@ -385,7 +382,7 @@ class SpecTest(unittest.TestCase):
             f"https://github.com/{repo}/issues/{10 + self.github.create_issue.call_count}"
         self.github.issue_text.return_value = {"title": "Spec", "body": SPEC, "url": "u"}
         self.github.issue_is_open.return_value = True
-        self.config = mock.Mock(projects=[project()])
+        self.config = mock.Mock(projects=[project()], archived=[])
         self.config.projects[0].name = "site"
 
     def spec(self, body=SPEC):
@@ -540,7 +537,7 @@ class DoctorTest(unittest.TestCase):
         if github_error:
             github.board_columns.side_effect = GitHubError("x")
         item = mock.Mock(path="~/p", repos=["o/r"], run=run, machine="m", test="npm test", board=Board("o", 1),
-                         secrets_from="~/p/.env", task_tokens=task_tokens, base_branch="")
+                         secrets_from="~/p/.env", task_tokens=task_tokens)
         item.name = "site"
         return doctor.check_project(item, runner, github)
 
@@ -572,47 +569,6 @@ class DoctorTest(unittest.TestCase):
         self.assertIn(doctor.WARN, {r[0] for r in self.check_project(tool=False)})
 
 
-    def sealed_check(self, sealed_to_own=True, identity_exists=True):
-        """The doctor's results about a sealed secrets file, checked with a throwaway key on this machine."""
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        (root / "key").mkdir()
-        identity, recipient = make_key(root / "key")
-        if not sealed_to_own:
-            (root / "other").mkdir()
-            recipient = make_key(root / "other")[1]
-        seal("A_KEY=sealedvalue\n", recipient, root / "secrets.env.age")
-        if not identity_exists:
-            identity.unlink()
-        machine = Machine("m", "local", True)
-        project = Project(name="site", family="f", repos=["o/r"], run="clone", machine="m", path=str(root / "site"),
-                          test="true", priority=1, max_parallel_workers=1, paused=False, daily_token_limit=1000,
-                          secrets_from=str(root / "secrets.env.age"), secrets_identity=str(identity),
-                          task_tokens={"A_KEY": "images"})
-        with mock.patch.dict("os.environ", {"PATH": with_age(os.environ["PATH"])}):
-            results = doctor.check_project(project, Runner(Config(settings=mock.Mock(machines=[machine]), projects=[]),
-                                                           root / "logs"), mock.Mock())
-        for level, text in results:
-            self.assertNotIn("sealedvalue", text)
-        return [(level, text) for level, text in results if "secrets" in text or "token" in text or "identity" in text]
-
-    @unittest.skipUnless(AGE_DIR, NO_AGE)
-    def test_a_sealed_secrets_file_that_decrypts_is_reported_with_its_tokens(self):
-        results = self.sealed_check()
-        self.assertEqual({level for level, _ in results}, {doctor.OK})
-        self.assertTrue(any("decrypts" in text for _, text in results))
-        self.assertTrue(any("token A_KEY" in text for _, text in results))
-
-    @unittest.skipUnless(AGE_DIR, NO_AGE)
-    def test_a_sealed_secrets_file_that_does_not_decrypt_fails(self):
-        results = self.sealed_check(sealed_to_own=False)
-        self.assertTrue(any(level == doctor.FAIL and "does not decrypt" in text for level, text in results))
-
-    @unittest.skipUnless(AGE_DIR, NO_AGE)
-    def test_a_missing_identity_fails_naming_it(self):
-        results = self.sealed_check(identity_exists=False)
-        self.assertTrue(any(level == doctor.FAIL and "identity" in text and "cannot be read" in text
-                            for level, text in results))
-
 class CommandsTest(unittest.TestCase):
     def test_every_command_exists_and_reads_the_shared_rules(self):
         for name in ("setup", "add", "doctor", "task", "config"):
@@ -623,11 +579,9 @@ class CommandsTest(unittest.TestCase):
     def test_setup_and_add_ask_every_question_of_the_design(self):
         setup = (COMMANDS / "kandu-setup.md").read_text(encoding="utf-8")
         add = (COMMANDS / "kandu-add.md").read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r"^   \d+\. ", setup, re.MULTILINE)), 19)
-        self.assertEqual(len(re.findall(r"^   \d+\. ", add, re.MULTILINE)), 24)
+        self.assertEqual(len(re.findall(r"^   \d+\. ", setup, re.MULTILINE)), 16)
+        self.assertEqual(len(re.findall(r"^   \d+\. ", add, re.MULTILINE)), 22)
         self.assertIn("own model for any role (`models`)", add)
-        self.assertIn("(`max_open_prs`, `--set max_open_prs=N`)", add)
-        self.assertIn("(`copies.every_hours`, default 6", setup)
 
     def test_add_never_creates_a_board_unasked(self):
         self.assertIn("only if the user said yes", (COMMANDS / "kandu-add.md").read_text(encoding="utf-8"))

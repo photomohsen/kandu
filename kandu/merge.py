@@ -49,25 +49,18 @@ def merge_waits(project, pr, reviewed, threads, unreviewed_companions, approved=
     return reasons + _thread_reasons(threads)
 
 
-WRONG_BASE = "the PR's base is not the project's base branch"  # no yes merges it: Kandu merges into no other branch
-
-
-def base_waits(pr, base):
-    """Why a PR may not merge whatever says yes: it would merge into another branch than `base`, the project's base
-    branch. A PR read without its base counts as based elsewhere."""
-    return [] if pr.get("baseRefName") == base else [WRONG_BASE]
-
-
 TESTS_FAIL = "the tests fail on this head"
 TESTS_WAIT = ("the tests failed twice on this head: they run again on a new commit or a recorded "
               "\"test again\" request")
+REVIEW_STAGE = "review"  # the `stage` of a test run before review; the merge gate's is "merge"
 TEST_TRIES = 2  # the first run and one more
 
 
 def tests_wait(events, key, head):
-    """True when this head's tests failed `TEST_TRIES` times in the merge gate since the last "test again" request.
+    """True when this head's tests failed `TEST_TRIES` times since the last "test again" request.
 
-    A new commit is a new head, so its count starts at none. `events` are the log's events, oldest first.
+    A new commit is a new head, so its count starts at none. A failed run before review counts as one of the merge
+    gate's tries on that head. `events` are the log's events, oldest first.
     """
     failed = 0
     for event in events:

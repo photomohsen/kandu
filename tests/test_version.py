@@ -1,6 +1,5 @@
 """The install's version in every look's header, and whether it is the upstream's newest release (issue #97)."""
 import json
-import re
 import tempfile
 import unittest
 from unittest import mock
@@ -8,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from kandu import dashboard, upstream, version
+from tests.words import words
 from kandu.github import GitHub, GitHubError
 from tests.test_upstream import Base, git
 
@@ -154,8 +154,7 @@ class RepoTest(unittest.TestCase):
         self.assertRegex(version.installed(ROOT), r"^\d+\.\d+\.\d+$")
 
 
-PAGES = {"clean": dashboard.PAGE, "classic": dashboard.CLASSIC_PAGE, "classic-new": dashboard.CLASSIC_NEW_PAGE}
-TEXT = re.compile(r'<script type="application/json" id="text">(.*?)</script>', re.DOTALL)
+PAGES = {"classic-new": dashboard.CLASSIC_NEW_PAGE}
 
 
 class PageTest(unittest.TestCase):
@@ -169,7 +168,7 @@ class PageTest(unittest.TestCase):
 
     def test_every_look_has_the_badges_words_in_both_languages(self):
         for look, path in PAGES.items():
-            text = json.loads(TEXT.search(path.read_text(encoding="utf-8")).group(1))
+            text = words()
             for key in ("version_latest", "version_newer", "version_unknown", "version_never_tried", "version_tried"):
                 self.assertIn(key, text["en"], f"{look}: {key}")
                 self.assertIn(key, text["fa"], f"{look}: {key}")
@@ -177,7 +176,7 @@ class PageTest(unittest.TestCase):
     def test_design_says_it_in_every_look(self):
         design = (ROOT / "DESIGN.md").read_text(encoding="utf-8")
         self.assertIn("once a day", design)
-        self.assertRegex(design, r"(?i)version badge[^\n]*Kandu Clean, Classic and Classic new")
+        self.assertRegex(design, r"(?i)\*\*version badge:\*\* the version badge sits in the header")
 
 
 class VersionTest(unittest.TestCase):

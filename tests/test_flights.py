@@ -75,7 +75,7 @@ class FlightsTest(unittest.TestCase):
         self.project = SimpleNamespace(name="website", machine="brain", path=str(project_copy), repos=["acme-org/website"])
         machine = SimpleNamespace(name="brain", reach="local")
         self.config = SimpleNamespace(machine=lambda name: machine,
-                                      settings=SimpleNamespace(dashboard=SimpleNamespace(bind="127.0.0.1", port=8000)))
+                                      settings=SimpleNamespace(dashboard=SimpleNamespace(bind="127.0.0.1", port=8000, theme="hive")))
         self.flights = Flights(self.config, self.store, self.root / "logs", run=self.host, clock=lambda: self.time[0],
                                spawn=lambda work: work(), projects_dir=self.root / "projects")
 
@@ -371,7 +371,7 @@ class FlightOnATaskTest(unittest.TestCase):
                                        repos=["acme-org/website"], board=SimpleNamespace(owner="acme-org", number=1))
         machine = SimpleNamespace(name="brain", reach="local")
         self.config = SimpleNamespace(machine=lambda name: machine,
-                                      settings=SimpleNamespace(dashboard=SimpleNamespace(bind="127.0.0.1", port=8000)))
+                                      settings=SimpleNamespace(dashboard=SimpleNamespace(bind="127.0.0.1", port=8000, theme="hive")))
         self.copy = FakeCopy()
         self.flights = Flights(self.config, self.store, self.root / "logs", run=self.host, clock=lambda: self.time[0],
                                spawn=lambda work: work(), projects_dir=self.root / "projects", github=self.copy)

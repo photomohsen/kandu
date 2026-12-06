@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+from tests.words import languages_js
 from kandu import dashboard, didban, flights
 from kandu.flights import Flights, KandubanError, kanduban_key
 from kandu.state import StateStore
@@ -73,14 +74,12 @@ class KandubanTest(unittest.TestCase):
         self.time = [1_800_000_000.0]  # 2027-01-15 08:00:00 UTC
         self.copy = self.root / "website"
         self.copy.mkdir()
-        self.project = SimpleNamespace(name="website", machine="brain", path=str(self.copy), repos=["acme-org/website"],
-                                       base_branch="")
-        self.shop = SimpleNamespace(name="shop", machine="builder", path="~/code/shop", repos=["acme-org/shop"],
-                                    base_branch="")
+        self.project = SimpleNamespace(name="website", machine="brain", path=str(self.copy), repos=["acme-org/website"])
+        self.shop = SimpleNamespace(name="shop", machine="builder", path="~/code/shop", repos=["acme-org/shop"])
         machines = {"brain": SimpleNamespace(name="brain", reach="local"),
                     "builder": SimpleNamespace(name="builder", reach="ssh builder.example")}
         self.config = SimpleNamespace(machine=machines.get,
-                                      settings=SimpleNamespace(dashboard=SimpleNamespace(bind="127.0.0.1", port=8000)))
+                                      settings=SimpleNamespace(dashboard=SimpleNamespace(bind="127.0.0.1", port=8000, theme="hive")))
         self.flights = Flights(self.config, self.store, self.root / "logs", run=self.machines, clock=lambda: self.time[0],
                                spawn=lambda work: work(), projects_dir=self.root / "projects")
 
@@ -106,18 +105,8 @@ class KandubanTest(unittest.TestCase):
         self.assertEqual((record["key"], record["kind"], record["project"], record["status"], record["url"]),
                          (key, "kanduban", "website", "open", SESSION_LINK))
 
-    def test_a_project_with_a_base_branch_starts_its_worktree_from_it_and_is_told_so(self):
-        self.project.base_branch = "dev"
-        key = self.flights.open_kanduban(self.project, "en")
-        worktree = f"{self.copy}.kandu-worktrees/kanduban-20270115-080000"
-        scripts = "\n".join(self.machines.on_machine())
-        self.assertIn(f"git worktree add -b kanduban/20270115-080000 {worktree} origin/dev", scripts)
-        self.assertNotIn("symbolic-ref", scripts)  # the copy's default branch is not asked
-        prompt = (self.store.flights_dir / f"{key}.md").read_text(encoding="utf-8")
-        self.assertIn("- The project's base branch is `dev`: open its PRs against it, and never push to it.", prompt)
-
     def test_on_a_local_machine_a_path_from_home_is_expanded_before_git_and_tmux_see_it(self):
-        blog = SimpleNamespace(name="blog", machine="brain", path="~/code/blog", repos=["acme-org/blog"], base_branch="")
+        blog = SimpleNamespace(name="blog", machine="brain", path="~/code/blog", repos=["acme-org/blog"])
         self.flights.open_kanduban(blog, "en")
         worktree = "/home/brain/code/blog.kandu-worktrees/kanduban-20270115-080000"
         made = next(script for script in self.machines.on_machine() if "worktree add" in script)
@@ -233,7 +222,7 @@ class KandubanTest(unittest.TestCase):
         self.assertNotIn(key, self.machines.running)
 
 
-LOOKS = {"clean": dashboard.PAGE, "classic": dashboard.CLASSIC_PAGE, "classic-new": dashboard.CLASSIC_NEW_PAGE}
+LOOKS = {"classic-new": dashboard.CLASSIC_NEW_PAGE}
 
 
 @unittest.skipUnless(test_looks.NODE, "needs node to run the page's script")
@@ -244,7 +233,7 @@ class KandubanButtonTest(unittest.TestCase):
             {"kind": "kanduban", "project": "shop", "status": "opening", "key": "k-2", "url": ""}]
 
     def run_page(self, page, script, lang="en"):
-        prelude = (f"const TEXT = {json.dumps(test_looks.words(page))};\nlet lang = {json.dumps(lang)};\n"
+        prelude = (languages_js() + f"const TEXT = {json.dumps(test_looks.words(page))};\nlet lang = {json.dumps(lang)};\n"
                    f"let flights = {{open: {json.dumps(self.OPEN)}, flown: []}};\nlet setEdit = null;\n"
                    "const num = n => String(n);\n"
                    + "".join(test_looks.line(page, start) for start in ("const esc = ", "const t = ", "const bdi = ",
@@ -303,21 +292,6 @@ const window = {open: url => opened.push(url)};
   console.log(JSON.stringify({posted, opened}));
 })();""")
                 self.assertEqual(done, {"posted": ["/flights/kanduban/blog?language=en"], "opened": [SESSION_LINK]})
-
-    def test_pressing_one_that_failed_asks_for_a_new_one(self):
-        self.OPEN = [{"kind": "kanduban", "project": "blog", "status": "failed", "key": "k-3", "url": "",
-                      "error": "the session's link did not come in time"}]
-        for look, path in LOOKS.items():
-            page = test_looks.read(path)
-            with self.subTest(look=look):
-                shown = self.run_page(page, 'console.log(JSON.stringify(kandubanControls("blog")));')
-                self.assertIn('data-fly="kanduban:blog">Open a Kanduban</button>', shown)
-                done = self.run_page(page, """
-const posted = [];
-const act = async (button, path) => { posted.push(path); return {}; };
-const refreshFlights = async () => {};
-(async () => { await openFlight({dataset: {fly: "kanduban:blog"}}); console.log(JSON.stringify(posted)); })();""")
-                self.assertEqual(done, ["/flights/kanduban/blog?language=en"])
 
     def test_the_list_of_sessions_names_a_kanduban_by_its_project(self):
         for look, path in LOOKS.items():

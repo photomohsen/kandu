@@ -1,4 +1,3 @@
-import dataclasses
 import json
 import os
 import shutil
@@ -12,10 +11,9 @@ from pathlib import Path
 from unittest import mock
 
 from kandu import ghmeter
-from tests.agekey import AGE_DIR, NO_AGE, files_holding, make_key, seal, with_age
 from kandu.config import Config, Machine, Project, Setup
-from kandu.runner import (KEPT_CHECKED_OUT, KEPT_NOT_WORKTREE, KEPT_UNCOMMITTED, KEPT_UNPUSHED, REMOVED, Host, LocalWork, Runner,
-                          RunnerError, SCOPE_PROBE, Unreachable, child_env, holder_mark, repo_path, scope_name)
+from kandu.runner import (READ_TOOLS, WORK_TOOLS, KEPT_CHECKED_OUT, KEPT_NOT_WORKTREE, KEPT_UNCOMMITTED, KEPT_UNPUSHED, REMOVED, Host, LocalWork, Runner,
+                          RunnerError, SCOPE_PROBE, Unreachable, child_env, final_result, repo_path)
 
 import tempfile as _tempfile
 from kandu import ghmeter as _ghmeter
@@ -26,6 +24,7 @@ RESULT = {"type": "result", "result": "the reply", "duration_ms": 5, "is_error":
 FAKE_CLAUDE = f"""#!/bin/sh
 pwd > "$HOME/claude.cwd"
 printf '%s\\n' "$@" > "$HOME/claude.args"
+env | grep ^CLAUDE_CODE_DISABLE_ > "$HOME/claude.lean"
 cat > "$HOME/claude.stdin"
 echo 'not json'
 echo '{{"type": "assistant"}}'
@@ -492,29 +491,6 @@ class RunnerTest(GitCase):
         self.assertEqual((Path(worktree) / "same.txt").read_text(), "ours\n")
         self.assertEqual(len(cleaned), 1)
 
-    def test_a_merge_left_open_whose_staged_file_changed_since_is_still_cleared_before_the_next_run(self):
-        # A worker resolves the conflict and stages it, then a build rewrites a staged file and it stops without a
-        # commit. `git merge --abort` refuses that folder ("not uptodate"), and once stopped every run on the task.
-        worktree = self.merging()
-        self.push_commit("main", "same.txt", "theirs\n")
-        self.push_commit("main", "built.html", "from main\n")
-        self.merge(worktree)
-        (Path(worktree) / "same.txt").write_text("ours\ntheirs\n")
-        (Path(worktree) / "built.html").write_text("rebuilt once\n")
-        git("add", "same.txt", "built.html", cwd=worktree)
-        (Path(worktree) / "built.html").write_text("rebuilt twice\n")
-        refused = subprocess.run(["git", "merge", "--abort"], cwd=worktree, capture_output=True, text=True)
-        self.assertNotEqual(refused.returncode, 0)  # the folder git refuses, as on the machine
-        cleaned = []
-        self.runner.prepare_worktree(self.project(), "o/site", "kandu/1-a", "main", cleaned=cleaned.append)
-        self.assertEqual(git("status", "--short", cwd=worktree), "")
-        self.assertEqual(git("branch", "--show-current", cwd=worktree), "kandu/1-a")
-        self.assertEqual(git("rev-parse", "HEAD", cwd=worktree), git("rev-parse", "origin/kandu/1-a", cwd=worktree))
-        self.assertEqual((Path(worktree) / "same.txt").read_text(), "ours\n")
-        self.assertFalse((Path(worktree) / "built.html").exists())
-        self.assertEqual(len(cleaned), 1)
-        self.assertIn("refused", cleaned[0])
-
     def test_work_left_uncommitted_does_not_stop_the_merge(self):
         worktree = self.merging()
         (Path(worktree) / "new.txt").write_text("half done\n")
@@ -600,6 +576,24 @@ class RunnerTest(GitCase):
         self.assertEqual((self.home / "claude.stdin").read_text(), "the prompt")
         self.assertEqual((self.home / "claude.cwd").read_text().strip(), str(self.home))
 
+    def test_a_run_starts_lean(self):
+        self.agent()
+        args = (self.home / "claude.args").read_text().splitlines()
+        self.assertIn("--strict-mcp-config", args)
+        self.assertIn("--disable-slash-commands", args)
+        self.assertEqual(args[args.index("--tools") + 1], ",".join(WORK_TOOLS))
+        env = (self.home / "claude.lean").read_text().splitlines()
+        self.assertIn("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", env)
+        self.assertIn("CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", env)
+        self.runner.run_agent("box", str(self.home), "p", None, [], "r-2", lambda: False, tools=READ_TOOLS,
+                              persist=False)
+        args = (self.home / "claude.args").read_text().splitlines()
+        self.assertEqual(args[args.index("--tools") + 1], "Bash,Read,Grep,Glob")
+        self.assertIn("--no-session-persistence", args)
+        self.runner.run_agent("box", str(self.home), "p", None, [], "r-3", lambda: False, tools=(), persist=False)
+        args = (self.home / "claude.args").read_text().splitlines()
+        self.assertEqual(args[args.index("--tools") + 1], "")
+
     def test_with_no_allow_list_the_run_may_do_everything(self):
         self.runner.run_agent("box", str(self.home), "p", None, [], "r-1", lambda: False)
         args = (self.home / "claude.args").read_text().splitlines()
@@ -641,7 +635,7 @@ class RunnerTest(GitCase):
 
     def left_behind(self, marker):
         """The pids of processes still running whose command line holds `marker`."""
-        found = subprocess.run(["pgrep", "-f", f"^{marker}"], capture_output=True, text=True).stdout.split()
+        found = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.split()
         return [pid for pid in found if int(pid) != os.getpid()]
 
     @unittest.skipUnless(subprocess.run(["sh", "-c", SCOPE_PROBE]).returncode == 0, "needs a user systemd")
@@ -673,67 +667,6 @@ class RunnerTest(GitCase):
                                 env={"PATH": str(bare), "HOME": str(self.home)})
         self.assertEqual(result.stdout.strip(), "ran")
 
-    def without_systemd(self):
-        """This machine as one with no user systemd, such as a Windows one through Git Bash."""
-        install(self.home / ".local" / "bin" / "systemctl", "#!/bin/sh\nexit 1\n")
-
-    def start_left_run(self, holder, marker):
-        """A run of `holder` still going, as a cycle that died leaves one: it and the child it started."""
-        host = self.runner.hosts["box"]
-        command = ["sh", "-c", f'{marker} & {marker}', "sh"]
-        process = subprocess.Popen(host.argv(Host.scoped(command, scope_name("r-old", holder))),
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   env=child_env())
-        self.addCleanup(process.wait)
-        self.addCleanup(lambda: subprocess.run(["pkill", "-KILL", "-f", f"^{marker}"]))
-        for _ in range(50):
-            if len(self.left_behind(marker)) == 2:
-                return
-            time.sleep(0.1)
-        self.fail("the left run did not start")
-
-    def test_with_no_user_systemd_a_stopped_agent_ends_with_all_it_started(self):
-        self.without_systemd()
-        marker = f"sleep 300.{os.getpid()}3"
-        install(self.home / ".local" / "bin" / "claude", f"#!/bin/sh\n{marker} &\n{marker}\n")
-        with mock.patch("kandu.runner.STOP_GRACE_SECONDS", 0.5):
-            result = self.agent(should_stop=lambda: bool(self.left_behind(marker)))
-        self.assertTrue(result.stopped)
-        self.assertEqual(self.left_behind(marker), [])
-
-    def test_with_no_user_systemd_a_run_ends_what_an_earlier_run_of_its_holder_left_running(self):
-        self.without_systemd()
-        self.check_earlier_runs_end("5")
-
-    @unittest.skipUnless(subprocess.run(["sh", "-c", SCOPE_PROBE]).returncode == 0, "needs a user systemd")
-    def test_a_run_ends_the_scope_an_earlier_run_of_its_holder_left_running(self):
-        self.check_earlier_runs_end("6")
-
-    def check_earlier_runs_end(self, tag):
-        mine, other = f"sleep 300.{os.getpid()}{tag}1", f"sleep 300.{os.getpid()}{tag}2"
-        self.start_left_run("o/site#1", mine)
-        self.start_left_run("o/site#2", other)
-        result = self.runner.run_agent("box", str(self.home), "p", ["Read"], [], "r-new", lambda: False,
-                                       holder="o/site#1")
-        self.assertFalse(result.is_error)
-        self.assertEqual(len(result.ended_earlier), 1)
-        self.assertEqual(self.left_behind(mine), [])
-        self.assertEqual(len(self.left_behind(other)), 2)  # another task's run is not this one's to end
-        self.assertEqual(self.runner.run_agent("box", str(self.home), "p", ["Read"], [], "r-next", lambda: False,
-                                               holder="o/site#1").ended_earlier, [])
-
-    def test_a_holder_s_runs_share_a_mark_no_other_holder_s_run_has(self):
-        unit = scope_name("r-1", "o/site#1")
-        self.assertTrue(unit.startswith(holder_mark("o/site#1")))
-        self.assertFalse(unit.startswith(holder_mark("o/site#10")))
-        self.assertFalse(scope_name("r-1").startswith(holder_mark("o/site#1")))
-        self.assertRegex(unit, r"^[A-Za-z0-9_.-]+$")
-
-    def test_a_scoped_command_stays_short_enough_for_a_windows_ssh_command(self):
-        # cmd.exe, which Windows OpenSSH runs the command under, cuts it at 8191 characters
-        scoped = Host.scoped(["claude", "-p"], scope_name("r-1", "o/site#1"))
-        self.assertLess(len(Host(Machine("a", "ssh box", False)).argv(scoped, "/w")[-1]), 2500)
-
     def test_kandu_secrets_stay_out_of_every_child(self):
         with mock.patch.dict(os.environ, {"KANDU_DASHBOARD_TOKEN": "hidden", "OTHER": "shown"}):
             env = child_env()
@@ -752,7 +685,7 @@ class RunnerTest(GitCase):
         install(self.home / ".local" / "bin" / "claude", "#!/bin/sh\nenv > \"$HOME/claude.env\"\n" + FAKE_CLAUDE.split("\n", 1)[1])
         (self.home / "vars").write_text(text)
         return self.runner.run_agent("box", str(self.home), "p", ["Read"], ["Edit"], "r-1", lambda: False, None,
-                                     (str(self.home / "vars"), names, None))
+                                     (str(self.home / "vars"), names))
 
     def test_a_token_task_gets_only_the_named_tokens(self):
         self.token_agent('A_KEY=one\nexport B_KEY="two"\nC_KEY=\'three\'\r\nOTHER_KEY=hidden\nexport MORE=hidden\n',
@@ -770,69 +703,6 @@ class RunnerTest(GitCase):
     def test_token_values_are_not_on_the_command_line(self):
         self.token_agent("A_KEY=topsecret\n", ["A_KEY"])
         self.assertNotIn("topsecret", (self.home / "claude.args").read_text())
-
-    def sealed_agent(self, text, names, sealed_to=None, identity=None):
-        """A token run whose secrets file is sealed with a throwaway key; `sealed_to` seals it to another one."""
-        install(self.home / ".local" / "bin" / "claude", "#!/bin/sh\nenv > \"$HOME/claude.env\"\n" + FAKE_CLAUDE.split("\n", 1)[1])
-        (self.root / "key").mkdir()
-        own, recipient = make_key(self.root / "key")
-        if sealed_to is not None:
-            (self.root / "other").mkdir()
-            recipient = make_key(self.root / "other")[1]
-        seal(text, recipient, self.home / "vars.age")
-        tmp = self.root / "tmp"
-        tmp.mkdir()
-        env = mock.patch.dict(os.environ, {"PATH": with_age(os.environ["PATH"]), "TMPDIR": str(tmp)})
-        with env:
-            return self.runner.run_agent("box", str(self.home), "p", ["Read"], ["Edit"], "r-1", lambda: False, None,
-                                         (str(self.home / "vars.age"), names, str(identity or own)))
-
-    @unittest.skipUnless(AGE_DIR, NO_AGE)
-    def test_a_sealed_file_gives_only_the_named_tokens_and_leaves_no_plaintext(self):
-        result = self.sealed_agent('A_KEY=sealedone\nexport B_KEY="sealedtwo"\nOTHER_KEY=sealedhidden\n',
-                                   ["A_KEY", "B_KEY"])
-        self.assertFalse(result.is_error)
-        seen = (self.home / "claude.env").read_text()
-        self.assertIn("A_KEY=sealedone", seen.splitlines())
-        self.assertIn("B_KEY=sealedtwo", seen.splitlines())
-        self.assertNotIn("sealedhidden", seen)
-        self.assertNotIn("kandu_sealed", seen)  # the decrypted text itself never reaches the agent
-        for value in ("sealedone", "sealedtwo", "sealedhidden"):
-            self.assertEqual(files_holding(self.root, value, skip={self.home / "claude.env"}), [], value)
-        self.assertEqual(list((self.root / "tmp").iterdir()), [])
-
-    @unittest.skipUnless(AGE_DIR, NO_AGE)
-    def test_a_missing_identity_ends_the_run_naming_it(self):
-        result = self.sealed_agent("A_KEY=sealedone\n", ["A_KEY"], identity=self.root / "nowhere.txt")
-        self.assertTrue(result.is_error)
-        self.assertIn("age identity", result.problem)
-        self.assertIn("nowhere.txt", result.problem)
-        self.assertFalse((self.home / "claude.env").exists())
-
-    @unittest.skipUnless(AGE_DIR, NO_AGE)
-    def test_a_file_that_does_not_decrypt_ends_the_run_without_a_value(self):
-        result = self.sealed_agent("A_KEY=sealedone\n", ["A_KEY"], sealed_to="another key")
-        self.assertTrue(result.is_error)
-        self.assertIn("did not decrypt", result.problem)
-        self.assertIn("vars.age", result.problem)
-        self.assertFalse((self.home / "claude.env").exists())
-        self.assertEqual(files_holding(self.root, "sealedone"), [])
-
-    @unittest.skipUnless(AGE_DIR, NO_AGE)
-    def test_a_deploy_reads_a_sealed_file_in_memory(self):
-        (self.root / "key").mkdir()
-        identity, recipient = make_key(self.root / "key")
-        seal("DEPLOY_KEY=sealeddeploy\n", recipient, self.home / "vars.age")
-        project = dataclasses.replace(self.project(), secrets_from=str(self.home / "vars.age"),
-                                      secrets_identity=str(identity))
-        tmp = self.root / "tmp"
-        tmp.mkdir()
-        with mock.patch.dict(os.environ, {"PATH": with_age(os.environ["PATH"]), "TMPDIR": str(tmp)}):
-            code = self.runner.run_command(project, str(self.home), 'echo "$DEPLOY_KEY" > "$HOME/deployed"',
-                                           "deploy-1", secrets=True, scoped=False)
-        self.assertEqual(code, 0)
-        self.assertEqual((self.home / "deployed").read_text(), "sealeddeploy\n")
-        self.assertEqual(files_holding(self.root, "sealeddeploy", skip={self.home / "deployed"}), [])
 
     def test_other_agents_get_no_tokens(self):
         install(self.home / ".local" / "bin" / "claude", "#!/bin/sh\nenv > \"$HOME/claude.env\"\n" + FAKE_CLAUDE.split("\n", 1)[1])
@@ -1003,6 +873,18 @@ class SetupTest(GitCase):
         self.project_.setup.command = f"echo ran >> {self.runs}"
         self.assertEqual(self.checked()[0], 0)
         self.assertEqual(self.setups(), 2)
+
+    def test_log_text_holds_a_failed_runs_setup_and_test_output(self):
+        self.project_.setup.command = "echo set-up-said-this"
+        self.project_.test = "echo test-said-this; exit 1"
+        code, _ = self.checked()
+        self.assertNotEqual(code, 0)
+        text = self.runner.log_text("run-test")
+        self.assertIn("set-up-said-this", text)
+        self.assertIn("test-said-this", text)
+
+    def test_log_text_of_a_run_with_no_log_is_empty(self):
+        self.assertEqual(self.runner.log_text("run-never"), "")
 
 
 # Over SSH the remote script runs here: options and the host are skipped, the script goes to sh, as sshd would.
@@ -1181,6 +1063,31 @@ class RunFolderTest(GitCase):
         orphan = self.old_folder("kandu-left-1")
         self.assertEqual(self.runner.run_command(self.project(), str(self.home), "true", "run-n"), 0)
         self.assertFalse(orphan.exists())
+
+
+class FinalResultTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def log(self, *events):
+        path = self.dir / "run.jsonl"
+        path.write_text("".join(json.dumps(e) + "\n" for e in events) + "not json\n")
+        return path
+
+    def test_a_structured_output_comes_back_as_json(self):
+        path = self.log({"type": "assistant"},
+                        {"type": "result", "result": "", "structured_output": {"status": "blocked", "reason": "no key"}})
+        self.assertEqual(json.loads(final_result(path)), {"status": "blocked", "reason": "no key"})
+
+    def test_a_plain_result_comes_back_as_its_text(self):
+        self.assertEqual(final_result(self.log({"type": "result", "result": "the reply"})), "the reply")
+
+    def test_a_log_with_no_result_gives_an_empty_text(self):
+        self.assertEqual(final_result(self.log({"type": "assistant"})), "")
+
+    def test_a_missing_log_gives_none(self):
+        self.assertIsNone(final_result(self.dir / "missing.jsonl"))
 
 
 if __name__ == "__main__":

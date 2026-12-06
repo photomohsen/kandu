@@ -1,0 +1,46 @@
+{
+ "names": {
+  "en": "Plain",
+  "fa": "ساده"
+ },
+ "colors": {
+  "light": {
+   "bg": "#f5f6f8",
+   "surface": "#ffffff",
+   "sunken": "#eceff3",
+   "ink": "#1b1f24",
+   "muted": "#56606c",
+   "line": "#dde1e6",
+   "accent": "#1d5bbf",
+   "honey": "#1d5bbf",
+   "on-honey": "#ffffff",
+   "bad": "#b42318",
+   "good": "#1e7a3e",
+   "plane": "#eef1f5",
+   "panel": "#ffffff",
+   "panel-line": "#c9d0d9",
+   "card": "#ffffff",
+   "hub": "#dfe6f0",
+   "hub-line": "#8a97a8"
+  },
+  "dark": {
+   "bg": "#111417",
+   "surface": "#191d22",
+   "sunken": "#22272d",
+   "ink": "#e6e9ed",
+   "muted": "#9ba5b1",
+   "line": "#2c323a",
+   "accent": "#7eb0ff",
+   "honey": "#7eb0ff",
+   "on-honey": "#0b1730",
+   "bad": "#f08a7e",
+   "good": "#6fcf8f",
+   "plane": "#15191d",
+   "panel": "#1d2227",
+   "panel-line": "#3a424c",
+   "card": "#252b32",
+   "hub": "#2a3139",
+   "hub-line": "#5c6878"
+  }
+ }
+}

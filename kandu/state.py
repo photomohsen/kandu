@@ -22,12 +22,12 @@ FORMAT_VERSION = 1
 TASK_FIELDS = ("task", "project")
 EVENT_FIELDS = {
     "supervisor_woke": (),
-    "supervisor_slept": ("reason", "next_wake", "resets"),
+    "supervisor_slept": ("reason", "next_wake"),
     "task_picked": TASK_FIELDS,
     "phase_changed": TASK_FIELDS + ("phase",),
     "decision": TASK_FIELDS + ("decision", "reason"),
     "merge_held": TASK_FIELDS + ("head_sha", "blockers"),
-    "tests_failed": TASK_FIELDS + ("head_sha",),
+    "tests_failed": TASK_FIELDS + ("head_sha", "stage"),  # stage: "review" for the run before review, else "merge"
     "tests_again_requested": TASK_FIELDS + ("head_sha",),
     "worker_pushed": TASK_FIELDS + ("branch", "pr_title", "pr_body"),
     "merge_retry": TASK_FIELDS + ("head_sha", "next_try", "reason"),
@@ -38,7 +38,7 @@ EVENT_FIELDS = {
     "debt_reported": TASK_FIELDS + ("finding", "title", "body", "size", "reason"),
     "debt_parked": TASK_FIELDS + ("finding", "url", "note"),
     "user_approved": TASK_FIELDS + ("head_sha",),
-    "tests_passed": TASK_FIELDS + ("head_sha",),  # the merge gate's tests passed on a head
+    "tests_passed": TASK_FIELDS + ("head_sha", "stage"),  # a head's tests passed, before review or in the merge gate
     "user_resumed": TASK_FIELDS + ("to",),
     "queen_approved": TASK_FIELDS + ("head_sha", "note"),
     "queen_accepted_split": TASK_FIELDS + ("children", "note"),
@@ -68,13 +68,12 @@ EVENT_FIELDS = {
     "project_resumed": ("project",),
     "project_setting_changed": ("project", "setting", "old", "new"),
     "project_setting_carried": ("project", "setting", "value"),
+    "project_field_changed": ("project", "field", "new"),   # a field changed after the project was added (DESIGN §1B)
+    "project_rules_changed": ("project", "field"),          # a rule text changed; the text itself is never logged
+    "project_command_changed": ("project", "field"),        # a test, setup, deploy or run_local command changed; never logged
     "main_tested": ("project", "repo", "commit", "run", "passed", "failing"),  # one run of the tests on a `main` commit
     "main_red": ("project", "repo", "commit", "failing", "since"),  # two runs on one commit failed: merges wait
     "main_green": ("project", "repo", "commit"),  # a `main` commit passed after a red one
-    "base_missing": ("project", "branch", "repos"),  # GitHub lacks the project's base branch: none of its tasks starts
-    "base_found": ("project", "branch"),  # the missing base branch is on GitHub again
-    "open_prs_held": ("project", "prs", "limit"),  # its open PRs reached `max_open_prs`: no new task starts
-    "open_prs_freed": ("project",),  # its open PRs went below `max_open_prs` again
     "main_updated": ("project", "repo", "commit", "task"),  # `main` was brought into a PR that waited on a red one
     "main_fix_opened": ("project", "repo", "commit", "task", "url"),  # the one fix task of a red commit
     "limits_changed": ("session", "week"),
@@ -104,23 +103,27 @@ EVENT_FIELDS = {
     "flight_ended": TASK_FIELDS + ("reason",),  # a quiet free flight on a merged task, ended by the cleanup
     "flight_left_open": TASK_FIELDS + ("session",),  # a task closed without a merge while its free flight is open
     "clean_merged_changed": ("enabled",),
+    "setting_changed": ("setting", "old", "new"),   # an install-wide option changed from the settings tab
+    "first_run_setup_done": ("settings",),  # the dashboard's first-run setup wrote its answers in kandu.yaml
+    "weekly_pace_changed": ("enabled",),
     "reference_copy_changed": ("enabled",),
-    "pr_test_output": TASK_FIELDS + ("code",),  # Kandu wrote a PR's test section from its own run of `test`
-    "refining_way_changed": ("way",),
     "reference_copied": TASK_FIELDS + ("repos", "paths"),   # a run was given a read-only copy of a reference
     "reference_note": TASK_FIELDS + ("note",),               # why a reference was not copied, said once on the task
     "run_tmp_changed": ("machine", "enabled", "folder"),
     "project_added": ("project",),
     "project_removed": ("project",),
+    "project_archived": ("project",),
+    "project_restored": ("project",),
     "project_renamed": ("old", "new"),
     "pace_changed": ("old", "new"),
     "machine_down": ("machine", "since"),                   # it stopped answering: an outage starts
     "machine_unreachable": ("machine", "since", "waiting"),  # the outage is long and tasks wait: the user hears
     "machine_up": ("machine", "since", "told"),              # it answers again: the outage ends
     "machine_added": ("machine",),
+    "machine_changed": ("machine", "ssh", "always_on"),
+    "machine_removed": ("machine",),
     "upstream_checked": ("remote", "branch", "behind", "ahead"),
     "upstream_check_failed": ("remote", "branch", "reason"),
-    "copies_checked": ("copies",),                          # each project's copies against GitHub, by project
     "release_read": ("repo", "tag", "url"),
     "release_read_failed": ("repo", "reason"),
     "upstream_task_created": TASK_FIELDS + ("url", "behind"),
@@ -138,9 +141,9 @@ def is_project_setting(setting, value):
     return any(value == allowed and type(value) is type(allowed) for allowed in PROJECT_SETTINGS.get(setting, ()))
 
 
-NO_TASK_ROLES = ("supervisor", "queen", "bazras", "job_check")
+NO_TASK_ROLES = ("supervisor", "queen", "bazras")
 # The usage view counts their runs as Kandu itself: sizing (the splitter's) names a task but is not its work.
-KANDU_ROLES = ("supervisor", "queen", "bazras", "job_check", "splitter")
+KANDU_ROLES = ("supervisor", "queen", "bazras", "splitter")
 TOKEN_KINDS = ("input", "output", "cache_read", "cache_creation")
 
 
@@ -192,8 +195,6 @@ class StateStore:
         self.flights_dir = self.root / "flights"
         self.flown_dir = self.root / "flown"
         self.reports_dir = self.root / "zanbourdar-reports"  # Zanbourdar's reports waiting for Didban's next start.
-        self.jobs_dir = self.root / "jobs"  # The last job handed to each session, kept for its report's check.
-        self.job_checks_dir = self.root / "job-checks"  # Reports whose job check is running.
         self.bazras_file = self.root / "bazras.json"
         self.by_hand_labelled_file = self.root / "by-hand-labelled"  # The one-time `by-hand` backfill ran.
         self.clean_since_file = self.root / "clean-since"  # Only a task merged after this is cleaned up.
@@ -598,31 +599,6 @@ class StateStore:
                 continue  # Another start took it first.
             taken.append(text)
         return taken
-
-    def keep_job(self, key, text):
-        """Keeps the text of the job last handed to session `key`, for the check of its report."""
-        return self._write_private(self.jobs_dir, f"{key}.json", json.dumps({"text": text}, ensure_ascii=False))
-
-    def take_job(self, key):
-        """The job last handed to session `key`, or None, forgotten as it is taken: one report checks it."""
-        path = self.jobs_dir / f"{key}.json"
-        try:
-            text = path.read_text(encoding="utf-8")
-            path.unlink()
-        except FileNotFoundError:
-            return None
-        return json.loads(text)["text"]
-
-    def keep_job_check(self, check_id, record):
-        """Keeps a report and its job while their check runs, so the report is never lost."""
-        return self._write_private(self.job_checks_dir, f"{check_id}.json", json.dumps(record, ensure_ascii=False))
-
-    def job_check(self, check_id):
-        path = self.job_checks_dir / f"{check_id}.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
-
-    def forget_job_check(self, check_id):
-        (self.job_checks_dir / f"{check_id}.json").unlink(missing_ok=True)
 
     def write_flown(self, summary):
         self._write_private(self.flown_dir, f"{summary['id']}.json", json.dumps(summary, ensure_ascii=False))

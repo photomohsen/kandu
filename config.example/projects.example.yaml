@@ -8,8 +8,6 @@ projects:
     description: Public website of Acme
     family: acme                       # one board per family
     repos: [acme-org/website]
-    # base_branch: dev                 # optional: the branch Kandu works on and merges into, e.g. dev when main is
-                                       # production. Left out: the repo's default branch. It must exist on GitHub
     board:
       owner: acme-org
       number: 1
@@ -32,9 +30,6 @@ projects:
       command: npx wrangler deploy
       live_url: https://www.example.com
     secrets_from: ~/projects/website/.env   # location only; values are never copied or logged
-    # A file sealed with age ends in .age and needs the identity that opens it; Kandu decrypts it in memory only:
-    # secrets_from: ~/projects/website/secrets.env.age
-    # secrets_identity: ~/.config/age/website.txt
     task_tokens:                       # the only values a task labelled uses-tokens gets, and what each is for
       IMAGE_API_KEY: "generating images"
     forbidden: ["migrations/", "src/payments/"]
@@ -49,12 +44,9 @@ projects:
                                        # merges and new work, and open one fix task. The dashboard's switch wins
     multi_user: false                  # true: several people share this board, each with a Kandu of their own; this
                                        # install works only the tasks assigned to its github.account. Off: assignees do not matter
-    pr_test_output: ""                 # a team repo that wants the test run in each PR: "Local test output". Kandu fills that
-                                       # `## ` section of the PR body from its own run of `test` on the pushed branch. Empty: none
     priority: 1                        # 1 = highest
     max_parallel_workers: 2
     daily_token_limit: 2000000         # no new task starts past this; cache reads do not count
-    # max_open_prs: 1                  # optional: at this many open PRs by github.account on its repos, no new task starts
     queen_rules: "Fixes for the checkout come before anything else"   # how the queen paces this project
     reports: [docs/LESSONS.md]         # the project's own reports for Kandu, on its machine; Didban reads their newest
                                        # lines with its brief, read-only (relative paths start at `path`)
@@ -71,6 +63,7 @@ projects:
         - make check-links
       ignore: [CHANGELOG.md, "docs/*"] # files whose change after a Kandu commit is not rework
     paused: false
+    # archived: true                 # set by `python -m kandu.archive NAME`: kept here, out of every run and view
 
   # A project that must run on a specific machine (in a separate git worktree there).
   - name: internal-tool

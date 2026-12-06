@@ -81,23 +81,19 @@ class ConfigTest(unittest.TestCase):
         self.edit("kandu.yaml", lambda d: d["supervisor"].update(clean_merged=False))
         self.assertFalse(load_config(self.local).settings.supervisor.clean_merged)
 
-    def test_the_default_look_is_classic_unless_the_config_names_kandu_clean(self):
-        self.edit("kandu.yaml", lambda d: d["dashboard"].pop("look", None))
-        self.assertEqual(load_config(self.local).settings.dashboard.look, "classic")
-        self.edit("kandu.yaml", lambda d: d["dashboard"].update(look="clean"))
-        self.assertEqual(load_config(self.local).settings.dashboard.look, "clean")
-        self.edit("kandu.yaml", lambda d: d["dashboard"].update(look="classic"))
-        self.assertEqual(load_config(self.local).settings.dashboard.look, "classic")
+    def test_an_old_default_look_with_any_value_is_ignored(self):
+        for value in ("clean", "nonsense", "classic", "", None, 7, ["a"]):
+            self.edit("kandu.yaml", lambda d: d["dashboard"].update(look=value))
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                dashboard = load_config(self.local).settings.dashboard
+            self.assertFalse(hasattr(dashboard, "look"), value)
+            self.assertEqual(dashboard.port, 8790, value)
+            self.assertEqual(stderr.getvalue(), "", value)
 
-    def test_any_other_default_look_is_a_config_problem(self):
-        for wrong in ("honeycomb", "Clean", ""):
-            self.edit("kandu.yaml", lambda d: d["dashboard"].update(look=wrong))
-            self.assertIn(f"dashboard.look: must be one of classic, classic-new, clean, got {wrong!r}", self.problems())
-
-    def test_the_example_config_shows_the_default_look(self):
+    def test_the_example_config_has_no_default_look(self):
         text = (EXAMPLES / "kandu.example.yaml").read_text(encoding="utf-8")
-        dashboard = text.split("\ndashboard:\n")[1].split("\n\n")[0]
-        self.assertRegex(dashboard, r"\n  look: classic +# optional; ")
+        self.assertNotIn("look", text.split("\ndashboard:\n")[1].split("\n\n")[0])
 
     def test_empty_registry_is_valid(self):
         self.edit("projects.yaml", lambda d: d.update(projects=[]))
@@ -134,21 +130,6 @@ class ConfigTest(unittest.TestCase):
         problems = self.problems()
         self.assertIn("not a variable name", problems)
         self.assertIn("say what it is for", problems)
-
-    def test_a_sealed_secrets_file_needs_an_identity(self):
-        self.edit("projects.yaml", lambda d: d["projects"][0].update(secrets_from="~/p/secrets.env.age"))
-        self.assertIn("secrets_identity: needed for a secrets_from that ends in .age", self.problems())
-
-    def test_an_identity_is_only_for_a_sealed_file(self):
-        self.edit("projects.yaml", lambda d: d["projects"][0].update(secrets_identity="~/.config/age/key.txt"))
-        self.assertIn("secrets_identity: only for a secrets_from that ends in .age", self.problems())
-
-    def test_a_sealed_secrets_file_with_its_identity_loads(self):
-        self.edit("projects.yaml", lambda d: d["projects"][0].update(secrets_from="~/p/secrets.env.age",
-                                                                     secrets_identity="~/.config/age/key.txt"))
-        project = load_config(self.local).projects[0]
-        self.assertEqual((project.secrets_from, project.secrets_identity),
-                         ("~/p/secrets.env.age", "~/.config/age/key.txt"))
 
     def test_unknown_machine(self):
         self.edit("projects.yaml", lambda d: d["projects"][1].update(machine="ghost"))

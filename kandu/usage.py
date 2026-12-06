@@ -5,7 +5,6 @@ Fails closed: if usage cannot be read, the caller must treat it as over the limi
 import json
 import re
 import subprocess
-import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,11 +15,6 @@ WEEK = re.compile(r"Current week \(all models\):\s*(\d+)% used(.*)")
 RESETS = re.compile(r"resets\s+(?:([A-Z][a-z]{2})\s+(\d{1,2}),\s*)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)(?:\s*\(([^)]+)\))?", re.I)
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 TIMEOUT_SECONDS = 60
-# `/usage` sometimes answers without its limit lines, only the part on what fills the usage. One such answer is no
-# sign of a broken login, so it is read again, a little later, before Kandu stops for it.
-ATTEMPTS, PAUSE_SECONDS = 3, 10
-# How a reason to sleep begins at each limit; notify.py tells the user which one it was.
-SESSION_LIMIT, WEEK_LIMIT, QUEEN_LIMIT = "5-hour usage", "weekly usage", "the queen reached her daily token limit"
 
 
 class UsageError(Exception):
@@ -78,21 +72,7 @@ def parse_usage(text, now=None):
                  parse_resets(session.group(2), now) if session else None, parse_resets(week.group(2), now))
 
 
-def read_usage(attempts=ATTEMPTS, pause=PAUSE_SECONDS, sleep=time.sleep):
-    """Reads `/usage`, up to `attempts` times with `pause` seconds between; raises the last UsageError.
-
-    A missing `claude` is not read again: it will not appear in a few seconds.
-    """
-    for attempt in range(1, attempts + 1):
-        try:
-            return _read_once()
-        except UsageError as e:
-            if attempt == attempts or isinstance(e.__cause__, FileNotFoundError):
-                raise
-            sleep(pause)
-
-
-def _read_once():
+def read_usage():
     args = ["claude", "-p", "/usage", "--output-format", "json"]
     try:
         result = subprocess.run(args, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
@@ -106,10 +86,60 @@ def _read_once():
         raise UsageError("claude gave no JSON result") from e
 
 
-def over_limit(usage, limits):
-    """Returns why usage is over a limit, or None if it is under both."""
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+@dataclass
+class Pace:
+    day: int            # the day of Claude's week, 1 to 7
+    allowed: int        # the weekly percent usage may reach until the next step
+    next_step: str      # when the next day starts and `allowed` grows, as an ISO time
+
+
+def week_start(limits, week_resets, now):
+    """When this week of Claude's started: from `week_starts` when set, else 7 days before the weekly reset `/usage`
+    named. None when neither is known."""
+    if limits.week_starts:
+        day, at = limits.week_starts.split()
+        hour, minute = (int(x) for x in at.split(":"))
+        start = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        start -= timedelta(days=(now.weekday() - DAYS.index(day)) % 7)
+        return start - timedelta(days=7) if start > now else start
+    if not week_resets:
+        return None
+    try:
+        start = datetime.fromisoformat(week_resets) - timedelta(days=7)
+    except ValueError:
+        return None
+    while start > now:  # a reset already past, or one read long ago, still names the same weekday and hour
+        start -= timedelta(days=7)
+    while start + timedelta(days=7) <= now:
+        start += timedelta(days=7)
+    return start
+
+
+def pace(limits, week_resets, now=None):
+    """The weekly pace now, or None when it is off or the week's start is not known.
+
+    Day n of the week allows n/7 of `weekly_percent`, so what a day leaves unused carries to the next ones."""
+    if not limits.weekly_pace:
+        return None
+    now = now or datetime.now().astimezone()
+    start = week_start(limits, week_resets, now)
+    if start is None:
+        return None
+    day = min(7, int((now - start) / timedelta(days=1)) + 1)
+    return Pace(day, round(limits.weekly_percent * day / 7), (start + timedelta(days=day)).isoformat(timespec="seconds"))
+
+
+def over_limit(usage, limits, now=None):
+    """Returns why usage is over a limit, or None if it is under every one."""
     if usage.session >= limits.session_5h_percent:
-        return f"{SESSION_LIMIT} at {usage.session}%, limit {limits.session_5h_percent}%"
+        return f"5-hour usage at {usage.session}%, limit {limits.session_5h_percent}%"
     if usage.week >= limits.weekly_percent:
-        return f"{WEEK_LIMIT} at {usage.week}%, limit {limits.weekly_percent}%"
+        return f"weekly usage at {usage.week}%, limit {limits.weekly_percent}%"
+    today = pace(limits, usage.week_resets, now)
+    if today is not None and usage.week >= today.allowed:
+        return (f"weekly usage at {usage.week}%, day {today.day} of 7 allows {today.allowed}% "
+                f"until {today.next_step}")
     return None

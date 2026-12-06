@@ -20,7 +20,9 @@ from pathlib import Path
 import yaml
 
 from . import memory, tasks
-from .config import BOARD_COLUMNS, DEFAULT_LOCAL_DIR, RUN_MODES, SSH_REACH, Board, ConfigError, Machine, load_config
+from .boards import missing_columns
+from .config import (BOARD_COLUMNS, DEFAULT_LOCAL_DIR, RUN_MODES, SSH_REACH, Board, ConfigError, Machine, _set_machine_values,
+                     load_config)
 from .github import GitHubError
 from .runner import Host, Runner, RunnerError
 
@@ -190,6 +192,82 @@ def add_machine(name, ssh_alias, always_on=False, local_dir=DEFAULT_LOCAL_DIR, p
     return {"machine": name, "reachable": (probe or _answers)(machine)}
 
 
+def _machine_block(lines):
+    """The first and the after-last line of the top-level `machines:` list."""
+    head = next((i for i, line in enumerate(lines) if re.match(r"machines:\s*(#.*)?$", line)), None)
+    if head is None:
+        raise AddError("kandu.yaml has no machines: list")
+    end = head + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end][0] in " \t#-"):
+        end += 1
+    return head, end
+
+
+def _machine(config, name):
+    machine = next((m for m in config.settings.machines if m.name == name), None)
+    if machine is None:
+        raise AddError(f"no machine named {name!r}")
+    return machine
+
+
+def change_machine(name, ssh_alias=None, always_on=None, local_dir=DEFAULT_LOCAL_DIR, probe=None):
+    """Changes a machine's SSH alias, whether it is always on, or both, in its entry in `kandu.yaml`, keeping the
+    file's comments. A new alias is saved only after the machine answers on it, and the whole config is checked on a
+    copy first, so nothing is written on any problem. Answers the machine as it now is."""
+    machine = _machine(load_config(local_dir), name)
+    values = {}
+    if ssh_alias is not None:
+        ssh_alias = ssh_alias.strip()
+        if machine.reach == "local":
+            raise AddError(f"{name} is the machine Kandu runs on (reach: local); it has no SSH alias")
+        if not SSH_REACH.fullmatch(f"ssh {ssh_alias}"):
+            raise AddError("the SSH alias is one word from ~/.ssh/config on the brain, for example 'laptop'")
+        if f"ssh {ssh_alias}" != machine.reach:
+            values["reach"] = f"ssh {ssh_alias}"
+    if always_on is not None and always_on is not machine.always_on:
+        values["always_on"] = always_on
+    if values:
+        path = Path(local_dir) / "kandu.yaml"
+        text = _set_machine_values(path.read_text(encoding="utf-8"), name, values)
+        written = _machine(_validate_copy(local_dir, kandu_text=text), name)
+        if written.reach != values.get("reach", machine.reach) or written.always_on is not values.get(
+                "always_on", machine.always_on):
+            raise AddError(f"{name}: could not be written; change it in kandu.yaml by hand")
+        if "reach" in values and not (probe or _answers)(written):
+            raise AddError(f"{name} did not answer over SSH on {ssh_alias!r}; nothing was saved")
+        _write(path, text)
+        machine = written
+    return {"name": name, "reach": machine.reach, "always_on": machine.always_on, "changed": sorted(values)}
+
+
+def remove_machine(name, local_dir=DEFAULT_LOCAL_DIR):
+    """Takes a machine's entry out of `kandu.yaml`, keeping the rest of the file and its comments. Refused for the
+    brain's own machine, and while any registered project, archived ones included, runs on it."""
+    config = load_config(local_dir)
+    _machine(config, name)
+    if name == config.settings.brain.machine:
+        raise AddError(f"{name} is the brain's own machine, where Kandu runs; it cannot be removed")
+    using = [p.name for p in config.projects + config.archived if p.machine == name]
+    if using:
+        raise AddError(f"{name} cannot be removed while these projects run on it: {', '.join(using)}")
+    path = Path(local_dir) / "kandu.yaml"
+    lines = path.read_text(encoding="utf-8").split("\n")
+    head, end = _machine_block(lines)
+    start = next((i for i in range(head + 1, end)
+                  if re.fullmatch(rf"(\s*)- name:\s*[\"']?{re.escape(name)}[\"']?\s*(#.*)?", lines[i])), None)
+    if start is None:
+        raise AddError(f"{name}: not written as '- name: {name}' in kandu.yaml; remove it there by hand")
+    dash = len(lines[start]) - len(lines[start].lstrip())
+    stop = start + 1
+    while stop < end and lines[stop].strip() and len(lines[stop]) - len(lines[stop].lstrip()) > dash:
+        stop += 1
+    text = "\n".join(lines[:start] + lines[stop:])
+    if any(m.name == name for m in _validate_copy(local_dir, kandu_text=text).settings.machines):
+        raise AddError(f"{name}: could not be removed; remove it in kandu.yaml by hand")
+    _write(path, text)
+    return {"machine": name, "removed": True}
+
+
 def _answers(machine):
     try:
         return Host(machine).run(["true"], timeout=20).returncode == 0
@@ -315,6 +393,45 @@ def detect(config, machine, path, repo="", runner=None):
             "board": f"{family_board.owner} #{family_board.number}" if family_board else "a new board"}
 
 
+def check_copy(config, name, machine, path, repo, runner=None):
+    """Checks a project's new place before it is saved (DESIGN §1B): `machine` answers, and `path` on it holds a git
+    copy of `repo` that is no other project's. Returns the path as the config writes it; raises AddError with what
+    failed."""
+    if not any(m.name == machine for m in config.settings.machines):
+        raise AddError(f"unknown machine {machine!r}")
+    host = (runner or Runner(config)).hosts[machine]
+    try:
+        path = home_path(host, path)
+        lines = host.check(["sh", "-c", LOOK, "sh", host.absolute(path)]).splitlines()
+    except RunnerError as e:
+        raise AddError(f"machine {machine} did not answer: {e}") from None
+    if "missing" in lines:
+        raise AddError(f"there is no folder at {path} on {machine}")
+    if "git" not in lines:
+        raise AddError(f"the folder at {path} on {machine} is not a git copy")
+    remote = next((line[7:].strip() for line in lines if line.startswith("remote ")), "")
+    match = REMOTE.search(remote)
+    found = f"{match.group(1)}/{match.group(2)}" if match else ""
+    if found.lower() != repo.lower():
+        raise AddError(f"the copy at {path} on {machine} belongs to {found or 'no GitHub repo'}, not {repo}")
+    for p in config.projects:
+        if p.name != name and p.machine == machine and p.path.rstrip("/") == path.rstrip("/"):
+            raise AddError(f"this path is already the project {p.name!r}")
+    return path
+
+
+def check_board(github, owner, number):
+    """Checks that the board exists and has Kandu's columns; raises AddError with what failed."""
+    board = Board(owner=owner, number=number)
+    try:
+        found = github.board_columns(board)
+    except GitHubError as e:
+        raise AddError(f"board {owner} #{number} could not be read: {e}") from None
+    missing = missing_columns(board, found)
+    if missing:
+        raise AddError(f"board {owner} #{number} lacks Kandu's columns: {', '.join(missing)}")
+
+
 def _items(value):
     """A list given as a list, or as text with commas between its items."""
     if isinstance(value, str):
@@ -328,8 +445,6 @@ def _entry(fields, board):
              "repos": [fields["repo"]], "board": {"owner": board.owner, "number": board.number,
                                                   **({"columns": dict(board.columns)} if board.columns else {})},
              "run": fields["run"], "machine": fields["machine"], "path": fields["path"], "test": fields["test"]}
-    if fields.get("base_branch"):  # none: the repo's default branch, as GitHub names it
-        entry["base_branch"] = fields["base_branch"]
     if fields.get("setup"):
         entry["setup"] = {"command": fields["setup"], "inputs": _items(fields.get("setup_inputs"))}
     if fields.get("run_local"):
@@ -340,8 +455,6 @@ def _entry(fields, board):
             entry["deploy"]["live_url"] = fields["live_url"]
     if fields.get("secrets_from"):
         entry["secrets_from"] = fields["secrets_from"]
-    if fields.get("secrets_identity"):  # the age identity of a sealed secrets file: its location only
-        entry["secrets_identity"] = fields["secrets_identity"]
     forbidden = _items(fields.get("forbidden"))
     try:
         numbers = {key: int(fields.get(key, DEFAULTS[key]))
@@ -351,11 +464,6 @@ def _entry(fields, board):
     entry.update({"forbidden": forbidden, "repo_rules": fields.get("repo_rules", ""),
                   "auto_merge": bool(fields.get("auto_merge", DEFAULTS["auto_merge"])), "frozen": False,
                   **numbers, "paused": False})
-    if fields.get("max_open_prs"):  # none: no limit on the project's open PRs
-        try:
-            entry["max_open_prs"] = int(fields["max_open_prs"])
-        except (TypeError, ValueError):
-            raise AddError("max_open_prs is a whole number") from None
     return entry
 
 

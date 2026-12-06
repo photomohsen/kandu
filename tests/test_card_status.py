@@ -5,12 +5,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from kandu import queen, tries
+from kandu import tries
+from tests.words import words
 from kandu.config import load_config
 from kandu.dashboard import USER_DECIDES, Api, dispatch, task_statuses
 from kandu.github import BoardItem
 from kandu.state import StateStore
-from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "acme-org/website"
@@ -98,7 +98,7 @@ class ToQueenTest(unittest.TestCase):
         self.root = Path(tmp.name)
         local = self.root / "local"
         local.mkdir()
-        copy_kandu_yaml(local, self.root / "backups")
+        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         self.store = StateStore(self.root / "state")
         self.github = mock.Mock()
@@ -128,15 +128,6 @@ class ToQueenTest(unittest.TestCase):
         flowers = dispatch(self.api, "GET", "/api/v1/state")[1]["flowers"]
         self.assertEqual(flowers[TASK]["status"]["state"], "stuck")
 
-    def test_it_ends_her_pending_step_so_no_cycle_takes_it_again(self):
-        self.store.record("queen_decided", task=TASK, project="website", action="rework", note="Rename the helper.")
-        self.error()
-        self.assertEqual(self.post()[0], 200)
-        done = self.store.last_event("queen_step_done")
-        self.assertEqual((done["action"], done["result"]), ("rework", "failed"))
-        self.assertIn("boom", done["summary"])
-        self.assertIsNone(queen.pending_step(queen.all_events(self.store), TASK))
-
     def test_a_task_never_sized_stops_as_a_sizing_that_failed(self):
         self.error(sized=False)
         self.assertEqual(self.post()[1]["to"], "Needs info")
@@ -155,7 +146,7 @@ class ToQueenTest(unittest.TestCase):
 
 class PageTest(unittest.TestCase):
     def setUp(self):
-        self.page = (ROOT / "kandu" / "dashboard.html").read_text(encoding="utf-8")
+        self.page = (ROOT / "kandu" / "classic-new.html").read_text(encoding="utf-8")
 
     def test_every_reason_has_a_sentence_in_both_languages(self):
         whys = ["fine", "problem", "error", "stuck", "review_passed", "review_blockers", "waits_for_you", "approved",
@@ -163,7 +154,7 @@ class PageTest(unittest.TestCase):
                 "needs_info", "sizing_failed", "deploy_failed", "live_check_failed", "loop_stopped", "no_detail"]
         for key in [f"status_{why}" for why in whys] + [f"state_{s}" for s in ("fine", "problem", "error", "stuck")] + [
                 "status_tries", "to_queen", "to_queen_hint", "to_queen_done", "cleaned_folder"]:
-            self.assertEqual(self.page.count(f'"{key}": '), 2, key)
+            self.assertEqual(sum(key in words()[lang] for lang in ("en", "fa")), 2, key)
 
     def test_the_card_shows_the_status_and_a_stuck_task_is_drawn_as_stuck(self):
         sheet = self.page.split("function sheetBody(")[1].split("\n}\n")[0]
@@ -171,8 +162,9 @@ class PageTest(unittest.TestCase):
         self.assertIn('data-to-queen="${esc(v.task)}"', self.page.split("function sheetFoot(")[1].split("\n}\n")[0])
         self.assertIn('if (hit("to-queen")) { toQueen(hit("to-queen")); return; }', self.page)
         self.assertIn('item.mark.status?.state === "stuck" && !working.has(item.task)', self.page)
-        for table in ("const COLUMN_ORDER = [\"Stuck\"", '  "Stuck": {swatch:'):
-            self.assertIn(table, self.page)
+        self.assertIn("const COLUMN_ORDER = [\"Stuck\"", self.page)
+        drawing = (ROOT / "kandu" / "themes" / "hive" / "overview.js").read_text(encoding="utf-8")  # the Hive theme's
+        self.assertIn('    "Stuck": {swatch:', drawing)
 
 
 if __name__ == "__main__":

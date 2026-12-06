@@ -4,7 +4,6 @@ Everything goes through a shell script on the project's machine, local or over
 SSH, so both paths are the same code. To add isolation, replace this module's
 `Runner`: the supervisor only uses its public methods.
 """
-import hashlib
 import json
 import os
 import posixpath
@@ -19,7 +18,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import ghmeter, mainred
-from .config import sealed
 from .didban import remote_path
 from .state import usage_from_result
 
@@ -32,59 +30,6 @@ STOP_GRACE_SECONDS = 10
 # A run in a scope: if the machine has a user systemd, the command runs in its own scope, and when it ends
 # Kandu stops that scope, which ends every process the run left behind (a dev server, a test browser).
 SCOPE_PROBE = "command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1"
-# With no user systemd, as on a Windows machine through Git Bash, a run stays under the shell that starts it, whose
-# first argument is the run's unit name (`Host.scoped`). Kandu finds that shell by the name and ends it with all it
-# started (`STOP_SCRIPT`). The shell waits for its command even when told to stop, so it is still there to be found.
-# On Windows a dropped SSH connection ends nothing, and Git Bash's fork leaves no parent link Windows can follow, so
-# the shell first puts itself in a Windows job object (`WINDOWS_JOB`) that only it holds a handle to: everything the
-# run starts is in the job, and Windows ends the job's processes once that shell ends, by itself or by `taskkill`.
-# C# for PowerShell's `Add-Type -MemberDefinition`, kept on one line and short: on Windows the whole SSH command must
-# stay under cmd.exe's 8191 characters. `Hold(pid)` makes a job that ends its processes when its last handle closes,
-# puts the process `pid` in it, and gives that process the only handle. No child may leave the job: Git Bash would.
-WINDOWS_JOB = " ".join([
-    '[DllImport("kernel32")] static extern IntPtr CreateJobObject(IntPtr a, string n);',
-    '[DllImport("kernel32")] static extern bool SetInformationJobObject(IntPtr j, int c, byte[] i, int l);',
-    '[DllImport("kernel32")] static extern IntPtr OpenProcess(int a, bool i, int p);',
-    '[DllImport("kernel32")] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);',
-    '[DllImport("kernel32")] static extern IntPtr GetCurrentProcess();',
-    '[DllImport("kernel32")] static extern bool DuplicateHandle(IntPtr a, IntPtr h, IntPtr b, out IntPtr c, int d,'
-    ' bool e, int f);',
-    'public static int Hold(int pid) {',
-    'IntPtr job = CreateJobObject(IntPtr.Zero, null); if (job == IntPtr.Zero) return 1;',
-    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, with LimitFlags = KILL_ON_JOB_CLOSE at offset 16
-    'byte[] info = new byte[IntPtr.Size == 8 ? 144 : 112]; BitConverter.GetBytes(0x2000).CopyTo(info, 16);',
-    'if (!SetInformationJobObject(job, 9, info, info.Length)) return 2;',
-    'IntPtr shell = OpenProcess(0x0141, false, pid); if (shell == IntPtr.Zero) return 3;',  # terminate, quota, dup
-    'if (!AssignProcessToJobObject(job, shell)) return 4;',
-    'IntPtr held; return DuplicateHandle(GetCurrentProcess(), job, shell, out held, 0, false, 2) ? 0 : 5; }',
-])
-NO_SCOPE_RUN = (
-    'if [ -r /proc/$$/winpid ] && command -v powershell.exe >/dev/null 2>&1; then '
-    f'KANDU_RUN_JOB={shlex.quote(WINDOWS_JOB)} KANDU_RUN_WINPID=$(cat /proc/$$/winpid) '
-    "powershell.exe -NoProfile -NonInteractive -Command "
-    "'Add-Type -Name RunJob -Namespace Kandu -MemberDefinition $env:KANDU_RUN_JOB; "
-    "exit [Kandu.RunJob]::Hold([int]$env:KANDU_RUN_WINPID)' </dev/null >/dev/null 2>&1; fi; "
-    "trap 'exit 143' TERM HUP; \"$@\"")
-# Ends every run whose unit name starts with $1, with all it started, and prints the name or pid of each one it ended.
-STOP_SCRIPT = "; ".join([
-    'mark=$1',
-    f'if {SCOPE_PROBE}; then '
-    'for unit in $(systemctl --user list-units --plain --no-legend --type=scope "$mark*" | cut -d" " -f1); '
-    'do systemctl --user stop "$unit" && echo "${unit%.scope}"; done; exit 0; fi',
-    "NL='\n'",
-    'tree() { echo "$1"; for child in $(pgrep -P "$1" 2>/dev/null); do tree "$child"; done; }',
-    'for dir in /proc/[0-9]*; do pid=${dir#/proc/}; [ "$pid" = "$$" ] && continue',
-    # argv is sh, -c, the script of `Host.scoped`, then the unit name
-    "args=$(tr '\\0' '\\n' < \"$dir/cmdline\" 2>/dev/null) || continue",
-    'args=${args#*"$NL"}; case "$args" in "-c$NL"*) ;; *) continue;; esac',
-    'args=${args#*"$NL"}; args=${args#*"$NL"}; case "$args" in "$mark"*) ;; *) continue;; esac',
-    'win=$(cat "$dir/winpid" 2>/dev/null)',
-    'if [ -n "$win" ] && command -v taskkill >/dev/null 2>&1; '
-    'then MSYS2_ARG_CONV_EXCL="*" taskkill /T /F /PID "$win" >/dev/null 2>&1; '
-    'else kill -KILL $(tree "$pid") 2>/dev/null; fi',
-    'echo "$pid"; done',
-])
-STOP_TIMEOUT_SECONDS = 60
 COMMAND_TIMEOUT_SECONDS = 30 * 60
 # A run temporary folder (DESIGN §9): where the machine's option is on, each scoped run gets its own folder, named
 # like its scope, in the machine's `run_tmp_dir`. Its first line says which process owns it.
@@ -92,9 +37,14 @@ RUN_FOLDER_OWNER = ".kandu-run"
 STALE_RUN_FOLDER_MINUTES = 24 * 60  # an older folder whose owner is gone was left when Kandu itself was stopped
 MAX_REFERENCE_BYTES = 20 * 1024 * 1024  # what the copy of a task's reference may weigh
 SECRET_PREFIX = "KANDU_"
+# What an agent run leaves out, as each is read again on every turn (DESIGN §14): the user's CLAUDE.md and the
+# auto-memory of the folder it runs in, MCP servers, skills and slash commands, and every built-in tool its role
+# does not use. In the command itself, so a run over SSH leaves them out too. The user's settings still hold.
+LEAN_ENV = ("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+WORK_TOOLS = ("Bash", "Read", "Edit", "Write", "Grep", "Glob", "Monitor", "TaskStop", "WebFetch", "WebSearch")
+READ_TOOLS = ("Bash", "Read", "Grep", "Glob")
+NO_TOOLS = ()  # for a run that decides from its prompt alone, in one turn
 SETUP_MARK = "kandu-setup"  # in a checkout's git folder: what its last setup was for (`Runner.run_test`)
-SECRETS_PROBLEM = "kandu-secrets: "  # starts the line the shell says when a run's secrets cannot be read
-SEALED_VARIABLE = "kandu_sealed"  # the shell variable, never exported, that holds a sealed file's plaintext
 # What `Runner.clean_task` says of each folder and branch it finds: removed, or why it stays.
 REMOVED = "removed"
 KEPT_UNCOMMITTED = "it has changes that are not committed"
@@ -143,8 +93,6 @@ class AgentResult:
     is_error: bool = True
     stopped: bool = False
     session_id: str | None = None  # A broken reply is asked for again in this session.
-    ended_earlier: list = field(default_factory=list)  # Runs of the same holder still running before it, now ended.
-    problem: str | None = None  # Why the run could not start, such as secrets that did not open; never a value.
 
 
 class Host:
@@ -165,25 +113,18 @@ class Host:
 
     @staticmethod
     def scoped(command, unit):
-        """`command` in its own systemd scope named `unit`. Where the machine has no user systemd, under a shell
-        named by `unit` (`NO_SCOPE_RUN`), so `stop_runs` can find it and end its process tree."""
+        """`command` in its own systemd scope named `unit`; as it is where the machine has no user systemd."""
         script = (f'if {SCOPE_PROBE}; then exec systemd-run --user --scope --quiet --collect '
-                  f'--property=TimeoutStopSec={STOP_GRACE_SECONDS} --unit={shlex.quote(unit)} -- "$@"; fi; '
-                  f'{NO_SCOPE_RUN}')
-        return ["sh", "-c", script, unit, *command]
+                  f'--property=TimeoutStopSec={STOP_GRACE_SECONDS} --unit={shlex.quote(unit)} -- "$@"; fi; exec "$@"')
+        return ["sh", "-c", script, "sh", *command]
 
     def stop_scope(self, unit):
-        """Ends whatever is left of the run `unit`. A run that is already gone is fine."""
-        self.stop_runs(unit)
-
-    def stop_runs(self, mark):
-        """Ends every run on this machine whose unit name starts with `mark`, with all it started, and returns
-        their names (a scope) or pids (a shell with no user systemd). One that cannot be reached ends nothing."""
+        """Ends whatever is left in the scope `unit`. A scope that is already gone, or no systemd, is fine."""
         try:
-            result = self.run(["sh", "-c", STOP_SCRIPT, "sh", mark], timeout=STOP_TIMEOUT_SECONDS)
+            self.run(["sh", "-c", f"if {SCOPE_PROBE}; then systemctl --user stop {shlex.quote(unit + '.scope')}; fi"],
+                     timeout=PROBE_TIMEOUT_SECONDS)
         except RunnerError:
-            return []
-        return (result.stdout or "").split() if result.returncode == 0 else []
+            pass
 
     def run_folder(self, unit):
         """The run temporary folder of the run in scope `unit`, or None where the machine's option is off."""
@@ -250,15 +191,9 @@ class Host:
         return posixpath.join(self._home, path[2:])
 
 
-def holder_mark(holder):
-    """How the unit name of every run for `holder` (a task) starts, and no other's."""
-    return f"kandu-h{hashlib.sha256(holder.encode()).hexdigest()[:12]}-"
-
-
-def scope_name(name, holder=None):
-    """A unit name for one run: unique, and only characters systemd takes. A run for a `holder` is found by it."""
-    start = holder_mark(holder) if holder else "kandu-"
-    return f"{start}{re.sub(r'[^A-Za-z0-9_.-]', '-', name)[:80]}-{uuid.uuid4().hex[:8]}"
+def scope_name(name):
+    """A unit name for one run: unique, and only characters systemd takes."""
+    return f"kandu-{re.sub(r'[^A-Za-z0-9_.-]', '-', name)[:80]}-{uuid.uuid4().hex[:8]}"
 
 
 def repo_path(project, repo):
@@ -268,48 +203,15 @@ def repo_path(project, repo):
     return posixpath.join(project.path, repo.split("/")[1])
 
 
-def secrets_problem(text):
-    """Shell that says `text` as the reason the run could not start, and ends it. It names a file, never a value."""
-    return f"{{ echo {shlex.quote(SECRETS_PROBLEM + text)} >&2; exit 1; }}"
-
-
-def unseal_script(path, identity):
-    """Shell that decrypts the sealed file at `path` with `identity` into the shell variable SEALED_VARIABLE.
-
-    The plaintext lives only in that variable: it is not exported, and never reaches a file, a temporary one
-    included.
-    """
-    if not identity:
-        return secrets_problem(f"no age identity is set for the sealed secrets file {path}")
-    return (f"[ -r {shlex.quote(identity)} ] || " + secrets_problem(f"the age identity {identity} cannot be read")
-            + f"; {SEALED_VARIABLE}=$(age -d -i {shlex.quote(identity)} {shlex.quote(path)}) || "
-            + secrets_problem(f"the secrets file {path} did not decrypt with the age identity {identity}"))
-
-
-def tokens_script(path, names, identity=None):
-    """Shell that exports only `names` from the secrets file at `path`, which is read, never run. A file sealed with
-    age is decrypted with `identity` in memory (`unseal_script`), and its plaintext is gone before the agent starts."""
+def tokens_script(path, names):
+    """Shell that exports only `names` from the file at `path`, which is read, never run."""
     unquote = shlex.quote(r"""s/^"(.*)"$/\1/; s/^'(.*)'$/\1/""")
-    lines, unsealed = [], sealed(path)
-    if unsealed:
-        lines.append(unseal_script(path, identity))
+    lines = []
     for name in names:
         pick = shlex.quote(rf"s/^(export +)?{name} *= *//p")
-        read = (f"printf '%s\\n' \"${SEALED_VARIABLE}\" | sed -n -E {pick}" if unsealed
-                else f"sed -n -E {pick} {shlex.quote(path)}")
-        lines.append(f"{name}=$({read} | tail -n 1 | tr -d '\r' | sed -E {unquote}); "
+        lines.append(f"{name}=$(sed -n -E {pick} {shlex.quote(path)} | tail -n 1 | tr -d '\r' | sed -E {unquote}); "
                      f'[ -n "${name}" ] || {{ echo "token {name} is missing" >&2; exit 1; }}; export {name}')
-    if unsealed:
-        lines.append(f"unset {SEALED_VARIABLE}")
     return "; ".join(lines)
-
-
-def source_script(path, identity=None):
-    """Shell that sets every variable of the secrets file at `path` for the command after it, as a deploy needs. A
-    sealed file is decrypted in memory and its text run from the variable, never from a file."""
-    if not sealed(path):
-        return f"set -a; . {shlex.quote(path)}; set +a"
-    return f'{unseal_script(path, identity)}; set -a; eval "${SEALED_VARIABLE}"; set +a; unset {SEALED_VARIABLE}'
 
 
 def _worktree_dir(path, name):
@@ -323,6 +225,22 @@ def _last_result(line, found):
     except json.JSONDecodeError:
         return found
     return event if isinstance(event, dict) and event.get("type") == "result" else found
+
+
+def final_result(log_path):
+    """The final result message of a run's log: its structured output as JSON, else its text. None when the log
+    is missing; "" when the run left no result, as a stopped run does."""
+    try:
+        with open(log_path, encoding="utf-8") as log:
+            result = None
+            for line in log:
+                result = _last_result(line, result)
+    except FileNotFoundError:
+        return None
+    if result is None:
+        return ""
+    structured = result.get("structured_output")
+    return json.dumps(structured, ensure_ascii=False) if structured is not None else result.get("result") or ""
 
 
 class Runner:
@@ -351,8 +269,8 @@ class Runner:
     def prepare_worktree(self, project, repo, branch, base, cleaned=None, settled=None):
         """Returns the worker's worktree on `branch`, reusing it if an earlier run left one.
 
-        A merge, rebase or cherry-pick an earlier run left unfinished there is cancelled first (dropped, with its
-        uncommitted changes, when git refuses to cancel it), and `cleaned` is called with what was cancelled. A reused worktree behind the pushed branch is fast-forwarded; one ahead
+        A merge, rebase or cherry-pick an earlier run left unfinished there is cancelled first, and `cleaned` is
+        called with what was cancelled. A reused worktree behind the pushed branch is fast-forwarded; one ahead
         keeps its commits. One whose branch has drifted from the pushed one is settled, and `settled` is called
         with how (see `_settle`). If the folder holds commits that are not on GitHub beside an unfinished
         operation, or a drift cannot be settled safely, it is left as it is and `LocalWork` is raised.
@@ -443,19 +361,9 @@ class Runner:
             raise LocalWork(f"The task's folder on {host.name} has a {operation} left unfinished and {local} commit(s) "
                             f"that are not on GitHub. Kandu left the folder as it is, so nothing is lost: finish or "
                             f"cancel the {operation} there, push the commits, then send the task back.")
-        if host.succeeds(["git", operation, "--abort"], cwd=directory):
-            if cleaned is not None:
-                cleaned(f"cancelled a {operation} an earlier run left unfinished in the task's folder")
-            return
-        # `--abort` refuses a folder where a file it must reset changed after it was staged, such as a built file
-        # a worker rebuilt after resolving a conflict. Every commit here is on GitHub, so only work that was never
-        # committed or reviewed is lost: the operation is dropped and the folder reset to the task's branch.
-        host.check(["git", operation, "--quit"], cwd=directory)
-        host.check(["git", "checkout", "--force", branch], cwd=directory)
-        host.check(["git", "reset", "--hard"], cwd=directory)
+        host.check(["git", operation, "--abort"], cwd=directory)
         if cleaned is not None:
-            cleaned(f"dropped a {operation} an earlier run left unfinished in the task's folder, and its uncommitted "
-                    f"changes: git refused to cancel it, and every commit there is on GitHub")
+            cleaned(f"cancelled a {operation} an earlier run left unfinished in the task's folder")
 
     def merge_base(self, project, repo, directory, branch, base, message, kept=None):
         """Merges `origin/<base>` into the pushed `branch`, in Kandu's code, so no worker runs `git merge`.
@@ -610,8 +518,7 @@ class Runner:
         host = self.hosts[project.machine]
         script = command
         if secrets and project.secrets_from:
-            identity = host.absolute(project.secrets_identity) if project.secrets_identity else None
-            script = f"{source_script(host.absolute(project.secrets_from), identity)}; {command}"
+            script = f"set -a; . {shlex.quote(host.absolute(project.secrets_from))}; set +a; {command}"
         unit = scope_name(log_name) if scoped else None
         folder = host.run_folder(unit) if unit else None
         argv = ["sh", "-c", script]
@@ -651,13 +558,12 @@ class Runner:
                 return code
         return self.run_command(project, cwd, project.test, log_name)
 
-    def log_tail(self, log_name, lines):
-        """The last `lines` lines of the run `log_name`'s local log; empty if it has none."""
+    def log_text(self, log_name):
+        """The whole local log of the run `log_name`; empty if it has none."""
         try:
-            text = (self.logs_dir / f"{log_name}.log").read_text(encoding="utf-8", errors="replace")
+            return (self.logs_dir / f"{log_name}.log").read_text(encoding="utf-8", errors="replace")
         except OSError:
             return ""
-        return "\n".join(text.rstrip("\n").splitlines()[-lines:])
 
     def test_failures(self, log_name):
         """The names of the tests that failed in the run `log_name`, read from its local log; none if it names none."""
@@ -750,44 +656,41 @@ class Runner:
             pass
 
     def run_agent(self, machine, cwd, prompt, allowed, denied, run_id, should_stop, model=None, tokens=None,
-                  schema=None, resume=None, holder=None):
+                  schema=None, resume=None, tools=WORK_TOOLS, persist=True):
         """Runs one `claude` process to its end; `should_stop` is polled while it runs.
 
         The run is in its own scope (`Host.scoped`): when it ends, or is
         stopped, every process it started on the machine ends with it, over
         SSH too. Where the machine's option is on, the run has its own run
         temporary folder, removed when it ends. With no `model`,
-        `claude` picks its own default. `tokens` is (file, names, identity):
-        those values alone reach this process, in its environment; a file
-        sealed with age is opened with the identity, in memory. If one is
-        missing the run ends with an error; if a sealed file does not open,
-        `problem` also says why. With a `schema`, `claude` holds the
+        `claude` picks its own default. `tokens` is (file, names): those
+        values alone reach this process, in its environment. If one is
+        missing the run ends with an error. With a `schema`, `claude` holds the
         reply to that JSON Schema, and the text is the object it returns.
         With `resume`, the prompt goes to that earlier session in `cwd`.
-        A `holder` (a task) has one run at a time: a run of it still going on
-        the machine, as one a cycle that died leaves behind, is ended before
-        this one starts, and named in `ended_earlier`.
+        `tools` are the only built-in tools the run has (`LEAN_ENV` says what else it goes without). With
+        `persist` false, the session is not saved, for a run that is never resumed.
         """
         # With no allow list the run may do everything; the deny list still holds.
         mode = ["--permission-mode", "bypassPermissions"] if allowed is None else \
             ["--permission-mode", "dontAsk", "--allowedTools", *allowed]
-        command = ["claude", "-p", "--output-format", "stream-json", "--verbose", *mode,
+        command = ["env", *LEAN_ENV, "claude", "-p", "--output-format", "stream-json", "--verbose", *mode,
                    # A repo's own settings must not change what this run may do.
                    "--setting-sources", "user",
+                   "--strict-mcp-config", "--disable-slash-commands", "--tools", ",".join(tools),
+                   *([] if persist else ["--no-session-persistence"]),
                    *(["--model", model] if model else []),
                    *(["--resume", resume] if resume else []),
                    *(["--json-schema", json.dumps(schema)] if schema else []),
                    *(["--disallowedTools", *denied] if denied else [])]
         if tokens:
-            path, names, identity = tokens
-            host = self.hosts[machine]
-            script = tokens_script(host.absolute(path), names, host.absolute(identity) if identity else None)
+            path, names = tokens
+            script = tokens_script(self.hosts[machine].absolute(path), names)
             command = ["sh", "-c", f'{script}; exec "$@"', "sh", *command]
         self.logs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(self.logs_dir / f"{run_id}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         host = self.hosts[machine]
-        ended = host.stop_runs(holder_mark(holder)) if holder else []
-        unit = scope_name(run_id, holder)
+        unit = scope_name(run_id)
         folder = host.run_folder(unit)
         if folder:
             command = Host.in_run_folder(command, folder, claude=True)
@@ -795,17 +698,14 @@ class Runner:
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=child_env(run_id))
         stopped = threading.Event()
         threading.Thread(target=self._feed, args=(process, prompt), daemon=True).start()
-        threading.Thread(target=self._watch, args=(process, should_stop, stopped, lambda: host.stop_scope(unit)),
-                         daemon=True).start()
-        result = problem = None
+        threading.Thread(target=self._watch, args=(process, should_stop, stopped), daemon=True).start()
+        result = None
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as log:
                 for line in process.stdout:
                     log.write(line)
                     log.flush()
                     result = _last_result(line, result)
-                    if line.startswith(SECRETS_PROBLEM):
-                        problem = line.removeprefix(SECRETS_PROBLEM).strip()
             process.wait()
         finally:
             # Ends what the run left behind, and over SSH a stopped run's `claude` at once.
@@ -813,13 +713,13 @@ class Runner:
             if folder:
                 host.remove_run_folder(folder)
         if result is None:
-            return AgentResult(stopped=stopped.is_set(), ended_earlier=ended, problem=problem)
+            return AgentResult(stopped=stopped.is_set())
         usage = usage_from_result(result)
         structured = result.get("structured_output")
         text = json.dumps(structured, ensure_ascii=False) if structured is not None else result.get("result") or ""
         return AgentResult(text=text, models=usage["models"], duration_ms=usage["duration_ms"],
                            is_error=usage["is_error"] or process.returncode != 0, stopped=stopped.is_set(),
-                           session_id=result.get("session_id"), ended_earlier=ended)
+                           session_id=result.get("session_id"))
 
     @staticmethod
     def _feed(process, prompt):
@@ -831,14 +731,13 @@ class Runner:
             pass
 
     @staticmethod
-    def _watch(process, should_stop, stopped, end):
+    def _watch(process, should_stop, stopped):
         while process.poll() is None:
             if should_stop():
                 stopped.set()
                 process.terminate()
                 time.sleep(STOP_GRACE_SECONDS)
                 if process.poll() is None:
-                    end()  # all the run started, while the shell it runs under is still there to find them by
                     process.kill()
                 return
             time.sleep(POLL_SECONDS)

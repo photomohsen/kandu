@@ -1,25 +1,25 @@
-"""An open dashboard tab is light on CPU in every look, and Calm makes it near zero (#90)."""
+"""An open dashboard tab is light on CPU, and Calm makes it near zero (#90)."""
 import json
 import re
 import subprocess
+import tempfile
 import unittest
 
 from kandu import dashboard
-from tests.test_looks import NODE, ROOT, Served, browser, browser_env, profile_folder, read, words
+from tests.test_looks import NODE, ROOT, Served, browser, read, words
 
-PAGES = dashboard.LOOKS
+PAGES = {"classic-new": dashboard.CLASSIC_NEW_PAGE}
 
 
 @unittest.skipUnless(NODE and browser(), "needs node and a Chromium to open the pages")
 class LightTabTest(Served):
-    """Each look opened in a real browser, with a bee at work, fed a burst of stream events, then turned Calm."""
-    CASES = [{"look": "clean", "width": 1280, "height": 900, "mobile": False}, {"look": "clean", "width": 390, "height": 844, "mobile": True},
-             {"look": "classic", "width": 1280, "height": 900, "mobile": False}, {"look": "classic-new", "width": 1280, "height": 900, "mobile": False}]
+    """Classic new opened in a real browser, with a bee at work, fed a burst of stream events, then turned Calm."""
+    CASES = [{"look": "classic-new", "width": 1280, "height": 900, "mobile": False}]
 
     def test_a_burst_reads_the_state_once_hidden_tabs_wait_the_meadow_stays_and_calm_stops_everything(self):
-        with browser_env() as env, profile_folder() as profile:
+        with tempfile.TemporaryDirectory() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_light.js"), browser(), self.base, profile, json.dumps(self.CASES)],
-                                  capture_output=True, text=True, env=env, timeout=190)
+                                  capture_output=True, text=True, timeout=190)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
         self.assertEqual(report["errors"], [])
@@ -39,8 +39,8 @@ class LightTabTest(Served):
             moving = seen["motion"]["css"]
             self.assertEqual(moving.count("flap flying"), 2, f"{name}: {moving}")
             self.assertEqual([m for m in moving if m.startswith(("sway", "flap")) and m != "flap flying"], [], f"{name}: {moving}")
-            # Calm: from the header, or More on a phone in Kandu Clean; nothing moves, the stream closes, a read a minute.
-            self.assertEqual(seen["calm_from"], "more" if case["look"] == "clean" and case["mobile"] else "header", name)
+            # Calm: from the header; nothing moves, the stream closes, a read a minute.
+            self.assertEqual(seen["calm_from"], "header", name)
             self.assertTrue(seen["calm"]["calm"], name)
             self.assertIn("true", seen["calm"]["pressed"], name)
             self.assertEqual(seen["calm_motion"], {"css": [], "flights": 0}, name)
@@ -69,7 +69,7 @@ class CalmWordsTest(unittest.TestCase):
 
     def test_design_says_how_an_open_tab_stays_light_in_every_look(self):
         design = (ROOT / "DESIGN.md").read_text(encoding="utf-8")
-        for part in ("Calm", "once every 5 seconds", "once a minute", "Kandu Clean, Classic and Classic new"):
+        for part in ("Calm", "once every 5 seconds", "once a minute", "an open tab costs little"):
             self.assertIn(part, design, part)
 
 

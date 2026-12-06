@@ -149,6 +149,8 @@ def main():
     args = parser.parse_args()
     try:
         config = load_config(args.local)
+        if args.project in {p.name for p in config.archived}:
+            raise BriefError(f"{args.project} is archived, so Kandu does no work on it: bring it back with `python -m kandu.archive {args.project} --restore` on the user's yes")
         if args.project not in {p.name for p in config.projects}:
             raise BriefError(f"no project {args.project!r} in the registry")
         if args.command == "show":

@@ -1,0 +1,38 @@
+/* The Hive theme's styles: its logo's mark beside the name, its icons, and its overview picture: the sky, the hills,
+   the soil of each patch, the flowers with their signs and marks, the bees and the hive. The page loads them before its
+   own styles, after the theme's colours (theme.py). */
+.brand::before { content:""; width:20px; height:18px; background:var(--honey); clip-path:polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%); }
+.legend .sway, .legend .wait-ring, .legend .wing { animation:none; }
+.sky-top { stop-color:var(--sky-top); } .sky-low { stop-color:var(--sky-low); }
+.hill { fill:var(--grass); } .hill.far { fill:var(--grass-deep); opacity:.7; }
+.soil { fill:var(--soil); opacity:.45; }
+.patch-off .bloom { filter:grayscale(.3); opacity:.8; }
+.patch-off .sway, .patch-off .wait-ring { animation:none; }
+.soil.off { opacity:.25; }
+.soil.over { fill:#e03131; opacity:.55; stroke:#a61e1e; stroke-width:3; }
+.soil.off.over { opacity:.4; }
+.sign { fill:none; stroke:#3a2608; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+.sign.light { stroke:#fff; stroke-width:2.4; }
+.sign.solid { fill:#3a2608; stroke:none; }
+.sign-text { fill:#3a2608; font:700 14px var(--sans); text-anchor:middle; }
+.mark { fill:#fffdf5; stroke:#3a2608; stroke-width:1; }
+.mark.ask { fill:#f2a65a; }
+.mark.yours { fill:#e8590c; }
+.mark-text { fill:#3a2608; font:700 9.5px var(--sans); text-anchor:middle; }
+.wait-ring { fill:none; stroke:#e8590c; stroke-width:4; }
+.band { fill:var(--hive); stroke:var(--hive-dark); stroke-width:2; }
+.door { fill:#3a2608; }
+.asleep .band { filter:saturate(.55) brightness(.75); }
+.zzz { fill:var(--ink); font:700 20px var(--sans); opacity:.8; }
+.wing { fill:#fff; opacity:.75; stroke:#7c6238; stroke-width:.6; transform-box:fill-box; transform-origin:50% 100%; }
+.flying .wing { animation:flap .16s ease-in-out infinite alternate; }  /* only a bee whose agent runs flaps */
+.wing.low { transform-origin:50% 0; }
+@keyframes flap { from { transform:scaleY(1); } to { transform:scaleY(.45); } }
+.body { fill:#f5b301; stroke:#3a2608; stroke-width:1; } .stripe { fill:#3a2608; } .head { fill:#3a2608; }
+.reviewer .body { fill:#9f7be0; } .scout .body { fill:#4fb6c9; } .splitter .body { fill:#62c48d; }
+.queen .body { fill:#d98a00; }
+.lens { fill:#ffffff88; stroke:#3a2608; stroke-width:2; }
+.tool { fill:#fffdf5; stroke:#3a2608; stroke-width:1; }
+.halo { fill:none; stroke:#f5b301; stroke-width:4; transform-box:fill-box; transform-origin:center; animation:halo 1.8s ease-out infinite; }
+/* Wake the queen carries her crown, in honey. */
+.crown { flex:none; width:18px; height:18px; fill:var(--honey); stroke:var(--hive-dark); stroke-width:1.4; stroke-linejoin:round; }

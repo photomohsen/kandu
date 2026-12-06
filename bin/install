@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Installs Kandu on Linux with systemd, after `git clone` (DESIGN §1). Safe to run again: it changes only what
+# is not right yet. It never installs a system package or logs in: it names what is missing and the command that
+# fixes it. This half builds the venv and sets the hooks; `python -m kandu.install` does the rest.
+set -uo pipefail
+
+repo="$(dirname "$(dirname "$(readlink -f "$0")")")"
+cd "$repo" || exit 1
+export PATH="$HOME/.local/bin:$PATH"
+changed=()
+
+package_fix() {  # the command that installs a system package, for the package manager this machine has
+  if command -v apt-get >/dev/null; then echo "sudo apt-get install -y $1"
+  elif command -v dnf >/dev/null; then echo "sudo dnf install -y $1"
+  elif command -v pacman >/dev/null; then echo "sudo pacman -S --noconfirm $1"
+  elif command -v zypper >/dev/null; then echo "sudo zypper install -y $1"
+  else echo "install the package $1 with your package manager"
+  fi
+}
+
+missing=0
+for tool in python3 git; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "missing $tool; run: $(package_fix "$tool")"
+    missing=1
+  fi
+done
+if [ "$missing" = 1 ]; then
+  echo "Fix what is missing above, then run bin/install again."
+  exit 1
+fi
+
+if [ -x .venv/bin/python ]; then
+  echo "ok      .venv"
+else
+  if ! python3 -m venv .venv >/dev/null 2>&1; then
+    rm -rf .venv
+    if command -v apt-get >/dev/null; then fix="sudo apt-get install -y python3-venv"; else fix="$(package_fix python3)"; fi
+    echo "missing python3's venv module; run: $fix"
+    echo "Fix what is missing above, then run bin/install again."
+    exit 1
+  fi
+  echo "made    .venv"
+  changed+=(venv)
+fi
+
+# The requirements are installed once per version of requirements.txt, so a second run reaches no network.
+stamp=.venv/.kandu-requirements
+want="$(sha256sum requirements.txt | cut -d' ' -f1)"
+if [ "$(cat "$stamp" 2>/dev/null)" = "$want" ]; then
+  echo "ok      requirements.txt in .venv"
+else
+  if ! .venv/bin/python -m pip install --quiet --disable-pip-version-check -r requirements.txt; then
+    echo "failed  pip could not install requirements.txt into .venv; see above, then run bin/install again."
+    exit 1
+  fi
+  echo "$want" > "$stamp"
+  echo "made    requirements.txt installed in .venv"
+  changed+=(requirements)
+fi
+
+if [ "$(git config core.hooksPath)" = ".githooks" ]; then
+  echo "ok      core.hooksPath is .githooks"
+else
+  git config core.hooksPath .githooks
+  echo "made    core.hooksPath set to .githooks"
+  changed+=(hooks)
+fi
+
+args=()
+[ "${#changed[@]}" -gt 0 ] && args+=(--changed)
+exec .venv/bin/python -m kandu.install "${args[@]}"

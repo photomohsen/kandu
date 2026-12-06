@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import agents
 from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
-from .runner import DEFAULT_LOGS_DIR, Runner, RunnerError, repo_path
+from .runner import DEFAULT_LOGS_DIR, READ_TOOLS, Runner, RunnerError, repo_path
 from .state import StateStore
 from .usage import UsageError, over_limit, read_usage
 
@@ -298,19 +298,16 @@ def _tail(path, lines=DETAIL_LINES):
         return ""
 
 
-def _base_branch(project, host, copy):
-    """The project's base branch; without one named, the copy's record of GitHub's default branch."""
-    if project.base_branch:
-        return project.base_branch
+def _default_branch(host, copy):
     found = host.run(["git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd=copy)
     return found.stdout.strip().removeprefix("origin/") if found.returncode == 0 and found.stdout.strip() else "main"
 
 
 def look_at_repo(runner, project, repo, now, logs_dir, run_id):
-    """Returns (findings, Kandu's commits, the checkout) for one repo, on the project's base branch."""
+    """Returns (findings, Kandu's commits, the checkout) for one repo, on its default branch."""
     host = runner.hosts[project.machine]
     copy = host.absolute(repo_path(project, repo))
-    base = _base_branch(project, host, copy)
+    base = _default_branch(host, copy)
     cwd = runner.prepare_review(project, repo, BRANCH, f"origin/{base}")
     refs = [f"origin/{base}"]
     if host.succeeds(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{base}"], cwd=copy):
@@ -394,8 +391,7 @@ def judge_prompt(project, result, merged, local_dir, today):
     project_brief = Path(local_dir) / "brief" / f"{project.name}.md"
     parts = [(agents.PROMPTS_DIR / "bazras.md").read_text(encoding="utf-8"), "## This look",
              f"- Project: {project.name}", f"- Repos: {', '.join(project.repos)}", f"- Today: {today}",
-             f"- Your checkout is the base branch `{project.base_branch}` of the first repo" if project.base_branch
-             else "- Your checkout is the default branch of the first repo",
+             "- Your checkout is the default branch of the first repo",
              "## Kandu's commits in the last 24 hours", *(f"- {c}" for c in result.kandu_commits or ["none"]),
              "## Kandu's tasks merged in the last week", *(f"- {t}" for t in merged or ["none"])]
     if project_brief.exists():
@@ -436,10 +432,13 @@ def judge(config, store, runner, project, result, cwd, run_id, local_dir, now, u
     if cwd is None:
         result.skipped = "no checkout to judge in"
         return
-    denied = list(DENIED) + agents.secret_rules(project)
+    denied = list(DENIED)
+    if project.secrets_from:
+        denied.append(f"Read({'/' + project.secrets_from if project.secrets_from.startswith('/') else project.secrets_from})")
     prompt = judge_prompt(project, result, merged_lately(store, project.name, now), local_dir, now.date().isoformat())
     agent = runner.run_agent(project.machine, cwd, prompt, list(TOOLS), denied, run_id,
-                             lambda: False, config.model_for(project, ROLE), schema=SCHEMA)  # a stop lets it finish
+                             lambda: False, config.model_for(project, ROLE), schema=SCHEMA,
+                             tools=READ_TOOLS, persist=False)  # a stop lets it finish
     store.record("run_finished", task=None, project=project.name, run_id=run_id, role=ROLE, models=agent.models,
                  duration_ms=agent.duration_ms, is_error=agent.is_error)
     if agent.is_error or agent.stopped:

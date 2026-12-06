@@ -1,5 +1,6 @@
 """Checks that a Kandu install can work (DESIGN §1C). Uses no tokens and changes nothing."""
 import argparse
+import getpass
 import os
 import re
 import shutil
@@ -7,13 +8,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import base
+from . import theme
 from .boards import missing_columns, missing_fields
-from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config, sealed
+from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
 from .dashboard import TOKEN_ENV
 from .github import GitHub, GitHubError
+from .install import DASHBOARD_UNIT, VENV_PYTHON, linger
 from .privateterms import all_terms
 from .runner import Runner, RunnerError, repo_path
+from .timer import UNITS_DIR
 from .usage import UsageError, read_usage
 
 REPO_DIR = Path(__file__).resolve().parent.parent
@@ -51,6 +54,24 @@ def _env_is_set(name, local_dir):
     env_file = Path(local_dir) / ".env"
     lines = env_file.read_text(encoding="utf-8").splitlines() if env_file.exists() else []
     return bool(os.environ.get(name)) or any(re.fullmatch(rf"{name}=\S+", line) for line in lines)
+
+
+def check_venv(repo_dir=REPO_DIR):
+    if os.access(Path(repo_dir) / VENV_PYTHON, os.X_OK):
+        return OK, "venv: .venv/bin/python exists"
+    return FAIL, "venv: no .venv/bin/python; run: bin/install"
+
+
+def check_linger(user, read=linger):
+    if read(user) == "yes":
+        return OK, "linger: user services start at boot"
+    return WARN, f"linger is off: the dashboard stops when you log out; run: sudo loginctl enable-linger {user}"
+
+
+def check_dashboard_service(units_dir=UNITS_DIR):
+    if (Path(units_dir) / DASHBOARD_UNIT).exists():
+        return OK, f"{DASHBOARD_UNIT} is installed"
+    return WARN, f"{DASHBOARD_UNIT} is not installed; run: bin/install"
 
 
 def check_dashboard_token(local_dir):
@@ -101,21 +122,11 @@ def check_project(project, runner, github):
                 results.append((FAIL, f"{project.name}: no git copy of {repo} on {project.machine}"))
         present = host.succeeds(["sh", "-c", 'command -v "$1"', "sh", test_tool])
         results.append((OK if present else WARN, f"{project.name}: test tool {test_tool}"))
-        if sealed(project.secrets_from):
-            results.append(check_sealed(project, host))
         for name in project.task_tokens:
-            results.append((OK if has_token(project, host, name) else FAIL, f"{project.name}: token {name}"))
+            found = host.succeeds(["grep", "-Eq", rf"^(export +)?{name} *=", host.absolute(project.secrets_from)])
+            results.append((OK if found else FAIL, f"{project.name}: token {name}"))
     except RunnerError:
         results.append((WARN, f"{project.name}: machine {project.machine} did not answer"))
-    if project.base_branch:
-        try:
-            gone = base.missing_repos(github, project)
-        except GitHubError:
-            results.append((FAIL, f"{project.name}: base branch {project.base_branch} cannot be read"))
-        else:
-            results.append((FAIL, f"{project.name}: {base.why({'branch': project.base_branch, 'repos': gone})}; "
-                                  "none of its tasks starts") if gone
-                           else (OK, f"{project.name}: base branch {project.base_branch}"))
     if project.board is None:
         results.append((WARN, f"{project.name}: no board"))
         return results
@@ -130,26 +141,15 @@ def check_project(project, runner, github):
     return results
 
 
-def check_sealed(project, host):
-    """Whether the project's sealed secrets file decrypts with its identity. Only the exit code is read."""
-    path = host.absolute(project.secrets_from)
-    identity = host.absolute(project.secrets_identity) if project.secrets_identity else None
-    if not identity or not host.succeeds(["test", "-r", identity]):
-        return FAIL, f"{project.name}: the age identity {project.secrets_identity or '(none)'} cannot be read"
-    if not host.succeeds(["sh", "-c", 'age -d -i "$1" "$2" >/dev/null 2>&1', "sh", identity, path]):
-        return FAIL, f"{project.name}: the secrets file {project.secrets_from} does not decrypt with its identity"
-    return OK, f"{project.name}: the secrets file {project.secrets_from} decrypts"
-
-
-def has_token(project, host, name):
-    """Whether the secrets file sets `name`; a sealed one is decrypted into a pipe, and nothing is printed."""
-    pattern = rf"^(export +)?{name} *="
-    if not sealed(project.secrets_from):
-        return host.succeeds(["grep", "-Eq", pattern, host.absolute(project.secrets_from)])
-    if not project.secrets_identity:
-        return False
-    return host.succeeds(["sh", "-c", 'age -d -i "$1" "$2" 2>/dev/null | grep -Eq "$3"', "sh",
-                          host.absolute(project.secrets_identity), host.absolute(project.secrets_from), pattern])
+def check_theme(name, local_dir):
+    """The install's theme is present and whole; a missing one loads as Hive and a broken one shows Hive's part of
+    what it lacks, so each is only a warning (theme.py)."""
+    found = theme.problem(name, local_dir) if theme.NAME.fullmatch(name) else {"code": "missing"}
+    if found is None:
+        return OK, f"theme: {name}"
+    if found["code"] == "missing":
+        return WARN, f"theme: there is no theme {name!r}; Kandu shows {theme.DEFAULT}. Choose one in the settings tab"
+    return WARN, f"theme: {name} is broken: {found['file']}: {found['detail']}. See docs/THEMES.md"
 
 
 def run_checks(config, local_dir, runner, github):
@@ -159,9 +159,13 @@ def run_checks(config, local_dir, runner, github):
     results.append(check_gh_scope(auth.stdout + auth.stderr))
     hooks = subprocess.run(["git", "config", "core.hooksPath"], capture_output=True, text=True, cwd=REPO_DIR)
     results += check_guard(hooks.stdout.strip(), local_dir)
+    results.append(check_venv())
+    results.append(check_linger(getpass.getuser()))
+    results.append(check_dashboard_service())
     results.append(check_usage(settings.claude.auth))
     results.append(check_dashboard_token(local_dir))
     results.append(check_notify(settings.notify, local_dir))
+    results.append(check_theme(settings.dashboard.theme, local_dir))
     results += [check_machine(m, runner) for m in settings.machines]
     for project in config.projects:
         if runner.reachable(project.machine):

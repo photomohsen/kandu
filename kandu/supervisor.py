@@ -22,27 +22,27 @@ from datetime import datetime, timedelta
 
 from pathlib import Path
 
-from . import agents, clean, debt, mainred, merge, openprs, queen, questions, reference, review, show, sizing, split, tasks, waits
+from . import agents, clean, debt, mainred, merge, queen, questions, reference, review, show, sizing, split, tasks, waits
 from .config import DEFAULT_LOCAL_DIR, TECHNICAL_DEBT, ConfigError, load_config
 from .flights import Flights
-from .base import base_branch, missing as base_missing, missing_repos, record as record_base
 from .github import BREAKING_LABEL, TOKENS_LABEL, GitHubError, blockers_in, branch_for, task_blockers, transient
 from .mirror import open_github
 from .notify import CHECK_NOT_RUN, LIVE_DOWN, TESTS_FAIL_IN, notifier_for
-from .runner import DEFAULT_LOGS_DIR, LocalWork, ReferenceTooBig, Runner, RunnerError, Unreachable
+from .runner import (DEFAULT_LOGS_DIR, NO_TOOLS, READ_TOOLS, WORK_TOOLS, LocalWork, ReferenceTooBig, Runner, RunnerError,
+                     Unreachable, final_result)
 from .state import StateStore
 from .tasks import TaskError
 from .tries import FAILURE_COMMENT, INTERNAL_TRIES, SIZING_FAILURE_COMMENT, count as count_tries
-from .usage import QUEEN_LIMIT, SESSION_LIMIT, WEEK_LIMIT, UsageError, over_limit, read_usage
+from .usage import UsageError, over_limit, read_usage
 
 BACKLOG, READY, IN_PROGRESS, IN_REVIEW = "Backlog", "Ready", "In progress", "In review"
 NEEDS_INFO, BLOCKED, DONE = "Needs info", "Blocked", "Done"
 NEEDS_SPLIT = split.NEEDS_SPLIT
 RESUMED = (IN_PROGRESS, IN_REVIEW)
-HAND_MOVE_TO = (BACKLOG, READY, IN_PROGRESS)  # a stopped task's card moved here by hand is the user's resume
 MERGEABLE = ("approved", "approved_with_notes")
 END_CHECK_MERGES = 2  # This many merges in a project in one cycle earn a check of the whole project.
 LANDING_FAILED = ("deploy_failed", "live_check_failed")
+READ_ROLES = {"splitter": READ_TOOLS}  # roles that only read and answer; every other task role does the work
 BROKEN_REPLY = (agents.ReplyError, review.ReportError, split.ReportError)
 BASE_MOVED = "Base branch was modified"  # another merge landed first; GitHub asks to try once more
 MERGE_TRIES = 3  # Kandu's own trouble is tried this often in a row before the task stops for a look.
@@ -56,7 +56,6 @@ RETRYING = "GitHub refused the merge for a moment; Kandu tries it again by itsel
 WAITS_FOR_BLOCKER = "blocker {} is not merged yet"
 WAITS_FOR_TEST_RUN = waits.TEST_RUN_BUSY
 ROOT = Path(__file__).resolve().parent.parent
-PR_TEST_OUTPUT_LINES = 40  # the tail of the test run a `pr_test_output` section holds
 UNREAD_PR_BODY = ("The worker pushed this branch, but Kandu could not read its last message, so this description "
                   "is Kandu's. The review reads the code.")
 
@@ -230,8 +229,9 @@ def _at_work(item, events, github):
 
 class Supervisor:
     def __init__(self, config, store, github, runner, usage_reader, local_dir=DEFAULT_LOCAL_DIR, now=None,
-                 sleep=time.sleep, flights=None):
+                 sleep=time.sleep, flights=None, logs_dir=DEFAULT_LOGS_DIR):
         self.config = config
+        self.logs_dir = Path(logs_dir)  # where the runner keeps each run's log, whose end code puts in the queen's prompt
         self.flights = flights or Flights(config, store)  # the free flights, which the merge cleanup may end
         self.store = store
         self.github = github
@@ -251,8 +251,6 @@ class Supervisor:
         self.unreachable = []  # what the dashboard shows of each machine that does not answer
         self.merged = Counter()
         self.held = {}  # task key -> the head whose merge waited this cycle
-        self.base_held = set()  # the projects whose base branch GitHub lacks this cycle: none of their tasks starts
-        self.pr_held = set()  # the projects at their open-PR limit: none of their tasks starts from `Ready`
         self.retrying = {}  # task key -> the merge GitHub refused for a moment, tried again in this cycle
         self.sleep = sleep
         self.next_wake = None
@@ -262,59 +260,23 @@ class Supervisor:
         self._test_locks = defaultdict(threading.Lock)  # project name -> held while its merge test runs
 
     def _is_paused(self, project):
-        """Paused by the user or the registry, or held this cycle because its base branch is missing."""
-        return project.name in self._held_projects() or project.paused
-
-    def _held_projects(self):
-        return self.store.paused_projects() | self.base_held
-
-    def _check_bases(self):
-        """Reads whether each project that names a base branch has it on GitHub, and returns those that lack it.
-
-        What GitHub shows is recorded when it changes, for the dashboard. A read that fails keeps the last record.
-        """
-        for project in self.config.projects:
-            if not project.base_branch:
-                continue
-            try:
-                record_base(self.store, project, missing_repos(self.github, project))
-            except GitHubError:
-                pass
-        return {p.name for p in self.config.projects if p.base_branch and base_missing(self.store, p) is not None}
-
-    def _check_open_prs(self):
-        """Reads from the copy which projects are at their open-PR limit, and logs a hold that starts or ends."""
-        self.pr_held = openprs.held(self.store)
-        for project in self.config.projects:
-            self._open_pr_hold(project)
-
-    def _open_pr_hold(self, project):
-        """The open PRs that hold `project` from new work now, or None. Read from the copy, so it costs GitHub
-        nothing, and asked again before each start: a PR opened this cycle counts at once."""
-        prs = openprs.at_limit(self.github, project, self.config.settings.github.account)
-        with self._lock:
-            was = project.name in self.pr_held
-            if openprs.record(self.store, project, prs, was):
-                self.pr_held.add(project.name)
-            else:
-                self.pr_held.discard(project.name)
-        return prs
+        return project.paused or project.name in self.store.paused_projects()
 
     def _board_items(self):
         """A spec issue is never work, even when someone puts it on the board with the `agent` label."""
         specs = tasks.specs(self.store)
-        return [(project, item) for project, item in board_items(self.config, self.github, self._held_projects())
+        return [(project, item) for project, item in board_items(self.config, self.github, self.store.paused_projects())
                 if f"{item.repo}#{item.number}" not in specs]
 
     def _by_hand(self):
         """The open by-hand tasks the queen names in her brief. A spec issue is never one."""
         specs = tasks.specs(self.store)
-        return [(project, item) for project, item in by_hand_items(self.config, self.github, self._held_projects())
+        return [(project, item) for project, item in by_hand_items(self.config, self.github, self.store.paused_projects())
                 if f"{item.repo}#{item.number}" not in specs]
 
     def _read_tasks(self):
         specs = tasks.specs(self.store)
-        return [task for task in read_tasks(self.config, self.github, self._held_projects())
+        return [task for task in read_tasks(self.config, self.github, self.store.paused_projects())
                 if task.key not in specs]
 
     def _sent_on(self):
@@ -347,17 +309,6 @@ class Supervisor:
     def _board_tasks(self):
         tasks = self._read_tasks()
         return tasks + self._merged_elsewhere(tasks)
-
-    def _take_hand_moves(self):
-        """A stopped task's card that someone moved by hand out of `Blocked` or `Needs info`, to `Backlog`, `Ready`
-        or `In progress`, is the user's resume, exactly as Send back: recorded once, at the first board read that
-        sees it. A card in `Done`, or one whose issue is closed or whose PR merged, ends as before."""
-        events = queen.all_events(self.store)
-        for project, item in self._board_items():
-            key = f"{item.repo}#{item.number}"
-            if item.status in HAND_MOVE_TO and queen.waits_for_resume(events, key) \
-                    and queen.why_no_resume(self.github, item) is None:
-                queen.resume(self.store, key, project.name, item.status)
 
     def _tell_stuck_cards(self):
         """A `Ready` card whose issue is closed is never driven: the user hears of it once, with why. One whose PR
@@ -465,10 +416,6 @@ class Supervisor:
 
     def _decide(self, task, decision, reason):
         self.store.record("decision", task=task.key, project=task.project.name, decision=decision, reason=reason)
-
-    def _base(self, project, repo):
-        """The branch of `repo` the project's work starts from, its PRs target and Kandu merges into."""
-        return base_branch(self.github, project, repo)
 
     # Running agents.
 
@@ -589,11 +536,7 @@ class Supervisor:
         stop_one = self.store.worker_stop_file(run_id)
         result = self.runner.run_agent(task.project.machine, cwd, prompt, allowed, denied, run_id,
                                        lambda: self._hard_stop() or stop_one.exists(), self._model(role, task.project), tokens,
-                                       schema, resume, holder=task.key)
-        if result.ended_earlier:
-            # An earlier run of this task was still going on its machine, as one a dead cycle leaves behind.
-            self._decide(task, "earlier_run_ended", f"before {role} run {run_id} on {task.project.machine}: "
-                         + ", ".join(result.ended_earlier))
+                                       schema, resume, tools=READ_ROLES.get(role, WORK_TOOLS))
         self.store.record("run_finished", task=task.key, project=task.project.name, run_id=run_id, role=role,
                           models=result.models, duration_ms=result.duration_ms, is_error=result.is_error)
         if stop_one.exists():
@@ -601,9 +544,6 @@ class Supervisor:
             raise StoppedByUser(f"{role} run {run_id} was stopped by the user")
         if result.stopped:
             self._halt(CUT_OFF)
-        if result.problem:
-            # Secrets that cannot be read stay so until a person fixes them: no later try passes.
-            raise TaskFailed(f"{role} run {run_id} could not start: {result.problem}")
         if result.is_error:
             reason = self._limit()  # A run cut off by a limit is not the task's fault.
             if reason is not None:
@@ -638,11 +578,11 @@ class Supervisor:
         """Runs a worker on the task's branch. `cwd` is a worktree Kandu already prepared, such as an open merge."""
         run_id = new_run_id(self.now())
         if cwd is None:
-            cwd = self._worktree(task, self._base(task.project, task.repo))
+            cwd = self._worktree(task, self.github.default_branch(task.repo))
         note = queen.note_for(queen.all_events(self.store), task.key)
         blockers = open_blockers(self.github, task.repo, self.github.issue_text(task.repo, task.number))
         project = task.project
-        tokens = (project.secrets_from, list(project.task_tokens), project.secrets_identity) if task.tokens else None
+        tokens = (project.secrets_from, list(project.task_tokens)) if task.tokens else None
         with self._reference(task) as (folder, copied):
             prompt = agents.worker_prompt(task.project, task.repo, task.number, task.branch, run_id,
                                           findings=findings, pr=pr, local_dir=self.local_dir,
@@ -655,14 +595,14 @@ class Supervisor:
             return self._reply(task, "worker", cwd, tools, result, read, tokens, agents.WORKER_SCHEMA)
 
     def _open_pr(self, task, reply):
-        """Kandu opens the PR, from the task's own branch into the project's base branch, with the worker's title and
+        """Kandu opens the PR, from the task's own branch into the default one, with the worker's title and
         description. A PR an earlier run left open on the branch gets the new description instead."""
-        body = self._with_test_output(task, agents.closing_body(reply["pr_body"], task.number))
+        body = agents.closing_body(reply["pr_body"], task.number)
         pr = self.github.find_pr(task.repo, task.number)
         if pr is not None and pr["state"] == "OPEN":
             self.github.edit_pr_body(task.repo, pr["number"], body)
             return self.github.pr(task.repo, pr["number"])
-        base = self._base(task.project, task.repo)
+        base = self.github.default_branch(task.repo)
         try:
             number = self.github.create_pr(task.repo, task.branch, base, reply["pr_title"], body)
         except GitHubError as e:
@@ -683,35 +623,9 @@ class Supervisor:
         round: its commits are pushed, and it is judged by them."""
         if reply is not None and reply.get("status") == "pushed" and reply.get("pr_body"):
             try:
-                body = self._with_test_output(task, agents.closing_body(reply["pr_body"], task.number))
-                self.github.edit_pr_body(task.repo, pr["number"], body)
+                self.github.edit_pr_body(task.repo, pr["number"], agents.closing_body(reply["pr_body"], task.number))
             except GitHubError as e:
                 self._decide(task, "pr_body_not_edited", str(e))
-
-    def _with_test_output(self, task, body):
-        """With the project's `pr_test_output`, the PR body's section of that name holds the tail of Kandu's own run of
-        the project's `test` on the pushed branch, in place of what the worker wrote there (DESIGN §4). A team repo's
-        gate may close a PR without it. On a public repo a line with a private word is left out."""
-        heading = task.project.pr_test_output
-        if not heading:
-            return body
-        log = new_run_id(self.now())
-        try:
-            with self._test_locks[task.project.name]:  # one test run at a time per project, as the merge gate's
-                cwd = self.runner.prepare_review(task.project, task.repo, task.branch, f"origin/{task.branch}")
-                code = self.runner.run_test(task.project, cwd, log)
-        except RunnerError as e:
-            self._decide(task, "pr_test_output_not_run", str(e))
-            return tasks.with_section(body, heading, f"Kandu could not run `{task.project.test}` on this branch: {e}")
-        lines = self.runner.log_tail(log, PR_TEST_OUTPUT_LINES).splitlines()
-        if self.github.repo_is_public(task.repo):
-            words = [w.lower() for w in tasks.private_words(self.local_dir)]
-            lines = [l for l in lines if not any(w in l.lower() for w in words)]
-        tail = "\n".join(l for l in lines if not l.lstrip().startswith("```")) or "(no output)"
-        result = "passed" if code == 0 else f"failed with exit code {code}"
-        self.store.record("pr_test_output", task=task.key, project=task.project.name, code=code)
-        return tasks.with_section(body, heading, f"`{task.project.test}` on this branch {result}; the last lines:\n\n"
-                                               f"```\n{tail}\n```")
 
     def _pushed_unopened(self, task):
         """The reply of a first run whose worker pushed but whose PR was not opened yet, or None. A cycle that GitHub
@@ -801,16 +715,17 @@ class Supervisor:
         with self._reference(task) as (folder, copied):
             if to_fix:
                 prompt = agents.second_review_prompt(task.repo, task.number, pr["number"], head, language, to_fix,
-                                                     self._base(task.project, task.repo), self._copy(task.project),
+                                                     self.github.default_branch(task.repo), self._copy(task.project),
                                                      reference=copied, spec=self._spec(task))
             else:
                 criteria = sizing.criteria_list(self.github.issue_text(task.repo, task.number)["body"])
                 first_n = 1 + max((f["n"] for r in reviews for f in r["open"]), default=0)
                 companions = self.github.companions(task.repo, pr, self._family_repos(task.project))
+                tests = self._test_before_review(task, cwd, head)
                 prompt = agents.reviewer_prompt(task.project, task.repo, task.number, pr["number"], head, language,
-                                                companions, criteria, first_n, self._base(task.project, task.repo),
+                                                companions, criteria, first_n, self.github.default_branch(task.repo),
                                                 local_dir=self.local_dir, copy=self._copy(task.project),
-                                                reference=copied, spec=self._spec(task))
+                                                reference=copied, spec=self._spec(task), tests=tests)
             tools = agents.reviewer_tools(task.project, self._rules("reviewer"), self._remote(task.project), folder)
             result = self._agent(task, "reviewer", cwd, prompt, tools, run_id, schema=review.REPORT_SCHEMA)
             try:
@@ -835,6 +750,19 @@ class Supervisor:
                           blockers=len(review.blockers(findings)), door=report["door"],
                           criteria_met=all(c["result"] == "met" for c in report["criteria"]),
                           wait_for_user=report["wait_for_user"], user_brief=report["user_brief"])
+
+    def _test_before_review(self, task, cwd, head):
+        """Runs the project's tests once on the head a first-round reviewer is about to read, as the merge gate runs
+        them: after the project's setup, and one test run per project at a time. Returns what the reviewer is told.
+        A failure here counts as one of the merge gate's tries (`merge.tests_wait`), and a pass lets the gate skip its
+        own run on this head."""
+        log = new_run_id(self.now())
+        with self._test_locks[task.project.name]:  # waits its turn: the review cannot start without the result
+            code = self.runner.run_test(task.project, cwd, log)
+        passed = code == 0
+        self.store.record("tests_passed" if passed else "tests_failed", task=task.key, project=task.project.name,
+                          head_sha=head, stage=merge.REVIEW_STAGE)
+        return {"passed": passed, "output": "" if passed else self.runner.log_text(log)}
 
     def _sized_notes(self, task, pr, last):
         """The splitter sizes a review's notes once. If it cannot, they must still not hold the PR."""
@@ -969,13 +897,13 @@ class Supervisor:
         return pending is not None and task.key in pending["tasks"]
 
     def _update(self, task, pr):
-        """Brings the project's base branch into the PR. Kandu merges; a worker only resolves the files in conflict.
+        """Brings the default branch into the PR. Kandu merges; a worker only resolves the files in conflict.
         The new head is reviewed again before any merge. Returns False if the task stopped here."""
         pending = mainred.waiting_for_update(self.store, task.project, task.repo)
         if pending is not None and task.key in pending["tasks"] and self.store.project_setting(task.project, "watch_main"):
             self.store.record("main_updated", project=task.project.name, repo=task.repo, commit=pending["commit"],
                               task=task.key)  # once: a conflict the round leaves is not tried again for this green
-        base = self._base(task.project, task.repo)
+        base = self.github.default_branch(task.repo)
         run_id = new_run_id(self.now())
         cwd = self._worktree(task, base)
         message = f"Merge {base} into {task.branch}\n\nKandu-Run: {run_id}"
@@ -990,8 +918,13 @@ class Supervisor:
                 # Nothing new to push, yet GitHub sees a conflict: marked, so this head is not tried again.
                 self.github.comment_pr(task.repo, pr["number"], review.update_comment(pr["headRefOid"]))
             return True
+        files = ", ".join(f"`{path}`" for path in conflicts)
         conflict = {"n": 0, "blocker": True, "path": "", "line": None,
-                    "body": self._resolve_order(task, base, conflicts)}
+                    "body": f"Kandu began merging `{base}` into your branch and stopped at conflicts in {files}. "
+                            "Resolve each conflict so that the changes of both sides stay, `git add` those files, "
+                            f"and finish the merge with `git commit`, with the message `Merge {base} into "
+                            f"{task.branch}` and your `Kandu-Run:` line. Run the tests and push. Do not start "
+                            "another merge or a rebase. Change nothing else."}
         try:
             reply = self._round(task, pr, "update", [conflict], cwd=cwd, mark=review.update_comment)
         except BaseException:
@@ -1009,19 +942,6 @@ class Supervisor:
             self._finish(task, BLOCKED, "blocked")
             return False
         return True
-
-    @staticmethod
-    def _resolve_order(task, base, conflicts, then=None):
-        """What a worker does with a merge of `base` Kandu left open at `conflicts`. With `then`, the queen's order,
-        it does that order too, in the same round; without it, it changes nothing else."""
-        files = ", ".join(f"`{path}`" for path in conflicts)
-        order = (f"Kandu began merging `{base}` into your branch and stopped at conflicts in {files}. Resolve each "
-                 "conflict so that the changes of both sides stay, `git add` those files, and finish the merge with "
-                 f"`git commit`, with the message `Merge {base} into {task.branch}` and your `Kandu-Run:` line. Do "
-                 "not start another merge or a rebase.")
-        if then is None:
-            return order + " Run the tests and push. Change nothing else."
-        return order + f" Then, in the same round, do this, run the tests and push:\n\n{then}"
 
     def _update_waits(self, task, pr):
         """A conflicting PR gets no update round while a blocking task is open: it cannot merge before that task,
@@ -1048,14 +968,6 @@ class Supervisor:
         with self._lock:
             self.held[task.key] = pr["headRefOid"]
 
-    def _wrong_base(self, task, pr):
-        """Holds a PR whose base is not the project's base branch, for the user, whatever auto-merge or a yes says:
-        Kandu merges into no other branch and brings no other into it. Returns True when it held the PR."""
-        reasons = merge.base_waits(pr, self._base(task.project, task.repo))
-        if reasons:
-            self._merge_held(task, pr, reasons, None)
-        return bool(reasons)
-
     def _merge_left_markers(self, task, pr, cwd, conflicts):
         """Blocks the task if the pushed branch still holds a conflict marker in a file the merge stopped at."""
         left = self.runner.conflict_markers(task.project, task.repo, cwd, task.branch, conflicts)
@@ -1074,57 +986,30 @@ class Supervisor:
                           decided=step["ts"], result=result, summary=summary, head_sha=head_sha, run_id=run_id)
 
     def _rework(self, task, pr, step):
-        """A fresh worker on the PR's branch does what she asks. The new head is then reviewed as usual.
-
-        A PR that conflicts with its base gets the base merged in first, as an update round would: a worker never
-        runs `git merge`, so her order could not bring the base in, and an update round that already stopped on
-        this head is not run again. A clean merge Kandu pushes; one with conflicts is left open, and the worker
-        resolves it and does her order in the same round. Returns False if the task stopped here."""
+        """A fresh worker on the PR's branch does what she asks. The new head is then reviewed as usual."""
         if pr is None or pr["state"] != "OPEN":
             self._step_done(task, step, result="no_open_pr")
-            return True
+            return
         head = pr["headRefOid"]
         task.branch = pr["headRefName"]
         self._pick(task)
         self._move(task, IN_PROGRESS)
         self._phase(task, "queen's rework")
-        order, cwd, conflicts = step["note"], None, []
-        base = self._base(task.project, task.repo)
-        if pr.get("mergeable") == "CONFLICTING" and not merge.base_waits(pr, base):  # never into another branch
-            cwd = self._worktree(task, base)
-            message = f"Merge {base} into {task.branch}\n\nKandu-Run: {new_run_id(self.now())}"
-            _, conflicts = self.runner.merge_base(task.project, task.repo, cwd, task.branch, base, message,
-                                                  kept=lambda note: self._decide(task, "unpushed_kept", note))
-            if conflicts:
-                order = self._resolve_order(task, base, conflicts, then=order)
-            else:
-                self.runner.push_branch(task.project, cwd, task.branch)
-                self._decide(task, "base_merged", f"{base} merged into the PR with no conflict, before her rework")
         try:
-            self._edit_pr_body(task, pr, self._work(task, pr=pr["number"], order=order, cwd=cwd))
+            self._edit_pr_body(task, pr, self._work(task, pr=pr["number"], order=step["note"]))
         except agents.ReplyError:
             pass  # judged by its commits, as a fix round is
-        except BaseException:
-            # Even a round cut short may have pushed: markers must not reach a review.
-            if conflicts and self._merge_left_markers(task, pr, cwd, conflicts):
-                self._step_done(task, step, result="markers_left")
-                return False
-            raise
-        if conflicts and self._merge_left_markers(task, pr, cwd, conflicts):
-            self._step_done(task, step, result="markers_left")
-            return False
         self._reread(lambda: self.github.refresh_pr(task.repo, pr["number"]))
         after = self.github.pr(task.repo, pr["number"])["headRefOid"]
         self._step_done(task, step, result="pushed" if after != head else "no_commit", head_sha=after)
-        return True
 
     def _verify(self, task, pr, step):
-        """A checker finds out what she asked, on the PR's head or the project's base branch. She reads it next look."""
+        """A checker finds out what she asked, on the PR's head or the default branch. She reads it next look."""
         self._pick(task)
         self._phase(task, "queen's check")
         run_id = new_run_id(self.now())
         head = pr["headRefOid"] if pr is not None and pr["state"] == "OPEN" else None
-        base = self._base(task.project, task.repo)
+        base = self.github.default_branch(task.repo)
         if head is not None:
             cwd = self.runner.prepare_review(task.project, task.repo, pr["headRefName"], head)
         else:
@@ -1176,6 +1061,8 @@ class Supervisor:
             reasons.append(mainred.RED_REASON)
         if reasons:
             return reasons
+        if self.store.last_event("tests_passed", task=task.key, head_sha=head) is not None:
+            return []  # this head's tests passed already, before review or in an earlier gate: no second run
         if self._tests_wait(task.key, head):
             return [merge.TESTS_WAIT]  # the tests are not run again on this head
         # One merge test at a time per project: slow tests time out when they share the machine. A PR whose turn
@@ -1189,9 +1076,9 @@ class Supervisor:
         finally:
             lock.release()
         if code == 0:
-            self.store.record("tests_passed", task=task.key, project=task.project.name, head_sha=head)
+            self.store.record("tests_passed", task=task.key, project=task.project.name, head_sha=head, stage="merge")
             return []
-        self.store.record("tests_failed", task=task.key, project=task.project.name, head_sha=head)
+        self.store.record("tests_failed", task=task.key, project=task.project.name, head_sha=head, stage="merge")
         if self.store.project_setting(task.project, "watch_main"):
             self._check_main(task.project, task.repo)
             if self._main_is_red(task):
@@ -1199,7 +1086,8 @@ class Supervisor:
         return [merge.TESTS_WAIT if self._tests_wait(task.key, head) else merge.TESTS_FAIL]
 
     def _tests_wait(self, key, head):
-        """True when this head's tests failed twice in the merge gate and nothing has asked for them since."""
+        """True when this head's tests failed twice, before review or in the merge gate, and nothing has asked for
+        them since."""
         events = [e for day in self.store.days() for e in self.store.events(day)]
         return merge.tests_wait(events, key, head)
 
@@ -1214,7 +1102,7 @@ class Supervisor:
     def _check_main(self, project, repo):
         """Tests the current `main` of `repo` until its commit is decided: at most two runs, kept per commit.
         `main` is red only when both fail, and a pass ends a red one."""
-        base = self._base(project, repo)
+        base = self.github.default_branch(repo)
         with self._main_lock:
             commit = self.github.branch_tip(repo, base)
             if commit is None:
@@ -1269,7 +1157,7 @@ class Supervisor:
             for repo in project.repos:
                 current = mainred.red(self.store, project, repo)
                 try:
-                    if current is not None and (self.github.branch_tip(repo, self._base(project, repo)) != current["commit"]
+                    if current is not None and (self.github.branch_tip(repo, self.github.default_branch(repo)) != current["commit"]
                                                 or not mainred.fix_opened(self.store, project, repo, current["commit"])):
                         self._check_main(project, repo)
                 except (GitHubError, RunnerError, KanduTrouble):
@@ -1335,8 +1223,6 @@ class Supervisor:
                 self._end_retry(task, "merge_retry_ended", "a new commit came in; it is reviewed first")
             return False  # a new commit came in; it is reviewed first
         pr = fresh
-        if self._wrong_base(task, pr):  # its base may have changed since it was read
-            return False
         # A merge tried again passed every check on this head in this cycle: only GitHub's answer is missing.
         reasons = [] if retry is not None else self._merge_waits(task, pr)
         if reasons:
@@ -1502,7 +1388,7 @@ class Supervisor:
         run_id = new_run_id(self.now())
         self._phase(task, "deploy")
         with self._deploy_locks[project.name]:
-            base = self._base(task.project, task.repo)
+            base = self.github.default_branch(task.repo)
             cwd = self.runner.prepare_review(project, task.repo, "kandu/deploy", f"origin/{base}")
             code = self.runner.run_command(project, cwd, project.deploy.command, run_id, secrets=True, scoped=False)
         if code != 0:
@@ -1518,7 +1404,7 @@ class Supervisor:
         project = task.project
         self._phase(task, "live check")
         run_id = new_run_id(self.now())
-        base = self._base(task.project, task.repo)
+        base = self.github.default_branch(task.repo)
         cwd = self.runner.prepare_review(project, task.repo, "kandu/live-check", f"origin/{base}")
         prompt = agents.live_check_prompt(project, task.repo, task.number, self.local_dir, self._copy(project))
         tools = agents.live_check_tools(project, self._rules("live_check"), self._remote(project))
@@ -1633,7 +1519,7 @@ class Supervisor:
         self._phase(task, "sizing")
         run_id = new_run_id(self.now())
         try:
-            base = self._base(task.project, task.repo)
+            base = self.github.default_branch(task.repo)
             cwd = self.runner.prepare_review(task.project, task.repo, f"kandu/size-{task.number}", f"origin/{base}")
             prompt = agents.splitter_prompt(task.project, task.repo, task.number, self.config.settings.language,
                                             self.local_dir, self._copy(task.project), self._spec(task))
@@ -1708,8 +1594,6 @@ class Supervisor:
                 continue
             if self.store.tokens_counted(today, project=project.name) >= project.daily_token_limit:
                 continue
-            if project.name in self.pr_held:  # sized, it would be released into a new PR
-                continue
             if not self._reachable(project.machine):
                 self.waiting_on[project.machine].add(key)
                 continue
@@ -1728,10 +1612,10 @@ class Supervisor:
             self._run_task(task, lambda: self._size(task, item))
 
     def _check_project(self, project):
-        """No agent and no tokens: the tests on the project's base branch, and the live URL answering."""
+        """No agent and no tokens: the tests on the default branch, and the live URL answering."""
         problems = []
         for repo in project.repos:
-            base = self._base(project, repo)
+            base = self.github.default_branch(repo)
             cwd = self.runner.prepare_review(project, repo, "kandu/end-check", f"origin/{base}")
             if self.runner.run_test(project, cwd, new_run_id(self.now())) != 0:
                 problems.append(f"{TESTS_FAIL_IN}{repo}")
@@ -1775,8 +1659,7 @@ class Supervisor:
             if task.status not in (READY, *RESUMED):
                 return
         elif step is not None:
-            if not self._rework(task, pr, step):
-                return
+            self._rework(task, pr, step)
             pr = self.github.find_pr(task.repo, task.number)
         if pr is None:
             pr = self._implement(task)
@@ -1808,8 +1691,6 @@ class Supervisor:
                 outcome = self._outcome(task, pr, reviews)
                 if outcome is None:
                     self._fix(task, pr, reviews)
-                elif self._wrong_base(task, pr):
-                    return
                 elif self._conflicts(pr, outcome) or self._main_to_bring(task, pr, outcome):
                     if self._update_waits(task, pr) or not self._update(task, pr):
                         return
@@ -1887,7 +1768,6 @@ class Supervisor:
             self._decide(task, "internal_error", details)  # a drop is no try, so it never uses up the last one
             return
         self._decide(task, "failed", details)
-        queen.end_failed_step(self.store, queen.all_events(self.store), task.key, task.project.name, details)
         try:
             self.github.comment_issue(task.repo, task.number, FAILURE_COMMENT)
             self._finish(task, BLOCKED, "stopped_by_user" if isinstance(error, StoppedByUser) else "failed")
@@ -1902,7 +1782,7 @@ class Supervisor:
         if not settings.queen:
             return None
         spent = self.store.tokens_counted(self.store.today(), role="queen")
-        return QUEEN_LIMIT if spent >= settings.queen_daily_token_limit else None
+        return "the queen reached her daily token limit" if spent >= settings.queen_daily_token_limit else None
 
     def _startable(self, items):
         """The Backlog tasks nothing blocks, the splitter has sized and nothing holds."""
@@ -2001,10 +1881,13 @@ class Supervisor:
         view = self._project_view(items, backlog, events, by_hand, splits)
         tasks = sorted({e["task"] for e in news if e.get("task")} | {w["task"] for p in view for w in p["waiting"]})
         steps = {task: done for task, done in queen.steps_on(events, tasks).items() if done}
+        stopped = queen.stopped_tasks(news, [w["task"] for p in view for w in p["waiting"]])
         prompt = agents.queen_prompt(queen.prompt_events(news), view, steps,
                                      settings.queen_max_retries, self.config.settings.language,
-                                     DEFAULT_LOGS_DIR, self.store.today(), queen.unparked(events),
-                                     settings.queen_drop_blockers)
+                                     self.store.today(), queen.unparked(events),
+                                     settings.queen_drop_blockers,
+                                     [(key, self._item_text(item.repo, item.number)) for key, (_, item) in zip(keys, backlog)],
+                                     [self._stopped_texts(key, events) for key in stopped])
         allowed, denied = agents.role_tools(self._rules("queen"))
         run_id = new_run_id(self.now())
         self.queen_run = run_id
@@ -2012,7 +1895,7 @@ class Supervisor:
         try:
             result = self.runner.run_agent(self.config.settings.brain.machine, str(ROOT), prompt, allowed, denied,
                                            run_id, self._hard_stop, self._model("queen"),
-                                           schema=agents.QUEEN_SCHEMA)
+                                           schema=agents.QUEEN_SCHEMA, tools=NO_TOOLS, persist=False)
         finally:
             self.queen_run = None
             self._snapshot("awake")
@@ -2036,6 +1919,32 @@ class Supervisor:
             return False
         self._finish_look(run_id, report["brief"], report["decisions"], events, keys, hand_keys, split_keys)
         return True
+
+    def _item_text(self, repo, number):
+        """An issue or a PR as `kandu.show` prints it, from Kandu's copy."""
+        try:
+            return show.render(self.github.item(repo, number))
+        except GitHubError:
+            return f"Kandu could not read {repo}#{number} from its copy."
+
+    def _stopped_texts(self, key, events):
+        """What she needs to judge a stopped or waiting task: its issue, its PR if it has one, and what its last
+        run ended with."""
+        repo, _, number = key.rpartition("#")
+        number = int(number)
+        try:
+            pr = self.github.find_pr(repo, number)
+        except GitHubError:
+            pr = None
+        run_id = queen.last_run(events, key)
+        if run_id is None:
+            last = "The task has no run yet."
+        else:
+            result = final_result(self.logs_dir / f"{run_id}.jsonl")
+            last = (f"The log of run {run_id} is missing." if result is None
+                    else result or f"Run {run_id} ended with no result message.")
+        return {"task": key, "issue": self._item_text(repo, number),
+                "pr": self._item_text(repo, pr["number"]) if pr else None, "last_run": last}
 
     def _finish_look(self, run_id, brief, decisions, events, keys, hand_keys, split_keys):
         refused, released = self._carry_out(decisions, events)
@@ -2367,8 +2276,6 @@ class Supervisor:
                         in_project = sum(1 for t in running.values() if t.project is task.project and building(t))
                         if in_project >= task.project.max_parallel_workers:
                             continue
-                        if task.status == READY and self._open_pr_hold(task.project) is not None:
-                            continue  # its next start would open one PR too many; an open PR's work goes on
                     pending.remove(task)
                     if self._over_budget(task):
                         continue
@@ -2413,12 +2320,9 @@ class Supervisor:
         failed = self.github.refresh(self.config)  # the copy as GitHub holds it now, before anything is decided
         if failed:
             self.store.record("copy_not_read", detail="; ".join(failed))
-        self.base_held = self._check_bases()
-        self._check_open_prs()
         reason = self._gate() or self._queen_limit()
         if reason is None:
             try:
-                self._take_hand_moves()  # first: all that follows reads the user's resume
                 self._close_groups()
                 self._close_specs()
                 self._size_backlog()
@@ -2435,31 +2339,15 @@ class Supervisor:
             reason = STOPPED_BY_USER  # the runs at work finished their step; the user stopped the rest
         if self.queen_trouble is not None:
             reason = f"{reason}; the queen could not look: {self.queen_trouble}"
-        self.store.record("supervisor_slept", reason=reason, next_wake=self.next_wake, resets=self._resets(reason))
+        self.store.record("supervisor_slept", reason=reason, next_wake=self.next_wake)
         self._snapshot("stopped" if self._stopping() else "asleep", reason, self.next_wake)
         return reason
-
-    def _resets(self, reason):
-        """When the limit that put the cycle to sleep resets, as an ISO time, so the user hears when work goes on.
-
-        None when no limit did, or `/usage` did not say. The queen's tokens count by the local day.
-        """
-        if reason.startswith(QUEEN_LIMIT):
-            midnight = (self.now().astimezone() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-            return midnight.isoformat(timespec="seconds")
-        if self.usage is None:
-            return None
-        if reason.startswith(SESSION_LIMIT):
-            return self.usage.session_resets
-        if reason.startswith(WEEK_LIMIT):
-            return self.usage.week_resets
-        return None
 
     def _stay_stopped(self):
         """A wake while stopped starts no cycle. The stop is recorded once, so the user hears of it once."""
         last = self.store.last_event("supervisor_slept")
         if last is None or last["reason"] != STOPPED_BY_USER:
-            self.store.record("supervisor_slept", reason=STOPPED_BY_USER, next_wake=None, resets=None)
+            self.store.record("supervisor_slept", reason=STOPPED_BY_USER, next_wake=None)
         self._snapshot("stopped", STOPPED_BY_USER)
         return STOPPED_BY_USER
 
@@ -2537,7 +2425,7 @@ def main():
     if args.dry_run:
         print("\n".join(supervisor.dry_run()))
         return 0
-    notifier = notifier_for(config.settings, store)
+    notifier = notifier_for(config.settings, store, args.local)
     if notifier is not None:
         store.listeners.append(notifier.on_event)
     try:

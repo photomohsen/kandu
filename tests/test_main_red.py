@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from kandu import mainred
+from kandu import mainred, merge
 from kandu.config import NOTIFY_EVENTS
 from kandu.notify import Notifier
 from test_supervisor import KEY, REPO, SHA1, SHA2, Base, report
@@ -64,7 +64,7 @@ class MainRedTest(Base):
         self.cycle()
         self.assertEqual([e["passed"] for e in self.events("main_tested")], [False, True])
         self.assertIsNone(mainred.red(self.store, self.project(), REPO))
-        self.assertEqual(self.reasons(), ["the tests fail on this head"])
+        self.assertEqual(self.reasons(), [merge.TESTS_WAIT])  # failed before review and in the gate
         self.assertEqual(self.github.created, [])
 
     def test_a_first_pass_is_the_only_run(self):
@@ -279,7 +279,7 @@ class MainRedTest(Base):
         self.cycle()
         self.assertEqual(self.main_runs, [])
         self.assertEqual(self.events("main_tested"), [])
-        self.assertEqual(self.reasons(), ["the tests fail on this head"])
+        self.assertEqual(self.reasons(), [merge.TESTS_WAIT])  # failed before review and in the gate
         self.assertEqual(self.github.created, [])
 
     def test_the_option_ships_off(self):

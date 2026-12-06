@@ -13,9 +13,6 @@ didban:                        # see DESIGN §13
       machine: server
       path: ~/notes
 
-refining:                       # optional; the refining way: how a request becomes tasks, for every project (DESIGN §13)
-  way: rounds                  # rounds (default) = /kandu-task refines in rounds with you; grilling = /kandu-grill-with-docs asks every open decision at once, then /kandu-to-issue makes a spec and its tasks. Also set in the dashboard
-
 machines:
   - name: server
     reach: local               # local = the machine Kandu runs on
@@ -31,7 +28,9 @@ claude:
   auth: subscription           # subscription | api_key (api_key: set ANTHROPIC_API_KEY in local/.env)
   limits:
     session_5h_percent: 70     # stop when the 5-hour usage window reaches this
-    weekly_percent: 60         # stop when weekly usage reaches this
+    weekly_percent: 50         # stop when weekly usage reaches this, 1 to 100; 50 when left out
+    weekly_pace: false         # spread weekly_percent over the week: day n of Claude's week allows n/7 of it
+    # week_starts: fri 20:00    # when the week starts, this machine's time; by default from the reset /usage names
   login_warn_days: 7           # warn this many days before the Claude login expires
   models:                      # optional; worker, reviewer, splitter, live_check, queen or bazras. A role not named runs on Claude's default.
                                # A project's own `models` in projects.yaml wins for its runs, except the queen's
@@ -61,7 +60,6 @@ notify:
     - usage_limit
     - claude_login
     - machine_unreachable      # a machine has not answered for hours while tasks wait for it, and when it is back
-    - upstream                 # the upstream check's counts changed, or it started failing
 
 bazras:                        # optional; Bazras's daily look at projects whose `inspect` is on (DESIGN §5)
   at: "06:00"                  # default hour; a project's inspect.at overrides it
@@ -79,10 +77,6 @@ upstream:                      # optional; how far this install's main is from t
   every_hours: 4               # how often the dashboard checks by itself; "Check now" checks at once
   project: kandu               # the project in projects.yaml whose repo is this install's own copy:
                                # "Bring in updates" puts one task on its board, worked and merged like any other
-
-copies:                        # optional; each project's copy against GitHub, shown on the meadow (DESIGN §9)
-  enabled: true                # fetches each copy, moves a clean one on its default branch forward (fast-forward only)
-  every_hours: 6               # how often the dashboard checks by itself; "Refresh copies now" checks at once
 
 supervisor:                    # optional; these are the defaults
   wake_every_minutes: 60
@@ -134,4 +128,4 @@ dashboard:
   bind: 127.0.0.1             # stay on this machine; reach it from another through an SSH tunnel
   port: 8790                 # keep this port free for Kandu on the brain's machine
   show_requests: false        # true = list open requests with their decision maps; off until you turn it on, here or in the dashboard
-  look: classic               # optional; the look a browser opens in until it chooses its own: classic | classic-new (Classic new) | clean (Kandu Clean). Default classic. Changed from either look's Settings tab
+  theme: hive                 # optional; the names, colours, logo and overview picture you see: hive (default), plain (no metaphor) or construction (a building site). Your own goes in local/themes/<name>/; see docs/THEMES.md

@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from kandu import notify, waits
+from tests.words import words
 from kandu.dashboard import task_statuses
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -103,13 +104,10 @@ const tr = v => v;
 """
 
     def setUp(self):
-        self.page = (ROOT / "kandu" / "dashboard.html").read_text(encoding="utf-8")
+        self.page = (ROOT / "kandu" / "classic-new.html").read_text(encoding="utf-8")
 
     def words(self):
-        start = self.page.index('  "wait_on": ')
-        block = self.page[start:self.page.index('  "wait_held": ', start)]
-        block += self.page[self.page.index('  "wait_held": ', start):].split("\n", 1)[0]
-        return "const WORDS = {" + block.rstrip(",") + "};\nconst t = k => WORDS[k] ?? k;\n"
+        return f"const WORDS = {json.dumps(words()['en'])};\nconst t = k => WORDS[k] ?? k;\n"
 
     @unittest.skipUnless(NODE, "needs node to run the page's script")
     def test_the_card_draws_the_wait_with_safe_links(self):
@@ -136,7 +134,7 @@ console.log(JSON.stringify([
         for key in ("wait_on", "wait_where", "wait_step", "wait_yes", "wait_decision", "wait_unknown", "wait_check",
                     "wait_checks", "wait_blocker", "wait_decision_on", "step_yes", "step_ask", "step_log", "step_check",
                     "step_checks", "step_blocker", "wait_held", "status_held_before_yes"):
-            self.assertEqual(self.page.count(f'"{key}": '), 2, key)
+            self.assertEqual(sum(key in words()[lang] for lang in ("en", "fa")), 2, key)
 
 
 if __name__ == "__main__":

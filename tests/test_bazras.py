@@ -15,7 +15,6 @@ from kandu.config import ConfigError, DidbanBrain, DidbanConfig, load_config
 from kandu.runner import AgentResult, RunnerError
 from kandu.state import StateStore
 from kandu.usage import Usage
-from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = datetime(2026, 1, 2, 9, 0, tzinfo=timezone.utc)
@@ -152,7 +151,7 @@ class UnitTest(unittest.TestCase):
         self.assertEqual(len(lines), bazras.DETAIL_LINES)
         self.assertEqual(lines[-1], "export failed: disk is full")
         self.assertTrue(any("_SYSTEMD_INVOCATION_ID=abc123" in c for c in host.commands))
-        prompt = bazras.judge_prompt(SimpleNamespace(name="p", repos=["o/r"], base_branch=None), bazras.Look("p", findings=findings), [], "/nonexistent", "2026-01-02")
+        prompt = bazras.judge_prompt(SimpleNamespace(name="p", repos=["o/r"]), bazras.Look("p", findings=findings), [], "/nonexistent", "2026-01-02")
         self.assertIn("disk is full", prompt)
         self.assertNotIn("disk is full", bazras.render(bazras.Look("p", findings=findings), "2026-01-02"))
 
@@ -249,7 +248,7 @@ class Base(unittest.TestCase):
         self.root = Path(tmp.name)
         self.local = self.root / "local"
         self.local.mkdir()
-        copy_kandu_yaml(self.local, self.root / "backups")
+        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", self.local / "kandu.yaml")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", self.local / "projects.yaml")
         self.config = load_config(self.local)
         self.project = self.config.projects[0]
@@ -410,14 +409,6 @@ class LookTest(Base):
         self.assertNotIn("FAILED test_x", text)
         runs = [e for e in self.store.events(self.store.today()) if e["type"] == "run_finished"]
         self.assertEqual((runs[0]["role"], runs[0]["task"], runs[0]["project"]), ("bazras", None, self.project.name))
-
-    def test_the_judge_cannot_read_a_sealed_secrets_file_or_its_identity(self):
-        self.project.secrets_from, self.project.secrets_identity = "~/p/secrets.env.age", "/k/age.txt"
-        runner = self.runner(test_code=1)
-        runner.reply = AgentResult(is_error=False, text='{"findings": []}')
-        self.inspect(runner)
-        self.assertIn("Read(~/p/secrets.env.age)", runner.agents[0].denied)
-        self.assertIn("Read(//k/age.txt)", runner.agents[0].denied)
 
     def test_the_judge_runs_on_the_projects_own_model_then_the_global_one(self):
         self.config.settings.claude.models = {"bazras": "global-bazras"}

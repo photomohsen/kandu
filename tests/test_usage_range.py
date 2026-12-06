@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 
 from kandu.config import load_config
+from tests.words import words
 from kandu.dashboard import Api, dispatch
 from kandu.state import StateStore
 
@@ -103,14 +104,14 @@ class UsageTest(unittest.TestCase):
 
 class PageTest(unittest.TestCase):
     def test_the_days_tab_has_the_range_picker_and_its_words_in_both_languages(self):
-        page = (ROOT / "kandu" / "dashboard.html").read_text(encoding="utf-8")
+        page = (ROOT / "kandu" / "classic-new.html").read_text(encoding="utf-8")
         days = page.split('data-panel="days"', 1)[1].split("</section>", 1)[0]
         for part in ('id="usagerange"', 'value="week"', 'value="last7"', 'value="month"', 'value="custom"',
                      'id="usagefrom" type="date" dir="ltr"', 'id="usage"'):
             self.assertIn(part, days)
         for key in ("usage_title", "range_today", "range_week", "range_last7", "range_month", "range_custom",
                     "kandu_itself", "usage_sessions", "of_limit", "no_usage"):
-            self.assertEqual(page.count(f'"{key}": '), 2, key)
+            self.assertEqual(sum(key in words()[lang] for lang in ("en", "fa")), 2, key)
         self.assertIn("refreshUsage().catch", page.split("async function refreshDays()", 1)[1][:200])
 
 

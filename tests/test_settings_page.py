@@ -1,5 +1,4 @@
-"""The Settings page (#46): the projects as a list, each opening its settings in a pop-up that changes only on Save,
-and beside them the usage limits, the machines and Kandu's own switches and pace. The page's own functions run in node
+"""A project's settings pop-up (#46), which changes only on Save. The page's own functions run in node
 on the state the API gives; the calls a Save makes go to the real API, as the page sends them."""
 import json
 import os
@@ -9,20 +8,24 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.parse import urlencode
 
+from tests.words import languages_js
 from kandu import rename
 from kandu.config import load_config
 from kandu.dashboard import Api, dispatch
 from kandu.state import StateStore
 from tests import test_tasks_page as tasks
 from tests import test_today as today
-from tests.example_config import copy_kandu_yaml
 from tests.test_today import NODE, QUEUE, ROOT, Page, state
 
-LINES = ("const MODEL_KEYS = ", "const SETTING_GROUPS = ", "const SETTING_LABELS = ", "const SETTING_HINTS = ", "const LIMIT_STEP = ")
-FUNCTIONS = ("settingsProjects", "settingsProjectsHtml", "settingsDraft", "settingsCalls", "mergeOnAsked", "saveStep",
-             "applySettings", "settingsBody", "settingsFoot", "settingControl", "stepper", "limitsHtml", "machinesHtml",
-             "kanduHtml", "runTmpRow", "switchRow", "defaultLookHtml", "kandubanOf", "flightControls", "kandubanControls")
+FIELD_LINES = ("const RULE_KEYS = ", "const BAZRAS_KEYS = ", "const RUN_KEYS = ", "const COMMAND_KEYS = ", "const PLACE_KEYS = ",
+               "const LINE_KEYS = ", "const FIELD_KEYS = ",
+               "const LIST_KEYS = ")
+LINES = ("const MODEL_KEYS = ",) + FIELD_LINES + ("const SETTING_GROUPS = ", "const SETTING_LABELS = ", "const SETTING_HINTS = ")
+FUNCTIONS = ("fieldDraft", "fieldValue", "settingsDraft", "settingsCalls", "mergeOnAsked", "saveStep", "applySettings", "settingsBody",
+             "settingsFoot", "settingControl", "stepper", "kandubanOf", "flightControls",
+             "kandubanControls")
 TOKEN = "secret-token"
 
 
@@ -31,6 +34,14 @@ def row(name, **fields):
             "split_approval": "user", "queen_answers_one_way": False, "priority": 1, "daily_token_limit": 2000000,
             "auto_merge": False, "frozen": False, "model_worker": "", "model_reviewer": "", "model_splitter": "",
             "model_live_check": "", "model_bazras": "",
+            "secrets_from": "~/projects/website/.env", "task_tokens": {"IMAGE_API_KEY": "generating images"},
+            "forbidden": ["migrations/"], "repo_rules": "CI must be green", "queen_rules": "", "reports": [],
+            "inspect_tests": True, "inspect_units": ["website.service"], "inspect_cron": [], "inspect_logs": [],
+            "inspect_checks": [], "inspect_ignore": [], "test": "npm test", "setup_command": "npm ci",
+            "setup_inputs": ["package-lock.json"], "run_local": "", "deploy_command": "", "deploy_mode": "",
+            "deploy_live_url": "", "allowed_tools": [], "machine": "hive-box", "path": "~/kandu-work/website",
+            "run": "clone", "repos": ["acme-org/website"], "board": {"owner": "acme-org", "number": 1}, "family": "acme",
+            "description": "Public website", "multi_user": False,
             "global_models": {"worker": "", "reviewer": "", "splitter": "claude-sonnet-5-5", "live_check": "", "bazras": ""}} | fields
 
 
@@ -51,7 +62,7 @@ def settings_state(**fields):
 class SettingsPageTest(unittest.TestCase, Page):
     def run_js(self, script, lang="en"):
         """Runs the page's own functions in node, with its texts, in `lang`."""
-        prelude = (f"const TEXT = {json.dumps(self.text)};\nlet lang = {json.dumps(lang)};\n"
+        prelude = (languages_js() + f"const TEXT = {json.dumps(self.text)};\nlet lang = {json.dumps(lang)};\n"
                    "let confirming = false, sendingBack = false, flights = {open: [], flown: []};\n"
                    + "".join(self.line(start) for start in today.LINES + tasks.LINES + LINES)
                    + "".join(self.function(name) for name in dict.fromkeys(today.FUNCTIONS + tasks.FUNCTIONS + FUNCTIONS)))
@@ -62,30 +73,6 @@ class SettingsPageTest(unittest.TestCase, Page):
 
     def given(self, s=None):
         return f"const s = {json.dumps(s or settings_state())}; const queue = {json.dumps(QUEUE)};"
-
-    # The list of projects.
-
-    def test_projects_show_as_a_list_in_the_registrys_order_with_their_state_line_and_a_summary(self):
-        found = self.run_js(self.given() + "return settingsProjects(s, queue);")
-        self.assertEqual([(p["name"], p["line"], p["tone"]) for p in found],
-                         [("website", "2 stuck", "red"), ("blog", "Paused", "muted"), ("shop", "1 waits for you", "amber")])
-        self.assertEqual([p["summary"] for p in found],
-                         ["Running · 2 bees at most · merges itself", "Paused · 1 bee at most · waits for you",
-                          "Running · 1 bee at most · frozen"])
-
-    def test_each_project_has_a_button_that_opens_its_settings(self):
-        html = self.run_js(self.given() + "return settingsProjectsHtml(settingsProjects(s, queue));")
-        for name in ("website", "blog", "shop"):
-            self.assertIn(f'data-settings-open="{name}"', html)
-        self.assertEqual(html.count("data-settings-open="), 3)
-        self.assertIn("2 bees at most", html)
-
-    def test_add_a_project_opens_todays_add_flow_from_the_list(self):
-        section = self.page.split('<section data-panel="settings"')[1].split("</section>")[0]
-        self.assertIn('id="addopen"', section)
-        self.assertEqual(self.text["en"]["add_a_project"], "+ Add a project")
-        self.assertIn(f'data-t="add_a_project"', section)
-        self.assertIn('$("addopen").onclick = () => openAdd();', self.page)
 
     # The pop-up.
 
@@ -150,12 +137,59 @@ return {now: {...setEdit.now}, calls: settingsCalls("website", setEdit.was, setE
         self.assertIn('<b class="number">3</b>', html)
         self.assertRegex(html, r'role="switch" aria-checked="false" data-draft="auto_merge"')
 
-    def test_a_pause_set_in_the_config_shows_and_cannot_be_changed(self):
+    def test_a_pause_set_in_the_config_shows_and_can_be_resumed(self):
         html = self.body(row("blog", paused=True, paused_in_config=True))
-        pause = html.split('data-draft="paused"')[0].rsplit("<div", 1)[1] + html.split('data-draft="paused"')[1].split("</div>")[0]
-        self.assertIn("disabled", pause)
+        pause = re.findall(r'<button[^>]*data-draft="paused"[^>]*>', html)
+        self.assertEqual(len(pause), 2)
+        self.assertFalse(any("disabled" in button for button in pause))
         self.assertIn(self.text["en"]["paused_in_config_hint"], html)
-        self.assertNotIn("disabled", self.body(row("blog", paused=True)).split('data-draft="paused"')[1].split(">")[0])
+        self.assertIn(self.text["fa"]["paused_in_config_hint"], self.body(row("blog", paused=True, paused_in_config=True), "fa"))
+        result = self.run_js(f"const r = {json.dumps(row('blog', paused=True, paused_in_config=True))};"
+                             "return settingsCalls('blog', settingsDraft(r), {...settingsDraft(r), paused: false});")
+        self.assertEqual(result, [{"setting": "paused", "path": "/projects/blog/resume"}])
+
+    def test_the_where_it_runs_group_shows_each_field_after_work(self):
+        html = self.body(ROWS[0])
+        at = [html.index(f">{self.text['en'][k]}<") for k in ("set_group_work", "set_group_place", "set_group_merge")]
+        self.assertEqual(at, sorted(at))
+        group = html[at[1]:at[2]]
+        for key in ("machine", "path", "run", "repos", "board", "family", "description"):
+            self.assertIn(f'data-draft="{key}"', group, key)
+            self.assertIn(self.text["en"][f"set_{key}"], group, key)
+        self.assertIn('value="hive-box"', group)
+        self.assertIn('value="acme-org #1"', group)
+        self.assertIn(">acme-org/website</textarea>", group)
+        self.assertIn('data-draft="run" data-value="clone" aria-pressed="true"', group)
+        self.assertIn('data-draft="multi_user"', html[at[0]:at[1]])
+        fa = self.body(ROWS[0], "fa")
+        for key in ("set_group_place", "set_machine", "set_path", "set_run", "set_run_in_place", "set_repos", "set_board",
+                    "set_family", "set_description"):
+            self.assertIn(self.text["fa"][key], fa, key)
+
+    def test_where_it_runs_is_sent_in_one_call_so_a_machine_and_its_path_are_saved_together(self):
+        result = self.popup("""
+typeIn("machine", " studio ");
+typeIn("path", "~/code/website");
+typeIn("board", "acme-org #4");
+press("run", "in-place");
+typeIn("forbidden", "infra/");
+await saveSettings({});
+return {sent};""")
+        fields = {"machine": "studio", "path": "~/code/website", "run": "in-place", "board": {"owner": "acme-org", "number": 4}}
+        self.assertEqual(result["sent"], [
+            {"path": "/projects/website/fields", "form": {"fields": json.dumps(fields, separators=(",", ":"))}},
+            {"path": "/projects/website/fields", "form": {"field": "forbidden", "value": '["infra/"]'}}])
+
+    def test_a_refused_place_keeps_the_pop_up_open_with_what_failed(self):
+        result = self.popup("""
+server = path => path.endsWith("/fields") ? {error: "machine studio did not answer: no route to host"} : true;
+typeIn("machine", "studio");
+typeIn("path", "~/code/website");
+await saveSettings({});
+return sheet();""")
+        self.assertTrue(result["open"])
+        self.assertIn("machine studio did not answer", result["body"])
+        self.assertIn(self.text["en"]["set_machine"], result["body"])
 
     def test_removing_the_project_sits_at_the_bottom_apart_and_marked_as_dangerous(self):
         html = self.body(ROWS[0])
@@ -173,11 +207,84 @@ return {now: {...setEdit.now}, calls: settingsCalls("website", setEdit.was, setE
         self.assertIn('<b class="number">۲</b>', html)
         self.assertIn('dir="ltr"', html.split('data-draft="daily_token_limit"')[0].rsplit("<input", 1)[1])
 
-    def test_the_pop_up_rises_from_the_bottom_on_a_phone_and_is_centred_on_a_wide_screen(self):
-        self.assertRegex(self.page, r'<dialog id="setsheet" class="sheet"')
-        self.assertRegex(self.style, r"dialog\.sheet \{[^}]*width:min\(600px")
-        phone = self.style.split("@media (max-width: 760px) {")[1].split("\n}\n")[0]
-        self.assertRegex(phone, r"dialog\.sheet \{[^}]*margin:auto 0 0")
+
+    def test_the_rules_and_bazras_groups_show_each_field_after_the_models(self):
+        html = self.body(ROWS[0])
+        heads = [self.text["en"][k] for k in ("set_group_models", "set_group_rules", "set_group_bazras")]
+        at = [html.index(f">{h}<") for h in heads]
+        self.assertEqual(at, sorted(at))
+        rules, checks = html[at[1]:at[2]], html[at[2]:]
+        for key in ("secrets_from", "task_tokens", "forbidden", "repo_rules", "queen_rules", "reports"):
+            self.assertIn(f'data-draft="{key}"', rules, key)
+            self.assertIn(self.text["en"][f"set_{key}"], rules, key)
+        for key in ("inspect_tests", "inspect_units", "inspect_cron", "inspect_logs", "inspect_checks", "inspect_ignore"):
+            self.assertIn(f'data-draft="{key}"', checks, key)
+        self.assertIn('value="~/projects/website/.env"', rules)  # the location only
+        self.assertIn(">IMAGE_API_KEY: generating images</textarea>", rules)  # names and what each is for
+        self.assertIn(">migrations/</textarea>", rules)
+        self.assertRegex(checks, r'role="switch" aria-checked="true" data-draft="inspect_tests"')
+        self.assertIn(">website.service</textarea>", checks)
+
+    def test_the_rules_and_bazras_groups_read_in_persian(self):
+        html = self.body(ROWS[0], "fa")
+        for key in ("set_group_rules", "set_group_bazras", "set_secrets_from", "set_task_tokens", "set_inspect_checks"):
+            self.assertIn(self.text["fa"][key], html, key)
+
+    def test_the_tests_deploy_and_tools_group_shows_each_field_after_bazras(self):
+        html = self.body(ROWS[0] | {"deploy_command": "make deploy", "deploy_mode": "preview",
+                                    "allowed_tools": ["Bash(npm install)"]})
+        at = [html.index(f">{self.text['en'][k]}<") for k in ("set_group_bazras", "set_group_run")]
+        self.assertEqual(at, sorted(at))
+        group = html[at[1]:]
+        for key in ("test", "setup_command", "setup_inputs", "run_local", "deploy_command", "deploy_mode",
+                    "deploy_live_url", "allowed_tools"):
+            self.assertIn(f'data-draft="{key}"', group, key)
+            self.assertIn(self.text["en"][f"set_{key}"], group, key)
+        self.assertIn('value="npm test"', group)
+        self.assertIn(">package-lock.json</textarea>", group)
+        self.assertIn('data-draft="deploy_mode" data-value="preview" aria-pressed="true"', group)
+        self.assertLess(group.index('data-draft="deploy_command"'), group.index('data-draft="deploy_mode"'))
+        fa = self.body(ROWS[0], "fa")
+        for key in ("set_group_run", "set_test", "set_deploy_mode", "set_allowed_tools"):
+            self.assertIn(self.text["fa"][key], fa, key)
+
+    def test_a_typed_command_is_sent_trimmed_and_an_empty_one_takes_it_out(self):
+        result = self.popup("""
+typeIn("test", " make check ");
+typeIn("setup_command", "");
+typeIn("allowed_tools", "Bash(make *)\\n");
+await saveSettings({});
+return {sent};""")
+        form = lambda key, value: {"path": "/projects/website/fields", "form": {"field": key, "value": json.dumps(value, separators=(",", ":"))}}
+        self.assertEqual(result["sent"], [form("test", "make check"), form("setup_command", ""),
+                                          form("allowed_tools", ["Bash(make *)"])])
+
+    def test_typed_fields_change_the_draft_and_save_sends_each_alone_in_the_body(self):
+        result = self.popup("""
+typeIn("forbidden", "migrations/\\n infra/ \\n");
+typeIn("task_tokens", "IMAGE_API_KEY: generating images\\nMAPS_KEY: the map");
+typeIn("repo_rules", "CI must be green");  // as it was: nothing to send
+typeIn("inspect_units", "website.service");
+press("inspect_tests");
+const before = [...sent];
+await saveSettings({});
+return {before, sent, open: els.setsheet.open};""")
+        self.assertEqual(result["before"], [])  # nothing is sent before Save
+        form = lambda key, value: {"path": "/projects/website/fields", "form": {"field": key, "value": json.dumps(value, separators=(",", ":"))}}
+        self.assertEqual(result["sent"], [form("task_tokens", {"IMAGE_API_KEY": "generating images", "MAPS_KEY": "the map"}),
+                                          form("forbidden", ["migrations/", "infra/"]), form("inspect_tests", False)])
+        self.assertFalse(result["open"])
+
+    def test_a_refused_field_keeps_the_pop_up_open_with_the_checks_message(self):
+        result = self.popup("""
+server = path => path.endsWith("/fields") ? {error: "website.task_tokens: needs secrets_from, the file they are read from"} : true;
+typeIn("secrets_from", "");
+typeIn("task_tokens", "API_KEY: deploys");
+await saveSettings({});
+return sheet();""")
+        self.assertTrue(result["open"])
+        self.assertIn("needs secrets_from", result["body"])
+        self.assertEqual(self.text["en"]["set_secrets_from"] in result["body"], True)
 
     # Save, Cancel and the calls.
 
@@ -269,16 +376,16 @@ function toast(text) {{ toasts.push(text); }}
 function renderSettings() {{}}
 async function askToken() {{ return false; }}
 async function post() {{ return false; }}
-async function act(button, path) {{
+async function act(button, path, text, form) {{
   if (!token) return false;
-  sent.push(path);
+  sent.push(form ? {{path, form}} : path);
   const answer = server(path);
   if (answer === true) {{ post.failed = null; return {{}}; }}
   if (answer === "lost") {{ token = ""; post.failed = {{error: "a valid token is required"}}; return false; }}
   post.failed = answer;
   return false;
 }}
-const controls = () => [...(els.setbody.innerHTML + els.setfoot.innerHTML).matchAll(/<(?:button|input)\\b[^>]*>/g)].map(([tag]) => {{
+const controls = () => [...(els.setbody.innerHTML + els.setfoot.innerHTML).matchAll(/<(?:button|input|textarea)\\b[^>]*>/g)].map(([tag]) => {{
   const attrs = Object.fromEntries([...tag.matchAll(/([\\w-]+)="([^"]*)"/g)].map(([, k, v]) => [k, v]));
   const dataset = Object.fromEntries(Object.entries(attrs).filter(([k]) => k.startsWith("data-"))
     .map(([k, v]) => [k.slice(5).replace(/-(\\w)/g, (_, c) => c.toUpperCase()), v]));
@@ -290,6 +397,7 @@ const press = (key, value) => {{
   changeDraft(hit);
 }};
 const type = value => {{ const field = controls().find(c => c.dataset.draft === "daily_token_limit"); field.value = value; changeDraft(field); }};
+const typeIn = (key, value) => {{ const field = controls().find(c => c.dataset.draft === key && c.dataset.value === undefined); field.value = value; changeDraft(field); }};
 const typeName = value => {{ const field = controls().find(c => c.dataset.draft === "name"); field.value = value; changeDraft(field); }};
 const sheet = () => ({{open: els.setsheet.open, editing: setEdit !== null, sent: [...sent], toasts: [...toasts], body: els.setbody.innerHTML, foot: els.setfoot.innerHTML}});
 openSettings("website");
@@ -495,99 +603,6 @@ sent.length = 0; server = () => true; await saveSettings({}); return {first, aga
                         "change the name in a call of its own", "project_renamed"):
             self.assertIn(message, self.text["values_fa"], message)
 
-    # Beside the projects.
-
-    def test_the_usage_limits_hold_new_work_with_a_minus_and_a_plus(self):
-        html = self.run_js(self.given() + "return limitsHtml(s);")
-        self.assertIn('data-step-path="/limits?session={n}&amp;week=90" data-step-from="80"', html)
-        self.assertIn('data-step-path="/limits?session=80&amp;week={n}" data-step-from="90"', html)
-        self.assertIn('data-step="5"', html)
-        self.assertIn('data-step-most="100"', html)
-        full = self.run_js(self.given(settings_state(limits={"session": 100, "week": 50})) + "return limitsHtml(s);")
-        self.assertRegex(full, r'data-step="5" data-step-path="/limits\?session=\{n\}[^>]*disabled')
-        self.assertIn(self.text["en"]["limit_session"], html)
-
-    def test_a_stepper_stops_at_its_highest_value(self):
-        self.assertIn("Math.min(Number(button.dataset.stepMost || Infinity)", self.function("changeStep"))
-
-    def test_the_machines_show_their_state_and_add_opens_todays_flow(self):
-        html = self.run_js(self.given() + "return machinesHtml(s);")
-        self.assertIn("hive-box", html)
-        self.assertIn(self.text["en"]["machine_answers"], html)
-        self.assertIn("studio", html)
-        self.assertIn("Not answering since", html)
-        self.assertIn("data-add-machine", html)
-        self.assertIn('if (hit("add-machine")) { openAdd(""); return; }', self.page)
-        self.assertIn("machineOptions(machine)", self.function("openAdd"))
-
-    def test_each_machine_shows_its_run_temporary_folder_and_change_opens_it(self):
-        html = self.run_js(self.given() + "return machinesHtml(s);")
-        self.assertIn('<bdi dir="ltr">~/kandu-tmp</bdi>', html)
-        self.assertIn(self.text["en"]["run_tmp_off"], html)
-        self.assertIn('data-run-tmp="hive-box"', html)
-        self.assertIn('data-run-tmp="studio"', html)
-        self.assertIn('if (hit("run-tmp")) { changeRunTmp(hit("run-tmp")); return; }', self.page)
-        self.assertIn("/run-tmp?", self.function("changeRunTmp"))
-        for key in ("run_tmp", "run_tmp_off", "run_tmp_why", "run_tmp_folder", "run_tmp_saved_on", "run_tmp_saved_off"):
-            self.assertNotEqual(self.text["fa"][key], self.text["en"][key], key)
-
-    def test_kandus_own_switches_and_pace_work_as_today(self):
-        html = self.run_js(self.given() + "return kanduHtml(s);")
-        self.assertIn('role="switch" aria-checked="true" data-switch="/clean-merged?enabled=false"', html)
-        self.assertIn('role="switch" aria-checked="false" data-switch="/drop-blockers?enabled=true"', html)
-        self.assertIn('role="switch" aria-checked="false" data-switch="/requests?enabled=true"', html)
-        self.assertIn("data-backup", html)
-        self.assertIn("Daily at 03:00", html)
-        for path in ("/parallel?total={n}", "/pace?wake_every_minutes={n}", "/pace?max_cycle_minutes={n}"):
-            self.assertIn(f'data-step-path="{path}"', html)
-        self.assertIn('if (hit("switch")) { flipSwitch(hit("switch")); return; }', self.page)
-
-    def test_the_default_look_shows_and_each_choice_saves_it_with_the_token(self):
-        html = self.run_js(self.given(settings_state(default_look="classic")) + "return kanduHtml(s);")
-        self.assertIn(self.text["en"]["default_look"], html)
-        self.assertIn(f'<button type="button" data-switch="/default-look?look=classic" aria-pressed="true">'
-                      f'{self.text["en"]["default_look_classic"]}</button>', html)
-        self.assertIn(f'<button type="button" data-switch="/default-look?look=clean" aria-pressed="false">'
-                      f'{self.text["en"]["default_look_clean"]}</button>', html)
-        clean = self.run_js(self.given(settings_state(default_look="clean")) + "return kanduHtml(s);")
-        self.assertIn('data-switch="/default-look?look=clean" aria-pressed="true"', clean)
-        self.assertIn('data-switch="/default-look?look=classic" aria-pressed="false"', clean)
-        self.assertIn("act(button, button.dataset.switch)", self.function("flipSwitch"))  # act sends the token
-        self.assertIn("s.default_look", self.function("renderSettings"))
-        self.assertEqual((self.text["en"]["default_look_classic"], self.text["en"]["default_look_clean"]),
-                         ("Classic", "Kandu Clean"))
-        fa = self.run_js(self.given(settings_state(default_look="clean")) + "return kanduHtml(s);", "fa")
-        for key in ("default_look", "default_look_hint", "default_look_classic", "default_look_clean"):
-            self.assertIn(key, self.text["fa"], key)
-            self.assertNotEqual(self.text["fa"][key], self.text["en"][key], key)
-        self.assertIn(self.text["fa"]["default_look"], fa)
-
-    def test_the_side_reads_in_persian(self):
-        html = self.run_js(self.given() + "return limitsHtml(s) + machinesHtml(s) + kanduHtml(s);", "fa")
-        for key in ("limits_title", "machines_title", "kandu_itself", "clean_merged", "pace_wake"):
-            self.assertIn(self.text["fa"][key], html, key)
-        self.assertIn("۸۰٪", html)
-
-    def test_the_page_stands_the_list_beside_the_side_and_stacks_them_on_a_phone(self):
-        section = self.page.split('<section data-panel="settings"')[1].split("</section>")[0]
-        for part in ('id="projectsettings"', 'id="limitsettings"', 'id="machinesettings"', 'id="kandusettings"'):
-            self.assertIn(part, section)
-        self.assertRegex(self.style, r"\.settings \{[^}]*flex-wrap:wrap")
-        self.assertRegex(self.style, r"\.settings-main \{[^}]*min-width:0")
-        self.assertRegex(self.style, r"\.settings-side \{[^}]*min-width:0")
-        self.assertRegex(self.style, r'body\[data-page="settings"\] #stats, body\[data-page="settings"\] #asks \{ display:none; \}')
-
-    def test_every_new_word_is_there_in_both_languages(self):
-        for key in ("set_group_work", "set_group_merge", "set_group_queen", "set_running", "set_bees", "set_bees_one",
-                    "set_run_label", "set_split_by", "set_one_way_by", "set_me", "set_the_queen", "set_merge_ask",
-                    "set_merge_yes", "set_merge_no", "set_refused", "set_saved", "set_open", "set_danger",
-                    "projects_title", "add_a_project", "limit_session", "limit_week", "machines_title", "machine_answers",
-                    "machine_silent", "add_machine_short", "kandu_itself", "backup", "switch_drop_blockers",
-                    "switch_requests", "set_name", "set_name_hint"):
-            self.assertIn(key, self.text["en"], key)
-            self.assertIn(key, self.text["fa"], key)
-
-
 class SaveThroughTheApiTest(unittest.TestCase):
     """The calls a Save makes are today's calls: the API takes each, and logs it as today."""
 
@@ -597,7 +612,7 @@ class SaveThroughTheApiTest(unittest.TestCase):
         root = Path(tmp.name)
         local = root / "local"
         local.mkdir()
-        copy_kandu_yaml(local, root / "backups")
+        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         self.store = StateStore(root / "state")
         self.api = Api(load_config(local), self.store, None, root / "logs", TOKEN, timer_on=lambda: True, local_dir=local)
@@ -612,17 +627,33 @@ class SaveThroughTheApiTest(unittest.TestCase):
             "paused": True, "max_parallel_workers": was["max_parallel_workers"] + 1, "priority": was["priority"] + 1,
             "daily_token_limit": 300000, "auto_merge": not was["auto_merge"], "frozen": not was["frozen"],
             "split_approval": "queen", "queen_answers_one_way": not was["queen_answers_one_way"],
-            "model_worker": "claude-haiku-5-5"}
+            "model_worker": "claude-haiku-5-5", "deploy_mode": "preview", "run": "in-place",
+            "description": "The shop's public site"}
+        typed = {"forbidden": "infra/\n\nmigrations/ ", "repo_rules": "Ask first\nalways",
+                 "task_tokens": "IMAGE_API_KEY: images\nMAPS_KEY: the map: and more", "inspect_tests": False,
+                 "inspect_checks": "make check", "test": " make test ", "setup_inputs": "package-lock.json\n.nvmrc",
+                 "run_local": "", "allowed_tools": "Bash(npm install)\nBash(make *)"}  # as the pop-up's fields hold them
         page = Page()
-        script = (page.function("settingsDraft") + page.function("settingsCalls") + page.line("const MODEL_KEYS = ")
-                  + page.line("const SETTING_GROUPS = "))
-        done = subprocess.run([NODE, "-"], input=script + f"console.log(JSON.stringify(settingsCalls('website', settingsDraft({json.dumps(was)}), {json.dumps(now)})));",
+        script = ("".join(page.line(start) for start in ("const MODEL_KEYS = ",) + FIELD_LINES + ("const SETTING_GROUPS = ",))
+                  + "".join(page.function(name) for name in ("fieldDraft", "fieldValue", "settingsDraft", "settingsCalls")))
+        done = subprocess.run([NODE, "-"], input=script + f"console.log(JSON.stringify(settingsCalls('website', settingsDraft({json.dumps(was)}), {{...settingsDraft({json.dumps(was)}), ...{json.dumps(now)}, ...{json.dumps(typed)}}})));",
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
         for call in json.loads(done.stdout):
-            self.assertEqual(dispatch(self.api, "POST", "/api/v1" + call["path"], TOKEN)[0], 200, call)
+            body = urlencode(call["form"]) if "form" in call else ""
+            self.assertEqual(dispatch(self.api, "POST", "/api/v1" + call["path"], TOKEN, body)[0], 200, call)
         after = self.row()
-        self.assertEqual({k: after[k] for k in now}, now)
+        self.assertEqual({k: after[k] for k in now if k not in typed}, {k: v for k, v in now.items() if k not in typed})
+        self.assertEqual({k: after[k] for k in typed},
+                         {"forbidden": ["infra/", "migrations/"], "repo_rules": "Ask first\nalways",
+                          "task_tokens": {"IMAGE_API_KEY": "images", "MAPS_KEY": "the map: and more"},
+                          "inspect_tests": False, "inspect_checks": ["make check"], "test": "make test",
+                          "setup_inputs": ["package-lock.json", ".nvmrc"], "run_local": "",
+                          "allowed_tools": ["Bash(npm install)", "Bash(make *)"]})
+        fields = [e["field"] for e in self.store.events(self.store.today())
+                  if e["type"] in ("project_field_changed", "project_rules_changed", "project_command_changed")]
+        self.assertEqual(fields, ["run", "description", "task_tokens", "forbidden", "repo_rules", "inspect_tests", "inspect_checks", "test",
+                                  "setup_inputs", "run_local", "deploy_mode", "allowed_tools"])
         changed = {e["setting"]: (e["old"], e["new"]) for e in self.store.events(self.store.today())
                    if e["type"] == "project_setting_changed"}
         self.assertEqual(set(changed), {"priority", "daily_token_limit", "auto_merge", "frozen", "split_approval",

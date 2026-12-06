@@ -41,14 +41,28 @@ cd kandu
 git remote rename origin upstream
 git remote set-url --push upstream DISABLED
 gh repo create your-login/kandu-private --private --source=. --remote=origin --push
+bin/install
+```
+
+`bin/install` builds `.venv` and installs `requirements.txt` into it, sets `core.hooksPath` to `.githooks`, and, when there is no config yet, writes a minimal `local/kandu.yaml`, an empty `local/projects.yaml` and `local/.env` with a new dashboard token (readable by you only). It never overwrites a config, token or registry that is there. It installs and starts the dashboard's service only, and prints the dashboard's address; the supervisor and its timers stay off (§8).
+
+It checks `python3`, `git`, `claude` (logged in), `gh` (logged in, with the `project` scope), `tmux` and `systemd` user services with linger. It never installs a system package or logs in by itself: for each one missing it prints one line, `missing ...; run: ...`, with the command that fixes it. Fix them and run `bin/install` again; a second run changes nothing that is already right and says so.
+
+Then open the dashboard (§4). On its first open after `bin/install` it shows the **first-run setup**: give the dashboard token (`KANDU_DASHBOARD_TOKEN` in `local/.env`), confirm the GitHub account read from `gh`, pick the owners Kandu may work in, and choose the default language, the theme and the usage limits; each comes with a recommended value. The page lists what `bin/install` still finds missing, with **Check again**, and does not finish while `claude` or `gh` is not logged in. **Finish and add a project** writes `local/kandu.yaml`, keeping its comments, and opens the "+ Project" form (§5). The setup never shows again; change those answers later in the settings tab. For an advanced setup, run `/kandu-setup` (§3) instead.
+
+Kandu always runs from its own `.venv`, never from the system Python.
+
+**By hand**, if `bin/install` cannot run on your system:
+
+```
 git config core.hooksPath .githooks
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
 
-Kandu always runs from its own `.venv`, never from the system Python.
+then the first setup (§3) and the dashboard (§4).
 
-Check: `git remote -v` shows `upstream` with push `DISABLED`.
+Check: `git remote -v` shows `upstream` with push `DISABLED`, and `.venv/bin/python -m kandu.doctor` shows the venv, linger and the dashboard's service as `ok`.
 
 ## 3. First setup, by conversation
 
@@ -64,11 +78,13 @@ Two answers matter most at the start:
 - **Usage limits.** If you share your subscription with your own sessions, leave a margin, for example 70% for the 5-hour window and 60% for the week.
 - **Permissions.** Without `permissions`, every agent may run any command. To limit them, start from the commented set in `config.example/kandu.example.yaml`.
 
-It writes `local/kandu.yaml`, `local/.env` (with a dashboard token it does not show) and `local/private-words.txt`, the words that must never reach a public repo. All of `local/` is gitignored.
+It writes `local/kandu.yaml`, over the minimal one `bin/install` left, `local/.env` (with a dashboard token it does not show) and `local/private-words.txt`, the words that must never reach a public repo. All of `local/` is gitignored.
 
 Check: `.venv/bin/python -m kandu.config` passes and `.venv/bin/python -m kandu.doctor` shows no `FAIL`.
 
 ## 4. Start the dashboard
+
+`bin/install` already started it. By hand:
 
 ```
 .venv/bin/python -m kandu.timer --dashboard

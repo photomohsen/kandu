@@ -150,10 +150,20 @@ cd kandu
 git remote rename origin upstream
 git remote set-url --push upstream DISABLED
 gh repo create your-login/kandu-private --private --source=. --remote=origin --push
+bin/install
+```
+
+`bin/install` (Linux with `systemd`) builds `.venv`, sets the private guard's hooks, writes a minimal `local/` config with a dashboard token when there is none, and starts the dashboard only, then prints its address. It never installs a system package or logs in: for each missing prerequisite it prints one line with the command that fixes it. Run it again after a fix; it changes nothing that is already right. The supervisor stays off until you turn it on.
+
+By hand, the same is:
+
+```
 git config core.hooksPath .githooks
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
+
+then `/kandu-setup` for the config and `.venv/bin/python -m kandu.timer --dashboard`.
 
 To update: `git fetch upstream && git merge upstream/main`, then `git push origin main`.
 

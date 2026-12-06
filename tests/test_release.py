@@ -129,6 +129,19 @@ class Version(unittest.TestCase):
         self.assertEqual(self.proposed(MIX, MIX_PRS), "1.1.0")
         self.assertEqual(release.STARTING_VERSION, "1.0.0")
 
+    def test_a_kind_label_on_a_pr_with_no_issue_counts(self):
+        bare = pr(12, "Add a calm switch")
+        bare["closingIssuesReferences"]["nodes"] = []
+        bare["labels"]["nodes"].append({"name": "feature"})
+        self.assertEqual(self.proposed(MIX[1:2], {12: bare}), "1.1.0")
+
+    def test_the_last_release_s_own_commits_are_not_changes(self):
+        commits = ["Release 1.0.0: CHANGELOG.md", "Merge pull request #10 from acme-org/release/1.0.0", MIX[0]]
+        _, out, _, _ = run_release(FakeGh(commits, MIX_PRS))
+        self.assertNotIn("Release 1.0.0", out)
+        self.assertNotIn("release/1.0.0", out)
+        self.assertIn("Fix a typo in the dashboard", out)
+
     def test_a_commit_without_a_pr_is_a_patch_change(self):
         self.assertEqual(self.proposed(["Edit the readme by hand"], {}), "1.0.1")
 

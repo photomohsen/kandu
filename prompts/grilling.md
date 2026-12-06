@@ -11,7 +11,7 @@ Interview the user until you both understand the request the same way, working i
    ```
    ❓ **Q1** - **<title>**: <body: why it matters to the user, the choices>
 
-   ➡️ <your recommended answer>
+   ➡️ <your recommended answer, from the project's closest case, as step 3 of `prompts/defining.md` says>
 
    ---
    ```

@@ -8,7 +8,6 @@ from kandu import add
 from kandu.config import load_config
 from kandu.dashboard import Api, dispatch
 from kandu.state import StateStore
-from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "secret-token"
@@ -36,7 +35,7 @@ class Base(unittest.TestCase):
         self.root = Path(tmp.name)
         self.local = self.root / "local"
         self.local.mkdir()
-        copy_kandu_yaml(self.local, self.root / "backups")
+        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", self.local / "kandu.yaml")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", self.local / "projects.yaml")
         self.host = FakeHost()
         runner = mock.patch("kandu.add.Runner")
@@ -169,13 +168,6 @@ class AddProjectTest(Base):
         setup = self.project().setup
         self.assertEqual((setup.command, setup.inputs), ("npm ci", ["package-lock.json", ".nvmrc"]))
 
-    def test_writes_the_identity_of_a_sealed_secrets_file(self):
-        add.add_project(self.fields(secrets_from="~/code/shop/secrets.env.age", secrets_identity="~/.config/age/shop.txt",
-                                    deploy_task=False), self.github, self.local)
-        project = self.project()
-        self.assertEqual((project.secrets_from, project.secrets_identity),
-                         ("~/code/shop/secrets.env.age", "~/.config/age/shop.txt"))
-
     def test_no_setup_is_written_when_it_is_empty(self):
         add.add_project(self.fields(setup="", deploy_task=False), self.github, self.local)
         self.assertIsNone(self.project().setup)
@@ -292,14 +284,14 @@ class ApiTest(Base):
             status, body = self.post("/api/v1/machines?name=desk&ssh=desk&always_on=true")
         self.assertEqual((status, body["reachable"]), (200, False))
         machines = dispatch(self.api, "GET", "/api/v1/state")[1]["machines"]
-        self.assertIn({"name": "desk", "always_on": True, "down_since": None, "run_tmp": False, "run_tmp_dir": None},
+        self.assertIn({"name": "desk", "ssh": "desk", "always_on": True, "down_since": None, "run_tmp": False, "run_tmp_dir": None},
                       machines)
         self.assertEqual(self.api.store.last_event("machine_added")["machine"], "desk")
 
 
 class PageTest(unittest.TestCase):
     def test_the_form_asks_where_kandu_works_with_no_choice_made(self):
-        page = (ROOT / "kandu" / "dashboard.html").read_text(encoding="utf-8")
+        page = (ROOT / "kandu" / "classic-new.html").read_text(encoding="utf-8")
         select = page.split('<select data-f="run">', 1)[1].split("</select>", 1)[0]
         self.assertTrue(select.startswith('<option value="" data-t="run_choose">'))
         self.assertIn('id="addopen"', page.split('data-panel="settings"', 1)[1].split("</section>", 1)[0])

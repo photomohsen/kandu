@@ -5,7 +5,8 @@ reasons Kandu records for a held merge (`merge.merge_waits` and the supervisor),
 """
 import re
 
-from .merge import FAILED, WRONG_BASE
+from . import text, theme as themes
+from .merge import FAILED
 
 YES, CHECK, BLOCKER, DECISION, UNKNOWN = "yes", "check", "blocker", "decision", "unknown"
 CI_FAILING = "CI is failing"
@@ -17,7 +18,7 @@ REASONS_APART = "; "  # how Kandu joins the reasons of one decision
 MERGE_PROBLEMS = ("this head has no review in the local log", "a blocker is open", "an acceptance criterion is not met",
                   "the PR is a draft", "the PR has conflicts", CI_FAILING, "a review thread is open",
                   "a thread was resolved by someone other than its author", "the tests fail on this head",
-                  "main's tests fail", WRONG_BASE,
+                  "main's tests fail",
                   "the tests failed twice on this head: they run again on a new commit or a recorded "
                   "\"test again\" request")
 MERGE_PENDING = re.compile(r"(CI is running|another merge test of this project is running|the project is frozen|companion .+ is open and unreviewed|"
@@ -95,34 +96,10 @@ def settled(reason):
     return from_reasons(holds) if holds else yes()
 
 
-WORDS = {
-    "en": {
-        "on": "Waits on: {}.", "where": "Where: {}", "step": "Next step: {}.",
-        YES: "your yes", DECISION: "your decision", UNKNOWN: "a reason Kandu does not know",
-        "check": "the failing check {}", "checks": "a failing check on the PR", "blocker": "blocker {}, not merged yet",
-        "decision_on": "your decision, as {}",
-        "step_yes": "approve it on the dashboard", "step_ask": "ask Didban about it",
-        "step_log": "open the {} log", "step_check": "open the {} check on the PR",
-        "step_checks": "open the failing checks on the PR", "step_blocker": "approve {} first",
-        "held": "Your yes counts once that is cleared.",
-    },
-    "fa": {
-        "on": "منتظر: {}.", "where": "کجا: {}", "step": "قدم بعدی: {}.",
-        YES: "تأیید تو", DECISION: "تصمیم تو", UNKNOWN: "دلیلی که کندو نمی‌داند",
-        "check": "بررسی ناموفق {}", "checks": "یک بررسی ناموفق روی PR", "blocker": "پیش‌نیاز {} که هنوز ادغام نشده",
-        "decision_on": "تصمیم تو، چون {}",
-        "step_yes": "در داشبورد تأییدش کن", "step_ask": "از دیدبان درباره‌اش بپرس",
-        "step_log": "لاگ {} را باز کن", "step_check": "بررسی {} را روی PR باز کن",
-        "step_checks": "بررسی‌های ناموفق روی PR را باز کن", "step_blocker": "اول {} را تأیید کن",
-        "held": "تأیید تو وقتی حساب می‌شود که این برطرف شود.",
-    },
-}
-
-
-def lines(wait, language, step=True):
+def lines(wait, language, step=True, theme=themes.DEFAULT, local_dir=None):
     """The wait in plain words: what it waits on, where the problem is, and the next step. `step` False leaves the
     step out, when an agent's note already says it."""
-    words = WORDS.get(language, WORDS["en"])
+    words = text.words(language, "waits", theme, local_dir)
     on, where = wait["on"], []
     first = wait["checks"][0] if wait["checks"] else None
     if on == CHECK:

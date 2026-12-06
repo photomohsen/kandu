@@ -1,7 +1,5 @@
 import json
-import os
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +7,7 @@ from unittest import mock
 
 from kandu import doctor, notify, queen, supervisor
 from kandu.config import NOTIFY_EVENTS, ClaudeLimits
-from kandu.notify import MESSAGES, Message, Notifier, NotifyError, Telegram, message_for, notifier_for
+from kandu.notify import Message, Notifier, NotifyError, Telegram, message_for, notifier_for
 from kandu.state import StateStore
 from kandu.usage import Usage, over_limit
 
@@ -40,7 +38,7 @@ class Base(unittest.TestCase):
         self.store.listeners[:] = [Notifier(self.store, self.adapter, events, language).on_event]
 
     def slept(self, reason):
-        self.store.record("supervisor_slept", reason=reason, next_wake=None, resets=None)
+        self.store.record("supervisor_slept", reason=reason, next_wake=None)
 
     def finished(self, outcome):
         self.store.record("task_finished", task=TASK, project="site", outcome=outcome)
@@ -126,41 +124,6 @@ class WhatIsImportantTest(unittest.TestCase):
         self.assertIsNone(self.kind_of("project_checked", project="site", passed=True, detail=""))
         self.assertEqual(self.kind_of("decision", decision="over_budget", reason="", **ON_TASK), "usage_limit")
 
-    def in_berlin(self):
-        with_tz = mock.patch.dict(os.environ, {"TZ": "Europe/Berlin"})
-        with_tz.start()
-        time.tzset()
-        self.addCleanup(time.tzset)
-        self.addCleanup(with_tz.stop)
-
-    def limit_text(self, reason, language="en", resets="2026-11-25T22:59:00+01:00"):
-        event = {"type": "supervisor_slept", "reason": reason, "resets": resets,
-                 "next_wake": "2026-11-22T22:38:14+01:00", "ts": "t"}
-        return notify._render(message_for(event), language)
-
-    def test_a_usage_limit_says_which_one_and_when_it_resets(self):
-        self.in_berlin()
-        text = self.limit_text("weekly usage at 100%, limit 100%")
-        self.assertIn("weekly usage", text)
-        self.assertIn("It resets Wed 25 Nov, 22:59", text)
-        self.assertIn("5-hour usage", self.limit_text("5-hour usage at 91%, limit 90%"))
-        self.assertIn("The queen used up", self.limit_text("the queen reached her daily token limit"))
-
-    def test_with_no_reset_known_it_says_when_kandu_looks_again(self):
-        self.in_berlin()
-        self.assertIn("Kandu checks it again at 22:38", self.limit_text("5-hour usage at 91%, limit 90%", resets=None))
-
-    def test_the_reset_reads_in_persian(self):
-        self.in_berlin()
-        when = self.limit_text("weekly usage at 100%, limit 100%", "fa").splitlines()[-1]
-        self.assertIn("چهارشنبه ۲۵ نوامبر، ساعت ۲۲:۵۹", when)
-        self.assertNotRegex(when, r"[0-9]")
-
-    def test_a_sleep_logged_before_resets_was_kept_still_says_which_limit(self):
-        text = notify._render(message_for({"type": "supervisor_slept", "reason": "weekly usage at 100%, limit 100%",
-                                           "next_wake": None, "ts": "t"}), "en")
-        self.assertEqual(text.splitlines()[-1], "Claude's weekly usage reached the limit set for Kandu, so no new work starts.")
-
     def check(self, detail, ts="2026-10-31T10:00:00+01:00"):
         return message_for({"type": "project_checked", "project": "site", "passed": False, "detail": detail, "ts": ts})
 
@@ -187,7 +150,7 @@ class WhatIsImportantTest(unittest.TestCase):
         self.assertIsNone(self.kind_of("queen_finished", run_id="r", brief="All fine.", backlog=[], by_hand=[]))
 
     def test_every_language_has_every_message(self):
-        self.assertEqual(set(MESSAGES["fa"]), set(MESSAGES["en"]))
+        self.assertEqual(set(notify.messages("fa")), set(notify.messages("en")))
 
 
 class NotifierTest(Base):
@@ -236,12 +199,6 @@ class NotifierTest(Base):
         self.slept("stopped by the user")
         self.assertEqual(len(self.adapter.sent), 2)
 
-    def test_a_change_of_limit_is_news(self):
-        self.slept("5-hour usage at 95%, limit 90%")
-        self.slept("weekly usage at 100%, limit 100%")
-        self.assertEqual(len(self.adapter.sent), 2)
-        self.assertIn("هفتگی", self.adapter.sent[1])
-
     def test_a_project_limit_is_told_once_a_day(self):
         for _ in range(2):
             self.store.record("decision", decision="over_budget", reason="limit", **ON_TASK)
@@ -273,7 +230,8 @@ class NotifierForTest(Base):
     def settings(self, adapter="telegram", language=None):
         telegram = SimpleNamespace(bot_token_env="TOKEN", chat_id_env="CHAT")
         notify_ = SimpleNamespace(adapter=adapter, telegram=telegram, events=["failure"], language=language)
-        return SimpleNamespace(notify=notify_, language="fa", supervisor=SimpleNamespace(queen=True))
+        return SimpleNamespace(notify=notify_, language="fa", supervisor=SimpleNamespace(queen=True),
+                               dashboard=SimpleNamespace(theme="hive"))
 
     def test_off(self):
         self.assertIsNone(notifier_for(self.settings("none"), self.store))
@@ -336,7 +294,7 @@ class SupervisorMainTest(Base):
         with mock.patch("sys.argv", ["supervisor"]), mock.patch.multiple(
                 "kandu.supervisor", StateStore=lambda: self.store, load_config=mock.Mock(), Supervisor=mock.Mock(),
                 open_github=mock.Mock(), Runner=mock.Mock(), _locked_cycle=cycle,
-                notifier_for=lambda settings, store: notifier):
+                notifier_for=lambda settings, store, local=None: notifier):
             supervisor.main()
         return notifier
 
@@ -351,7 +309,7 @@ class SupervisorMainTest(Base):
         with mock.patch("sys.argv", ["supervisor"]), mock.patch.multiple(
                 "kandu.supervisor", StateStore=lambda: self.store, load_config=mock.Mock(), Supervisor=mock.Mock(),
                 open_github=mock.Mock(), Runner=mock.Mock(),
-                _locked_cycle=mock.Mock(side_effect=RuntimeError), notifier_for=lambda settings, store: notifier):
+                _locked_cycle=mock.Mock(side_effect=RuntimeError), notifier_for=lambda settings, store, local=None: notifier):
             with self.assertRaises(RuntimeError):
                 supervisor.main()
         notifier.crashed.assert_called_once()

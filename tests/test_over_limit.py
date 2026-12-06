@@ -5,9 +5,9 @@ from datetime import datetime
 from pathlib import Path
 
 from kandu.config import load_config
+from tests.words import words
 from kandu.dashboard import Api, dispatch
 from kandu.state import StateStore
-from tests.example_config import copy_kandu_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -19,7 +19,7 @@ class Spending(unittest.TestCase):
         self.root = Path(tmp.name)
         local = self.root / "local"
         local.mkdir()
-        copy_kandu_yaml(local, self.root / "backups")
+        shutil.copy(ROOT / "config.example" / "kandu.example.yaml", local / "kandu.yaml")
         shutil.copy(ROOT / "config.example" / "projects.example.yaml", local / "projects.yaml")
         self.store = StateStore(self.root / "state")
         self.api = Api(load_config(local), self.store, None, self.root / "logs", "token", timer_on=lambda: True,
@@ -73,19 +73,19 @@ class ProjectTokensTest(Spending):
 
 class PageTest(unittest.TestCase):
     def setUp(self):
-        self.page = (ROOT / "kandu" / "dashboard.html").read_text(encoding="utf-8")
+        self.page = (ROOT / "kandu" / "classic-new.html").read_text(encoding="utf-8")
 
     def test_the_patch_and_the_card_turn_red(self):
-        self.assertIn('${patch.over ? " over" : ""}" cx=', self.page)  # the meadow's soil
-        self.assertIn("limit: overLimit(s, lane.name)", self.page)  # its group on the Tasks page
-        self.assertIn("${limitBadge(g.limit)}", self.page)
-        self.assertRegex(self.page, r"\.soil\.over \{[^}]*stroke:")  # an outline a pause never draws
-        self.assertIn("const key = JSON.stringify([lang, query, groups", self.page)  # the list redraws when it changes
+        hive = ROOT / "kandu" / "themes" / "hive"  # the Hive theme draws the meadow
+        self.assertIn('${patch.over ? " over" : ""}" cx=', (hive / "overview.js").read_text(encoding="utf-8"))  # the meadow's soil
+        self.assertIn("${limitBadge(overLimit(lastState, project.name))}", self.page)  # its card on the Work tab
+        self.assertRegex((hive / "overview.css").read_text(encoding="utf-8"), r"\.soil\.over \{[^}]*stroke:")  # an outline a pause never draws
+        self.assertIn("const key = JSON.stringify([lang, words, projects, lastState.paused_projects, lastState.over_limit]);", self.page)  # the list redraws when it changes
 
     def test_the_legend_explains_the_red_while_it_shows_in_both_languages(self):
         self.assertIn("lastState?.over_limit", self.page.split("function renderLegend()", 1)[1].split("\n}\n", 1)[0])
         for key in ("over_limit", "over_limit_hint", "legend_over_limit"):
-            self.assertEqual(self.page.count(f'"{key}": '), 2, key)
+            self.assertEqual(sum(key in words()[lang] for lang in ("en", "fa")), 2, key)
 
 
 if __name__ == "__main__":

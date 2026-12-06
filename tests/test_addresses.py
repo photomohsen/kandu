@@ -2,6 +2,7 @@
 import json
 import re
 import subprocess
+import tempfile
 import unittest
 import urllib.error
 import urllib.request
@@ -9,9 +10,9 @@ import urllib.request
 from kandu import dashboard
 from kandu.github import GitHubError
 from tests.test_dashboard import REPO
-from tests.test_looks import NODE, ROOT, Served, browser, browser_env, function, line, profile_folder, read, run_js, words
+from tests.test_looks import NODE, ROOT, Served, browser, function, line, read, run_js, words
 
-PAGES = {"classic": dashboard.CLASSIC_PAGE, "classic-new": dashboard.CLASSIC_NEW_PAGE, "clean": dashboard.PAGE}
+PAGES = {"classic-new": dashboard.CLASSIC_NEW_PAGE}
 OWNER, NAME = REPO.split("/")
 # A tab, and each thing that opens over a tab, as a user would copy them.
 VIEWS = ["/today", "/tasks", "/bazras", "/settings", "/days", "/activity", "/meadow", "/work", "/today/",
@@ -32,7 +33,7 @@ class ServedAddressTest(Served):
                 self.assertEqual((status, kind, body), (200, "text/html; charset=utf-8", page.read_bytes()), f"{look}: {path}")
 
     def test_a_view_opened_with_a_query_is_still_the_page(self):
-        self.assertEqual(self.get("/tasks?from=chat")[2], dashboard.CLASSIC_PAGE.read_bytes())
+        self.assertEqual(self.get("/tasks?from=chat", "kandu-look=classic-new")[2], dashboard.CLASSIC_NEW_PAGE.read_bytes())
 
     def test_the_api_and_an_unknown_address_answer_as_before(self):
         self.assertEqual(json.loads(self.get("/api/v1/days")[2]), {"days": []})
@@ -48,21 +49,21 @@ class AddressScriptTest(unittest.TestCase):
     NAMES = ("viewAddress", "readAddress", "markView", "openAddress")
 
     def test_every_look_has_the_same_addresses(self):
-        clean = read(dashboard.PAGE)
+        classic_new = read(dashboard.CLASSIC_NEW_PAGE)
         for look, path in PAGES.items():
             page = read(path)
             for name in self.NAMES:
-                self.assertEqual(function(page, name), function(clean, name), f"{look}: {name}")
-            self.assertEqual(line(page, "const TAB_ADDRESS = "), line(clean, "const TAB_ADDRESS = "), look)
+                self.assertEqual(function(page, name), function(classic_new, name), f"{look}: {name}")
+            self.assertEqual(line(page, "const TAB_ADDRESS = "), line(classic_new, "const TAB_ADDRESS = "), look)
             self.assertIn('addEventListener("popstate", () => { openAddress(); });', page)
-            self.assertIn("\nopenAddress();\n", page)
+            self.assertRegex(page, r"\n *openAddress\(\);\n")
             for lang in ("en", "fa"):
                 self.assertIn("view_not_found", words(page)[lang], f"{look}: {lang}")
             self.assertNotEqual(words(page)["fa"]["view_not_found"], words(page)["en"]["view_not_found"])
 
     @unittest.skipUnless(NODE, "needs node to run the page's script")
     def test_an_address_reads_back_as_the_view_it_was_written_from(self):
-        page = read(dashboard.CLASSIC_PAGE)
+        page = read(dashboard.CLASSIC_NEW_PAGE)
         seen = run_js(line(page, "const TAB_ADDRESS = ") + function(page, "viewAddress") + function(page, "readAddress") + """
 let tab, shownTask, setEdit, shownRun;
 const views = [["meadow", null, null, null], ["work", "acme-org/website#12", null, null], ["settings", null, {name: "my site"}, null],
@@ -85,8 +86,8 @@ class DesignTest(unittest.TestCase):
     def test_design_says_every_view_has_its_own_address_in_every_look(self):
         section = read(ROOT / "DESIGN.md").split("## 7. Dashboard")[1].split("\n## 8.")[0]
         said = next(each for each in section.splitlines() if each.startswith("- **Addresses:**"))
-        for part in ("Kandu Clean", "Classic", "Classic new", "reload", "Back and Forward", "copied", "task", "project", "run",
-                     "not found", "token", "look and the language"):
+        for part in ("reload", "Back and Forward", "copied", "task", "project", "run",
+                     "not found", "token", "language"):
             self.assertIn(part.lower(), said.lower(), part)
 
 
@@ -112,9 +113,9 @@ class BrowserAddressTest(Served):
         task = f"{REPO}#1"
         plan = {"looks": list(PAGES), "task": task, "project": "website", "run": "r-1",
                 "lost": [f"/tasks/task/{REPO}/999", "/settings/project/gone", "/today/run/r-gone", "/today/flower/1"]}
-        with browser_env() as env, profile_folder() as profile:
+        with tempfile.TemporaryDirectory() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_addresses.js"), browser(), self.base, profile, json.dumps(plan)],
-                                  capture_output=True, text=True, env=env, timeout=200)
+                                  capture_output=True, text=True, timeout=200)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
         self.assertEqual(report["errors"], [])
@@ -138,9 +139,9 @@ class BrowserAddressTest(Served):
             for look, seen in looks.items():
                 self.assertEqual((seen["look"], seen["address"]), (look, address), f"{address} in {look}")
                 self.assertIsNone(seen["note"], f"{address} in {look}")
-        self.assertEqual(report["pasted"][at_task + "/run/r-1"]["clean"]["run"], "r-1")
+        self.assertEqual(report["pasted"][at_task + "/run/r-1"]["classic-new"]["run"], "r-1")
         self.assertEqual(report["pasted"]["/settings/project/website"]["classic-new"]["project"], "website")
-        note = words(read(dashboard.CLASSIC_PAGE))["en"]["view_not_found"]
+        note = words(read(dashboard.CLASSIC_NEW_PAGE))["en"]["view_not_found"]
         for address, seen in report["lost"].items():
             self.assertEqual({k: seen[k] for k in ("address", "tab", "task", "project", "run", "note")},
                              {**view("/today", "today"), "note": note}, address)
