@@ -74,9 +74,9 @@ def _is_news(event, before):
         return event["outcome"] in NEEDS_A_LOOK
     if event["type"] == "project_checked":
         return not event["passed"]
-    if event["type"] == "decision" and event["decision"] == "merge_waits":
+    if event["type"] == "decision" and event["decision"] in ("merge_waits", "start_waits"):
         # A task keeps waiting for the same reason each cycle. She judges that once.
-        return not any(e["type"] == "decision" and e["decision"] == "merge_waits" and e["task"] == event["task"]
+        return not any(e["type"] == "decision" and e["decision"] == event["decision"] and e["task"] == event["task"]
                        and e["reason"] == event["reason"] for e in before)
     return False
 

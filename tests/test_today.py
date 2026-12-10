@@ -116,7 +116,7 @@ class ClassicNewPage(Page):
 @unittest.skipUnless(NODE, "needs node to run the page's script")
 class WaitsForYouTest(unittest.TestCase, ClassicNewPage):
     """What waits for the user, as Classic new's own functions list it (its task sheet reads it)."""
-    LINES = ("const esc = ", "const locale = ", "const t = ", "const num = ", "const bdi = ", "const numberOf = ", "const repoOf = ",
+    LINES = ("const esc = ", "const locale = ", "const t = ", "const num = ", "const faDigits = ", "const bdi = ", "const numberOf = ", "const repoOf = ",
              "const fillIn = ", "const WAIT_ORDER = ")
     FUNCTIONS = ("tr", "statusText", "waitItems")
 
@@ -154,6 +154,15 @@ class WaitsForYouTest(unittest.TestCase, ClassicNewPage):
         self.assertEqual(stuck["line"], "It failed and stopped: the tests time out. Read its log, then send it back.")
         self.assertEqual(stuck["actions"][0]["attrs"], f'data-back-open="{REPO}#9"')  # Blocked: it can go back to work
         self.assertEqual([a["attrs"] for a in items[5]["actions"]], [f'data-review="{REPO}#14"'])  # In review: only open
+
+    def test_a_task_that_waits_to_start_names_the_blocker_it_waits_for(self):
+        waiting = {"state": "fine", "why": "start_waits", "detail": f"blocker {REPO}#2 is not done yet"}
+        script = f"return statusText({json.dumps(waiting)});"
+        self.assertEqual(self.run_js(script),
+                         f"It waits to start: blocker {REPO}#2 is not done yet. It starts by itself once they are done.")
+        persian = self.run_js(script, lang="fa")
+        self.assertIn(f"{REPO}#۲", persian)  # the issue, named in Persian digits
+        self.assertNotIn("is not done yet", persian)
 
     def test_the_queen_asking_to_drop_a_blocker_offers_her_yes(self):
         s = state()

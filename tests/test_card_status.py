@@ -51,6 +51,12 @@ class StatusTest(unittest.TestCase):
         settled = status(review(blockers=1), decision("round_no_commit"), decision("approved", USER_DECIDES))
         self.assertEqual((settled["state"], settled["why"]), ("fine", "waits_for_you"))
 
+    def test_a_task_that_waits_to_start_says_it_waits_for_its_blocker_by_name_until_it_starts(self):
+        waits = status(decision("start_waits", f"blocker {REPO}#2 is not done yet"))
+        self.assertEqual((waits["state"], waits["why"], waits["detail"]),
+                         ("fine", "start_waits", f"blocker {REPO}#2 is not done yet"))
+        self.assertEqual(status(decision("start_waits", "x"), event("task_picked"))["why"], None)
+
     def test_a_merge_held_by_a_fix_is_a_problem_then_stuck(self):
         once = status(review(), decision("merge_waits", "the PR has conflicts; CI is running"))
         self.assertEqual((once["state"], once["why"], once["detail"]), ("problem", "merge_waits", "the PR has conflicts"))

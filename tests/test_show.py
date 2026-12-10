@@ -6,9 +6,11 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from kandu import show
-from kandu.github import GitHubError
+from types import SimpleNamespace
+
+from kandu.github import BoardItem, GitHubError
 from kandu.mirror import Mirror
-from tests.test_mirror import ACCOUNT, REPO, FakeRemote, pr
+from tests.test_mirror import ACCOUNT, BOARD, REPO, FakeRemote, pr
 
 
 class ShowTest(unittest.TestCase):
@@ -89,6 +91,33 @@ class ShowTest(unittest.TestCase):
         self.remote.fail = down
         code, _ = self.run_main("acme/app#42")
         self.assertEqual(code, 1)
+
+    def test_open_lists_the_projects_tasks_not_done_or_parked_from_the_copy(self):
+        def card(number, status, repo=REPO):
+            return BoardItem(repo, number, f"Task {number}", f"https://github.com/{repo}/issues/{number}", status,
+                             ["agent"], "body", item_id=f"card-{number}")
+        self.remote.items = [card(3, "Backlog"), card(4, "In progress"), card(5, "Done"),
+                             card(6, "Technical debt"), card(8, "Ready"), card(9, "Ready", repo="acme/other")]
+        self.mirror.refresh_board(BOARD)
+        calls = len(self.remote.calls)
+        config = SimpleNamespace(projects=[SimpleNamespace(name="app", board=BOARD, repos=[REPO])])
+        out = io.StringIO()
+        with mock.patch.object(show, "load_config", return_value=config), \
+                mock.patch.object(show, "open_github", return_value=self.mirror), redirect_stdout(out):
+            code = show.main(["--open", "app"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue(), "acme/app#3 Backlog: Task 3\nacme/app#4 In progress: Task 4\n"
+                                         "acme/app#8 Ready: Task 8\n")
+        self.assertEqual(len(self.remote.calls), calls)
+
+    def test_open_names_an_unknown_project(self):
+        config = SimpleNamespace(projects=[SimpleNamespace(name="app", board=BOARD, repos=[REPO])])
+        with mock.patch.object(show, "load_config", return_value=config), \
+                mock.patch.object(show, "open_github", return_value=self.mirror), redirect_stdout(io.StringIO()), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = show.main(["--open", "nope"])
+        self.assertEqual(code, 1)
+        self.assertIn("nope", err.getvalue())
 
 
 if __name__ == "__main__":

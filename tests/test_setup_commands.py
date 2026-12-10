@@ -582,6 +582,8 @@ class CommandsTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"^   \d+\. ", setup, re.MULTILINE)), 16)
         self.assertEqual(len(re.findall(r"^   \d+\. ", add, re.MULTILINE)), 24)
         self.assertIn("own model for any role (`models`)", add)
+        for command in (setup, add):
+            self.assertIn("one_task_until_merged", command)
 
     def test_add_never_creates_a_board_unasked(self):
         self.assertIn("only if the user said yes", (COMMANDS / "kandu-add.md").read_text(encoding="utf-8"))

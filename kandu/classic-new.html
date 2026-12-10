@@ -1480,18 +1480,83 @@ async function refreshBazras(force = false) {
       ${look.all_well ? "" : `<span class="spacer"></span><button class="btn small" data-fly="didban" data-focus="${esc(p.name)}" title="${esc(t("bazras_take_hint"))}">${t("bazras_take")}</button>`}</div>
       ${look.all_well ? "" : `<pre class="report" dir="ltr">${esc(look.text)}</pre>`}</div>`).join("");
     const said = p.paused_in_config ? t("project_on_pause") : p.enabled ? t("bazras_daily_at").replace("{at}", num(p.at)) : t("bazras_is_off");
-    const controls = `<span class="spacer"></span><label class="look-head"><input type="checkbox" data-inspect-on="${esc(p.name)}"${p.enabled ? " checked" : ""}> ${t("bazras_on")}</label>
+    const controls = `<span class="spacer"></span><label class="look-head"><input type="checkbox" data-inspect-on="${esc(p.name)}" data-was-on="${p.enabled}"${p.enabled ? " checked" : ""}> ${t("bazras_on")}</label>
       <input type="time" step="60" value="${esc(p.at)}" data-inspect-at="${esc(p.name)}" aria-label="${esc(t("bazras_hour"))}" dir="ltr">
-      <button class="btn small" data-inspect="${esc(p.name)}">${t("save")}</button>`;
+      <button class="btn small" data-inspect="${esc(p.name)}">${t("save")}</button>
+      ${p.enabled ? `<button class="btn small" data-watch-find="${esc(p.name)}" title="${esc(t("bazras_find_again_hint"))}">${t("bazras_find_again")}</button>` : ""}`;
     return `<div class="card pad"><div class="look-head"><h2 class="card-title">${bdi(p.name)}</h2><span class="muted">${esc(said)}</span>${controls}</div>
+      ${watchBox(p.name)}
       ${looks || (p.enabled ? `<div class="empty">${t("bazras_none_yet")}</div>` : "")}</div>`;
   }).join("");
 }
 
+// What a project runs on its machine (its units, crontab lines and logs) is found before Bazras is turned on, and
+// again on Find again, and shown ticked. Nothing is written until Confirm; only ticked items are added to its
+// watch list, and an item already listed stays. A proposal is kept here, with the items the user unticked in its
+// `off`, so the tab's refresh does not lose it nor tick an unticked item again.
+const watchProposals = {};
+const WATCH_KINDS = [["units", "unit", "bazras_watch_unit"], ["cron", "cron", "bazras_watch_cron"], ["logs", "log", "bazras_watch_log"]];
+
+const watchKey = (key, item) => `${key} ${item}`;
+
+// The form a Confirm sends: the hour, then every found item the user has not unticked.
+function watchForm(w) {
+  const off = w.off || [];
+  const form = w.at ? [["at", w.at]] : [];
+  for (const [kind, key] of WATCH_KINDS) for (const item of w[kind] || []) if (!off.includes(watchKey(key, item))) form.push([key, item]);
+  return form;
+}
+
+function tickWatch(input) {
+  const w = watchProposals[input.closest("[data-watch-box]")?.dataset.watchBox];
+  if (!w) return;
+  const key = watchKey(input.dataset.watchItem, input.value);
+  w.off = (w.off || []).filter(each => each !== key).concat(input.checked ? [] : [key]);
+}
+
+function watchBox(name) {
+  const w = watchProposals[name];
+  if (!w) return "";
+  if (w.finding) return `<div class="look"><div class="muted">${esc(t("bazras_watch_finding"))}</div></div>`;
+  const rows = WATCH_KINDS.flatMap(([kind, key, label]) => (w[kind] || []).map(item =>
+    `<li><label><input type="checkbox" data-watch-item="${esc(key)}" value="${esc(item)}"${(w.off || []).includes(watchKey(key, item)) ? "" : " checked"}> ${esc(t(label))}: <code dir="ltr">${esc(item)}</code></label></li>`));
+  const note = w.error ? `<div class="warn" dir="auto">${esc(w.error)}</div>` : "";
+  const said = rows.length ? t(w.on ? "bazras_watch_found_on" : "bazras_watch_found") : t("bazras_watch_none");
+  return `<div class="look" data-watch-box="${esc(name)}">${note}<div class="muted">${esc(said)}</div>
+    ${rows.length ? `<ul class="add-checks">${rows.join("")}</ul>` : ""}
+    <div class="actions"><button class="btn small primary" data-watch-confirm="${esc(name)}">${t(w.on ? "bazras_watch_confirm_on" : "bazras_watch_confirm")}</button>
+    <button class="btn small" data-watch-cancel="${esc(name)}">${t("cancel")}</button></div></div>`;
+}
+
+async function findWatch(name, on, at) {
+  watchProposals[name] = {finding: true, on, at};
+  await refreshBazras(true).catch(() => {});
+  try {
+    const found = await get(`/projects/${encodeURIComponent(name)}/watch`);
+    watchProposals[name] = {...found, on, at};
+  } catch (status) {
+    watchProposals[name] = {on, at, units: [], cron: [], logs: [], error: t("bazras_watch_failed")};
+  }
+  await refreshBazras(true).catch(() => {});
+}
+
+async function confirmWatch(button) {
+  const name = button.dataset.watchConfirm, w = watchProposals[name] || {};
+  const form = watchForm(w);
+  if (await act(button, `/projects/${encodeURIComponent(name)}/watch`, undefined, form)) {
+    const added = form.filter(([key]) => key !== "at").length;
+    delete watchProposals[name];
+    toast(t(w.on ? "bazras_saved_on" : "bazras_watch_added").replace("{project}", name).replace("{at}", num(w.at || "")).replace("{count}", num(added)));
+    await refreshBazras(true).catch(() => {});
+  }
+}
+
 async function saveInspect(button) {
   const name = button.dataset.inspect, box = $("bazrasreports");
-  const on = box.querySelector(`[data-inspect-on="${CSS.escape(name)}"]`).checked;
+  const switched = box.querySelector(`[data-inspect-on="${CSS.escape(name)}"]`);
+  const on = switched.checked;
   const at = box.querySelector(`[data-inspect-at="${CSS.escape(name)}"]`).value;
+  if (on && switched.dataset.wasOn !== "true") { await findWatch(name, true, at); return; }  // turned on: confirm what it watches first
   if (await act(button, `/projects/${encodeURIComponent(name)}/inspect?enabled=${on}${at ? `&at=${encodeURIComponent(at)}` : ""}`)) {
     toast(t(on ? "bazras_saved_on" : "bazras_saved_off").replace("{project}", name).replace("{at}", num(at)));
     await refreshBazras(true).catch(() => {});
@@ -1786,7 +1851,7 @@ const PLACE_KEYS = ["machine", "path", "run", "repos", "board", "family", "descr
 const LINE_KEYS = ["machine", "path", "board", "family", "description"];
 const FIELD_KEYS = [...PLACE_KEYS, ...RULE_KEYS, ...BAZRAS_KEYS, ...RUN_KEYS];
 const LIST_KEYS = ["repos", "forbidden", "reports", "inspect_units", "inspect_cron", "inspect_logs", "inspect_checks", "inspect_ignore", "setup_inputs", "allowed_tools"];
-const SETTING_GROUPS = [["set_group_work", ["paused", "max_parallel_workers", "priority", "daily_token_limit", "multi_user"]], ["set_group_place", PLACE_KEYS], ["set_group_merge", ["auto_merge", "frozen", "watch_main"]], ["set_group_queen", ["split_approval", "queen_answers_one_way"]], ["set_group_models", MODEL_KEYS], ["set_group_rules", RULE_KEYS], ["set_group_bazras", BAZRAS_KEYS], ["set_group_run", RUN_KEYS]];
+const SETTING_GROUPS = [["set_group_work", ["paused", "max_parallel_workers", "priority", "daily_token_limit", "multi_user"]], ["set_group_place", PLACE_KEYS], ["set_group_merge", ["auto_merge", "one_task_until_merged", "frozen", "watch_main"]], ["set_group_queen", ["split_approval", "queen_answers_one_way"]], ["set_group_models", MODEL_KEYS], ["set_group_rules", RULE_KEYS], ["set_group_bazras", BAZRAS_KEYS], ["set_group_run", RUN_KEYS]];
 
 function fieldDraft(key, value) {
   if (LIST_KEYS.includes(key)) return (value || []).join("\n");
@@ -1858,8 +1923,8 @@ async function applySettings(name, edit, send) {
   return edit.refused;
 }
 
-const SETTING_LABELS = {name: "set_name", paused: "set_run_label", max_parallel_workers: "setting_workers", priority: "setting_priority", daily_token_limit: "setting_tokens", auto_merge: "setting_auto_merge", frozen: "setting_frozen", split_approval: "set_split_by", queen_answers_one_way: "set_one_way_by", watch_main: "set_watch_main", multi_user: "set_multi_user", model_worker: "set_model_worker", model_reviewer: "set_model_reviewer", model_splitter: "set_model_splitter", model_live_check: "set_model_live_check", model_bazras: "set_model_bazras", ...Object.fromEntries(FIELD_KEYS.map(key => [key, `set_${key}`]))};
-const SETTING_HINTS = {name: "set_name_hint", max_parallel_workers: "setting_workers_hint", priority: "setting_priority_hint", daily_token_limit: "setting_tokens_hint", auto_merge: "mode_auto_hint", frozen: "mode_frozen_hint", watch_main: "set_watch_main_hint", multi_user: "set_multi_user_hint", ...Object.fromEntries(FIELD_KEYS.map(key => [key, `set_${key}_hint`]))};
+const SETTING_LABELS = {name: "set_name", paused: "set_run_label", max_parallel_workers: "setting_workers", priority: "setting_priority", daily_token_limit: "setting_tokens", auto_merge: "setting_auto_merge", frozen: "setting_frozen", split_approval: "set_split_by", queen_answers_one_way: "set_one_way_by", watch_main: "set_watch_main", multi_user: "set_multi_user", one_task_until_merged: "set_one_task_until_merged", model_worker: "set_model_worker", model_reviewer: "set_model_reviewer", model_splitter: "set_model_splitter", model_live_check: "set_model_live_check", model_bazras: "set_model_bazras", ...Object.fromEntries(FIELD_KEYS.map(key => [key, `set_${key}`]))};
+const SETTING_HINTS = {name: "set_name_hint", max_parallel_workers: "setting_workers_hint", priority: "setting_priority_hint", daily_token_limit: "setting_tokens_hint", auto_merge: "mode_auto_hint", frozen: "mode_frozen_hint", watch_main: "set_watch_main_hint", multi_user: "set_multi_user_hint", one_task_until_merged: "set_one_task_until_merged_hint", ...Object.fromEntries(FIELD_KEYS.map(key => [key, `set_${key}_hint`]))};
 
 // One setting's control, drawn from the draft. Resuming a project paused in its config takes that pause out of it.
 function settingControl(key, row, now) {
@@ -2621,6 +2686,9 @@ document.addEventListener("click", e => {
   if (hit("set-cancel")) { $("setsheet").close(); return; }
   if (hit("fly")) { openFlight(hit("fly")); return; }
   if (hit("inspect")) { saveInspect(hit("inspect")); return; }
+  if (hit("watch-find")) { const name = hit("watch-find").dataset.watchFind; findWatch(name, false, $("bazrasreports").querySelector(`[data-inspect-at="${CSS.escape(name)}"]`)?.value || ""); return; }
+  if (hit("watch-confirm")) { confirmWatch(hit("watch-confirm")); return; }
+  if (hit("watch-cancel")) { delete watchProposals[hit("watch-cancel").dataset.watchCancel]; refreshBazras(true).catch(() => {}); return; }
   if (hit("remove")) { removeProject(hit("remove")); return; }
   if (hit("archive")) { archiveProject(hit("archive")); return; }
   if (hit("restore")) { restoreProject(hit("restore")); return; }
@@ -2669,6 +2737,7 @@ document.addEventListener("change", e => {
   if (e.target.matches?.("[data-weekly-pace]")) changeWeeklyPace(e.target);
   if (e.target.matches?.("[data-reference-copy]")) changeReferenceCopy(e.target);
   if (e.target.matches?.("[data-install], [data-install-owner]")) installChanged(e.target);
+  if (e.target.matches?.("[data-watch-item]")) tickWatch(e.target);
 });
 document.addEventListener("toggle", e => {
   const asked = e.target.dataset?.request;

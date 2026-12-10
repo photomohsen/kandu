@@ -20,18 +20,18 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import (add, archive, backup, base, bazras, clean, firstrun, flights, ghlimit, ghmeter, mainred, merge, queen, questions, remove, rename, review, sessions, split,
-               tasks, text, theme, timer, tries, upstream, version, waits)
+               tasks, text, theme, timer, tries, upstream, version, waits, watchlist)
 from .config import (DEFAULT_LOCAL_DIR, INSTALL_SETTINGS, NOTIFY_EVENTS, PACE_SETTINGS, PROJECT_FIELDS, PROJECT_MODEL_ROLES, REGISTRY_SETTINGS,
                      RESTART_SETTINGS, RULE_FIELDS, COMMAND_FIELDS, PLACE_FIELDS, install_setting_values, set_install_settings, project_field_values,
                      resume_in_config, set_project_fields, set_first_run, FIRST_RUN_LIMITS,
-                     TECHNICAL_DEBT, ConfigError, Inspect, MODEL, load_config, set_project_model, set_backup, set_clean_merged, set_drop_blockers, set_weekly_pace, set_reference_copy, set_run_tmp, set_inspect, set_limits, set_pace,
+                     TECHNICAL_DEBT, ConfigError, Inspect, MODEL, load_config, set_project_model, set_backup, set_clean_merged, set_drop_blockers, set_weekly_pace, set_reference_copy, set_run_tmp, set_inspect, add_to_watch_list, set_limits, set_pace,
                      set_notify_events, set_parallel, set_project_values, set_show_requests,
                      set_telegram_buttons)
 from .github import AGENT_LABEL, GitHubError, reachable_owners, task_blockers
 from . import telegram_bot
 from .usage import pace as pace_now
 from .mirror import FRESH_SECONDS, open_github
-from .runner import DEFAULT_LOGS_DIR
+from .runner import DEFAULT_LOGS_DIR, RunnerError
 from .state import PROJECT_SETTINGS, StateStore, is_project_setting
 from .tasks import TaskError
 
@@ -144,7 +144,7 @@ def task_statuses(events):
         elif kind == "user_resumed" or (kind == "queen_decided" and event["action"] in queen.LIMITED):
             seen.update(ended=False, approved=False, waits=0, no_commit=None)
             say("fine")
-        elif kind == "task_picked" and seen["ended"]:
+        elif kind == "task_picked" and (seen["ended"] or seen["status"]["why"] == "start_waits"):
             seen.update(ended=False, waits=0, no_commit=None)
             say("fine")
         elif kind == "loop_stopped":
@@ -178,6 +178,8 @@ def task_statuses(events):
             elif decision in SETTLED and seen["stuck"]:
                 seen["no_commit"] = None  # Kandu took the PR as it is, so the round that pushed nothing is behind it
                 settled(reason)
+            elif decision == "start_waits":
+                say("fine", "start_waits", reason)
             elif decision == "merge_waits":
                 reasons = reason.split(REASONS_APART)
                 problems = [r for r in reasons if r in MERGE_PROBLEMS]
@@ -647,8 +649,36 @@ class Api:
         self.store.record("inspect_changed", project=project.name, enabled=project.inspect.enabled, at=project.inspect.at)
         return {"enabled": project.inspect.enabled, "at": project.inspect.at or self.config.settings.bazras.at}
 
+    def find_watch(self, query, name):
+        """What the project runs on its machine that its watch list does not hold yet: its units, crontab lines and
+        logs. Only reads, there and here; nothing is written until the user confirms."""
+        project = self._project(name)
+        try:
+            found = watchlist.propose(self.config, project)
+        except RunnerError as e:
+            raise ApiError(502, f"{project.machine} could not be read: {e}") from None
+        return {**found.items(), "enabled": bool(project.inspect and project.inspect.enabled)}
+
+    def confirm_watch(self, query, name):
+        """The user's confirm: turns Bazras on (or keeps it on) at its hour, and adds the ticked items to the
+        project's watch list. An item already listed stays; none is taken out."""
+        project = self._project(name)
+        at = query.get("at", [None])[0] or None
+        items = {kind: [v for v in query.get(key, []) if v.strip()]
+                 for kind, key in (("units", "unit"), ("cron", "cron"), ("logs", "log"))}
+        try:
+            lists = add_to_watch_list(project.name, items, True, at, self.local_dir)
+        except ConfigError as e:
+            raise ApiError(400, e.problems[0]) from None
+        project.inspect = project.inspect or Inspect()
+        project.inspect.enabled, project.inspect.at = True, at or project.inspect.at
+        for kind, value in lists.items():
+            setattr(project.inspect, kind, value)
+        self.store.record("inspect_changed", project=project.name, enabled=True, at=project.inspect.at)
+        return {"enabled": True, "at": project.inspect.at or self.config.settings.bazras.at, **lists}
+
     def _paused(self):
-        active = {p.name for p in self.config.projects}  # an archived project stays paused in the state, unseen
+        active ={p.name for p in self.config.projects}  # an archived project stays paused in the state, unseen
         return (self.store.paused_projects() & active) | {p.name for p in self.config.projects if p.paused}
 
     def _queen_report(self):
@@ -1762,8 +1792,8 @@ class Api:
 
         `split_approval` and `queen_answers_one_way` are kept in Kandu's state, where they win over the registry;
         proposals already accepted and splits already made stay as they are. `priority`, `daily_token_limit`,
-        `auto_merge` and `frozen` are written in its entry in `projects.yaml`, and the next cycle uses them. Nothing
-        is changed if any value is wrong.
+        `auto_merge`, `frozen`, `multi_user` and `one_task_until_merged` are written in its entry in `projects.yaml`,
+        and the next cycle uses them. Nothing is changed if any value is wrong.
 
         `model_ROLE` names the model ROLE runs on for this project, in its entry's `models`; `model_ROLE=global`
         takes it out, so the role runs on `claude.models` again. The next run uses it; a run at work keeps its model.
@@ -1939,6 +1969,8 @@ ROUTES = [
     ("POST", "/projects/{name}/pause", Api.pause_project),
     ("POST", "/projects/{name}/resume", Api.resume_project),
     ("POST", "/projects/{name}/inspect", Api.change_inspect),
+    ("GET", "/projects/{name}/watch", Api.find_watch),
+    ("POST", "/projects/{name}/watch", Api.confirm_watch),
     ("POST", "/projects/{name}/settings", Api.change_project_settings),
     ("POST", "/projects/{name}/fields", Api.change_project_field),
     ("POST", "/projects/{name}/remove", Api.remove_project),

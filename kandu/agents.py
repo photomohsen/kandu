@@ -246,7 +246,8 @@ def worker_prompt(project, repo, number, branch, run_id, findings=None, pr=None,
     if open_blockers:
         parts += ["## Blockers not merged yet",
                   f"This task is blocked by {', '.join(open_blockers)}, whose work may still be in an open PR. "
-                  "Build it now anyway, on the default branch: your PR merges only after theirs. Do not merge their "
+                  "A blocker holds a task's start, but this one came after its work started: keep building on the "
+                  "default branch, and your PR merges only after theirs. Do not merge their "
                   "branches; Kandu does not bring their code into yours unless the two conflict. If the task cannot "
                   "be done without their code, report `blocked`."]
     parts += [reference] if reference else []

@@ -114,6 +114,19 @@ class ApiTest(Base):
         self.assertEqual(changes["frozen"], (False, True))
         self.assertEqual(self.store.project_settings(), {})  # the registry holds them, not the state
 
+    def test_one_task_until_merged_is_off_and_a_change_is_written_to_the_entry_and_logged(self):
+        self.assertFalse(self.row()["one_task_until_merged"])
+        status, body = self.post("/api/v1/projects/website/settings?one_task_until_merged=true")
+        self.assertEqual((status, body), (200, {"one_task_until_merged": True}))
+        self.assertTrue(self.row()["one_task_until_merged"])
+        self.assertTrue(self.project().one_task_until_merged)
+        self.assertFalse(self.project("internal-tool").one_task_until_merged)
+        self.assertIn("    one_task_until_merged: true", self.registry())
+        change = self.store.last_event("project_setting_changed")
+        self.assertEqual((change["project"], change["setting"], change["old"], change["new"]),
+                         ("website", "one_task_until_merged", False, True))
+        self.assertEqual(self.post("/api/v1/projects/website/settings?one_task_until_merged=yes")[0], 400)
+
     def test_auto_merge_reads_the_supervisors_default_until_the_project_sets_one(self):
         self.assertFalse(self.row("internal-tool")["auto_merge"])
         self.post("/api/v1/projects/internal-tool/settings?auto_merge=true")
@@ -232,6 +245,12 @@ console.log(JSON.stringify([stepper(1, "/parallel?total={n}", "all"), stepper(60
         for part in ("data-default-look", 'id="defaultlook"', "defaultLookHtml", "/default-look"):
             self.assertNotIn(part, self.page, part)
         self.assertNotIn('"default_look', self.page)
+
+    def test_one_task_until_merged_sits_in_the_merge_group_next_to_merges_itself(self):
+        groups = self.page.split("const SETTING_GROUPS = ", 1)[1].split("\n", 1)[0]
+        self.assertIn('["set_group_merge", ["auto_merge", "one_task_until_merged"', groups)
+        for key in ("set_one_task_until_merged", "set_one_task_until_merged_hint"):
+            self.assertEqual(sum(key in words()[lang] for lang in ("en", "fa")), 2, key)
 
     def test_each_project_setting_is_in_its_pop_up_and_kandus_pace_beside_it(self):
         groups = self.page.split("const SETTING_GROUPS = ", 1)[1].split("\n", 1)[0]

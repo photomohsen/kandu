@@ -2,6 +2,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from kandu import add
@@ -27,6 +28,10 @@ class FakeHost:
     def check(self, command, cwd=None):
         self.commands.append(command)
         return self.looked if command[0] == "sh" else ""
+
+    def run(self, command, cwd=None):  # what runs there for Bazras: nothing, on this machine
+        self.commands.append(command)
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
 
 
 class Base(unittest.TestCase):
@@ -142,7 +147,10 @@ class DetectTest(Base):
         before = [(self.local / n).read_text() for n in ("kandu.yaml", "projects.yaml")]
         add.detect(self.config(), "laptop", "~/code/shop")
         self.assertEqual([(self.local / n).read_text() for n in ("kandu.yaml", "projects.yaml")], before)
-        self.assertEqual([c[0] for c in self.host.commands], ["sh"])
+        self.assertEqual([c[0] for c in self.host.commands][:1], ["sh"])
+        reads = [c for c in self.host.commands[1:] if c == ["crontab", "-l"] or c[0] == "find" and "-delete" not in c
+                 or c[0] == "systemctl" and ("list-units" in c or "show" in c)]
+        self.assertEqual(reads, self.host.commands[1:])  # and what runs there for Bazras is only read
         self.github.assert_not_called()
 
 

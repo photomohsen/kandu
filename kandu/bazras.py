@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import agents
+from . import agents, watchlist
 from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
 from .runner import DEFAULT_LOGS_DIR, READ_TOOLS, Runner, RunnerError, repo_path
 from .state import StateStore
@@ -59,7 +59,7 @@ NEW_LINES = 5000                   # the most a later look reads of what was add
 
 @dataclass
 class Finding:
-    check: str                     # tests, commits, unit, cron, log or check
+    check: str                     # tests, commits, unit, cron, log, check, or unwatched: made in code, never judged
     summary: str                   # written here, from names and counts only: it goes into the report
     detail: str = ""               # output for the judge alone
     kinds: list = field(default_factory=list)  # (error kind, count), most common first: shown in the report, scrubbed
@@ -335,8 +335,35 @@ def look_at_repo(runner, project, repo, now, logs_dir, run_id):
     return findings, mine, cwd
 
 
-def look(runner, project, now, logs_dir, run_id, local_dir=None):
-    """Every check that needs no judgment. Returns the Look and a checkout for the judge, or None."""
+def _reported_file(project, local_dir):
+    return reports_dir(project, local_dir) / "unwatched-reported.json"
+
+
+def unwatched_finding(host, project, local_dir, projects=()):
+    """One finding naming each unit, crontab line and log file the project runs that its watch list does not hold,
+    each named once ever: what was named is kept in its reports' folder. None when nothing new is found."""
+    others = watchlist.other_paths(host, project, projects)
+    new = watchlist.unwatched(watchlist.find(host, project.path, others), project.inspect, host, project.path)
+    path = _reported_file(project.name, local_dir)
+    try:
+        reported = set(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        reported = set()
+    named = [("unit", unit) for unit in new.units] + [("crontab line", text) for text in new.cron] \
+        + [("log", log) for log in new.logs]
+    fresh = [(what, item) for what, item in named if f"{what}:{item}" not in reported]
+    if not fresh:
+        return None
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(json.dumps(sorted(reported | {f"{what}:{item}" for what, item in fresh}), indent=1), encoding="utf-8")
+    return Finding("unwatched", "Not in the watch list yet: " + ", ".join(f"{what} `{item}`" for what, item in fresh)
+                   + ". Add them with Find again in the Bazras tab.")
+
+
+def look(runner, project, now, logs_dir, run_id, local_dir=None, projects=()):
+    """Every check that needs no judgment. Returns the Look and a checkout for the judge, or None.
+
+    `projects` are every registered project: what runs inside another one's path is not this project's."""
     result = Look(project.name)
     if not runner.reachable(project.machine):
         result.trouble.append(f"the machine {project.machine} could not be reached")
@@ -369,6 +396,14 @@ def look(runner, project, now, logs_dir, run_id, local_dir=None):
             result.trouble.append(f"{path}: {e}")
     if local_dir and project.inspect.logs:
         save_offsets(project.name, offsets, local_dir)
+    if local_dir:
+        try:
+            finding = unwatched_finding(host, project, local_dir, projects)
+        except RunnerError as e:
+            result.trouble.append(f"what the project runs: {e}")
+        else:
+            if finding:
+                result.findings.append(finding)  # last, after every finding the judge may see
     return result, cwd
 
 
@@ -388,9 +423,14 @@ def why_not_judge(config, store, project, usage_reader=read_usage):
         return f"usage unknown: {e}"
 
 
+def to_judge(result):
+    """The findings a judge may see: all but the unwatched items, which code alone names and which come last."""
+    return [f for f in result.findings if f.check != "unwatched"]
+
+
 def judge_prompt(project, result, merged, local_dir, today):
     findings = [{"n": n, "check": f.check, "summary": f.summary, "kinds": f.kinds, "output": f.detail}
-                for n, f in enumerate(result.findings, 1)]
+                for n, f in enumerate(to_judge(result), 1)]
     project_brief = Path(local_dir) / "brief" / f"{project.name}.md"
     parts = [(agents.PROMPTS_DIR / "bazras.md").read_text(encoding="utf-8"), "## This look",
              f"- Project: {project.name}", f"- Repos: {', '.join(project.repos)}", f"- Today: {today}",
@@ -449,7 +489,7 @@ def judge(config, store, runner, project, result, cwd, run_id, local_dir, now, u
         result.skipped = "the judgment run ended with an error" if agent.is_error else "the judgment run was cut off"
         return
     try:
-        result.judged = parse_judgment(agent.text, len(result.findings))
+        result.judged = parse_judgment(agent.text, len(to_judge(result)))
     except agents.ReplyError as e:
         result.skipped = str(e)
 
@@ -492,7 +532,7 @@ def render(result, date):
                 body = _one_line(judged["task"]["body"])
                 body = body if len(body) <= TASK_BODY_CHARS else body[:TASK_BODY_CHARS].rsplit(" ", 1)[0] + " …"
                 lines.append(f"   - Proposed task: **{_one_line(judged['task']['title'])}**. {body}")
-    if result.findings and result.skipped:
+    if to_judge(result) and result.skipped:
         lines += ["", f"Not judged: {result.skipped}."]
     if result.trouble:
         lines += ["", "Bazras could not check:", *(f"- {t}" for t in result.trouble)]
@@ -575,8 +615,8 @@ def inspect_project(config, store, runner, project, local_dir, logs_dir, now=Non
     store.write_bazras({"project": project.name, "run_id": run_id, "started": now.isoformat(timespec="seconds"),
                         "machine": project.machine})
     try:
-        result, cwd = look(runner, project, now, logs_dir, run_id, local_dir)
-        if result.findings:
+        result, cwd = look(runner, project, now, logs_dir, run_id, local_dir, config.projects)
+        if to_judge(result):
             store.write_bazras({"project": project.name, "run_id": run_id, "machine": project.machine,
                                 "started": now.isoformat(timespec="seconds"), "judging": True})
             judge(config, store, runner, project, result, cwd, run_id, local_dir, now, usage_reader)

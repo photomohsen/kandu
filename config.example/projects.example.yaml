@@ -37,6 +37,8 @@ projects:
     forbidden: ["migrations/", "src/payments/"]
     repo_rules: "CI must be green before merge"
     auto_merge: false                  # overrides supervisor.auto_merge for this project
+    one_task_until_merged: false       # true: a task in review, or whose merge waits, keeps its worker's place until its
+                                       # PR is merged or closed, so the next task starts on the merged work
     frozen: false                      # true: nothing merges by itself, for example before a release
     split_approval: user               # user | queen: who accepts a split proposal; the dashboard's switch wins.
                                        # Today every proposal waits for the user's yes either way
@@ -44,8 +46,6 @@ projects:
                                        # questions for the user; off, those wait for the user's yes. The dashboard's switch wins
     watch_main: false                  # true: when a PR's tests fail, test main; two failures on one commit hold the project's
                                        # merges and new work, and open one fix task. The dashboard's switch wins
-    start_after_blockers: false        # true: a task starts only once every task it is blocked by is closed, so a chain
-                                       # is built one after the other. Off: a blocker holds only the merge
     multi_user: false                  # true: several people share this board, each with a Kandu of their own; this
                                        # install works only the tasks assigned to its github.account. Off: assignees do not matter
     pr_test_output: ""                 # a team repo that wants the test run in each PR: "Local test output". Kandu fills that
@@ -57,7 +57,8 @@ projects:
     reports: [docs/LESSONS.md]         # the project's own reports for Kandu, on its machine; Didban reads their newest
                                        # lines with its brief, read-only (relative paths start at `path`)
     inspect:                           # optional; Bazras's daily read-only look, for a live project (DESIGN §5)
-      enabled: false                   # off by default; turn it on here or in the dashboard's Bazras tab
+      enabled: false                   # off by default; turn it on here or in the dashboard's Bazras tab, which first
+                                       # proposes the units, cron lines and logs the project runs, to add on your confirm
       at: "07:00"                      # its hour on the brain's clock; default bazras.at in kandu.yaml
       tests: true                      # run `test` on the default branch
       units:                           # systemd units on the project's machine; `user:` for a user unit

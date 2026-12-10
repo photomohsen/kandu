@@ -16,10 +16,11 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 
-from . import memory, tasks
+from . import memory, tasks, watchlist
 from .boards import missing_columns
 from .config import (BOARD_COLUMNS, DEFAULT_LOCAL_DIR, RUN_MODES, SSH_REACH, Board, ConfigError, Machine, _set_machine_values,
                      load_config)
@@ -33,7 +34,7 @@ REPO = re.compile(r"[\w.-]+/[\w.-]+")
 # `run` is not here: where a project runs is always the user's choice, never inferred (DESIGN §1B).
 # `auto_merge` is off, as in the template: a project merges by itself only once the user turns it on.
 DEFAULTS = {"priority": 1, "max_parallel_workers": 1, "daily_token_limit": 1000000, "auto_merge": False}
-FLAGS = ("auto_merge", "deploy_task", "test_task")
+FLAGS = ("auto_merge", "deploy_task", "test_task", "inspect")
 
 # Lists what is there, and changes nothing. `$1` is the path, already expanded on that machine.
 LOOK = r'''
@@ -384,10 +385,19 @@ def detect(config, machine, path, repo="", runner=None):
     family_board = next((p.board for p in config.projects if p.family == name and p.board), None)
     proposal = {"machine": machine, "path": path, "repo": repo, "name": name, "family": name, "run": "",
                 "description": "", "test": "", "setup": "", "setup_inputs": "", "run_local": "", "deploy": "", "live_url": "", "secrets_from": "",
-                "repo_rules": "", "forbidden": "", "test_task": False, **DEFAULTS}
+                "repo_rules": "", "forbidden": "", "test_task": False, **DEFAULTS,
+                "inspect": False, "inspect_at": "", "inspect_units": [], "inspect_cron": [], "inspect_logs": []}
     guessed = _guess(path, facts, files, lines) if present else {"warnings": []}
     warnings = guessed.pop("warnings")
     proposal.update(guessed)
+    if present:  # what already runs there: Bazras's watch list, written only if it is turned on (inspect=true)
+        try:
+            others = watchlist.other_paths(host, SimpleNamespace(name="", machine=machine, path=path), config.projects)
+            found = watchlist.find(host, path, others)
+        except RunnerError as e:
+            warnings.append(f"what the project runs on that machine could not be read: {e}")
+        else:
+            proposal.update({f"inspect_{kind}": items for kind, items in found.items().items()})
     proposal["deploy_task"] = not proposal["deploy"]  # no deploy found: a first task can write one
     return {"proposal": proposal, "warnings": warnings, "copy": "present" if present else "will be cloned",
             "board": f"{family_board.owner} #{family_board.number}" if family_board else "a new board"}
@@ -464,8 +474,12 @@ def _entry(fields, board):
     except (TypeError, ValueError):
         raise AddError("priority, max_parallel_workers and daily_token_limit are whole numbers") from None
     entry.update({"forbidden": forbidden, "repo_rules": fields.get("repo_rules", ""),
-                  "auto_merge": bool(fields.get("auto_merge", DEFAULTS["auto_merge"])), "frozen": False,
-                  **numbers, "paused": False})
+                  "auto_merge": bool(fields.get("auto_merge", DEFAULTS["auto_merge"])), "frozen": False, **numbers})
+    if fields.get("inspect"):  # Bazras on, with what was found on its machine, as the user left it
+        entry["inspect"] = {"enabled": True, **({"at": fields["inspect_at"]} if fields.get("inspect_at") else {}),
+                            **{kind: _items(fields.get(f"inspect_{kind}")) for kind in ("units", "cron", "logs")
+                               if _items(fields.get(f"inspect_{kind}"))}}
+    entry["paused"] = False
     return entry
 
 

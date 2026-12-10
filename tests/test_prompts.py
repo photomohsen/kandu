@@ -22,7 +22,37 @@ class TemplatesTest(unittest.TestCase):
                      PROMPTS / "defining.md"):
             text = path.read_text(encoding="utf-8")
             self.assertIn("only a task this one cannot work or merge correctly without", text, path.name)
-            self.assertIn("never a related one", text, path.name)
+            self.assertIn("never a related one otherwise", text, path.name)
+
+    def test_blocked_by_may_name_an_open_task_that_changes_the_same_code_on_the_users_yes(self):
+        for path in (PROMPTS / "templates" / "issue.md", PROMPTS / "didban.md", PROMPTS / "defining.md",
+                     PROMPTS / "to-spec.md", ROOT / "DESIGN.md"):
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("an open task that changes the same code", text, path.name)
+            self.assertIn("the user's yes", text, path.name)
+        self.assertIn("`prompts/to-spec.md`", (ROOT / ".claude" / "commands" / "kandu-to-issue.md").read_text(encoding="utf-8"))
+
+    def test_defining_proposes_a_chain_only_when_the_new_task_changes_the_same_code_as_an_open_one(self):
+        text = (PROMPTS / "defining.md").read_text(encoding="utf-8")
+        check = text.index("list the project's open tasks")
+        self.assertLess(check, text.index("6. Show the final text"))
+        self.assertLess(text.index("3. Refine every task"), text.index("6. Show the final text"))
+        overlap = text[check:text.index("\n", check)]
+        self.assertIn("`.venv/bin/python -m kandu.show --open NAME`", overlap)  # the same read on every run
+        self.assertIn("compare the code the new task will change with the code each of them will change", overlap)
+        self.assertIn("When the new task changes the same files or the same part as one, tell the user which task and why, "
+                      "and propose a chain", overlap)
+        self.assertIn("goes under `Blocked by` only on the user's yes", overlap)
+        self.assertIn("When none overlaps, propose no chain.", overlap)
+        self.assertIn("Finish when every open task is compared", overlap)
+
+    def test_to_issue_names_an_open_task_only_on_a_chain_the_user_said_yes_to(self):
+        text = (PROMPTS / "to-spec.md").read_text(encoding="utf-8")
+        self.assertIn("the map holds the user's yes to a chain with an open task that changes the same code", text)
+        self.assertIn("Only a ✅ chain names an open task: you propose none here.", text)
+
+    def test_the_queen_does_not_guess_overlap(self):
+        self.assertNotIn("same code", (PROMPTS / "queen.md").read_text(encoding="utf-8"))
 
     def test_the_queen_asks_to_drop_only_a_blocker_the_task_does_not_need(self):
         text = (PROMPTS / "queen.md").read_text(encoding="utf-8")

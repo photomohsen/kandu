@@ -255,3 +255,57 @@ class StoppingTest(unittest.TestCase):
         self.assertIn("finish their step, nothing new starts", TEXT["en"]["hint_stop_queen"])
         self.assertNotIn("the running cycle ends", TEXT["en"]["hint_stop_queen"])
         self.assertIn("قدمشان را تمام می‌کنند", TEXT["fa"]["hint_stop_queen"])
+
+
+class BazrasWatchTest(unittest.TestCase):
+    """Turning Bazras on finds what the project runs first; Confirm sends only the items left ticked."""
+
+    def run_tab(self, script):
+        return run_js(js(line(PAGE, "const esc = "), line(PAGE, "const t = "), line(PAGE, "const num = "),
+                         """const calls = []; const CSS = {escape: s => s};
+const fields = {}; const box = {querySelector: q => fields[q]}; const $ = id => box;
+const get = async path => { calls.push(["get", path]); return {units: ["app.service", "worker.service"], cron: ["0 3 * * * backup"], logs: []}; };
+const act = async (button, path, text, form) => { calls.push(["act", path, form || null]); return {}; };
+const toast = () => {}; let refreshed = 0; const refreshBazras = async () => { refreshed++; };
+""", line(PAGE, "const watchProposals = "), line(PAGE, "const WATCH_KINDS = "), line(PAGE, "const watchKey = "),
+                         function(PAGE, "watchForm"), function(PAGE, "tickWatch"), function(PAGE, "watchBox"),
+                         function(PAGE, "findWatch"), function(PAGE, "confirmWatch"), function(PAGE, "saveInspect"), script))
+
+    def switch(self, was_on, on, at):
+        return f"""fields['[data-inspect-on="p"]'] = {{checked: {json.dumps(on)}, dataset: {{wasOn: {json.dumps(was_on)}}}}};
+fields['[data-inspect-at="p"]'] = {{value: {json.dumps(at)}}};
+await saveInspect({{dataset: {{inspect: "p"}}}});
+"""
+
+    @unittest.skipUnless(NODE, "needs node to run the page's script")
+    def test_turning_on_finds_first_and_turning_off_or_a_new_hour_saves_at_once(self):
+        seen = self.run_tab("(async () => {\n" + self.switch("false", True, "07:30") + """const on = calls.splice(0); const proposal = {...watchProposals.p};
+""" + self.switch("true", False, "07:30") + "const off = calls.splice(0);\n" + self.switch("true", True, "09:00") + """const hour = calls.splice(0);
+console.log(JSON.stringify({on, proposal, off, hour}));
+})();""")
+        self.assertEqual(seen["on"], [["get", "/projects/p/watch"]])
+        self.assertEqual(seen["proposal"]["on"], True)
+        self.assertEqual(seen["proposal"]["at"], "07:30")
+        self.assertEqual(seen["off"], [["act", "/projects/p/inspect?enabled=false&at=07%3A30", None]])
+        self.assertEqual(seen["hour"], [["act", "/projects/p/inspect?enabled=true&at=09%3A00", None]])
+
+    @unittest.skipUnless(NODE, "needs node to run the page's script")
+    def test_confirm_sends_the_hour_and_only_the_ticked_items_even_after_the_tab_is_drawn_again(self):
+        seen = self.run_tab("""(async () => {
+await findWatch("p", true, "07:30");
+await findWatch("q", false, "");
+const first = watchBox("p");
+tickWatch({dataset: {watchItem: "unit"}, value: "worker.service", checked: false, closest: () => ({dataset: {watchBox: "p"}})});
+const redrawn = watchBox("p");
+calls.splice(0);
+await confirmWatch({dataset: {watchConfirm: "p"}});
+const sent = calls.splice(0);
+console.log(JSON.stringify({first, redrawn, sent, left: Object.keys(watchProposals), other: watchBox("q")}));
+})();""")
+        ticked = r'value="([^"]+)" checked>'
+        self.assertEqual(re.findall(ticked, seen["first"]), ["app.service", "worker.service", "0 3 * * * backup"])
+        self.assertEqual(re.findall(ticked, seen["redrawn"]), ["app.service", "0 3 * * * backup"])
+        self.assertIn('value="worker.service">', seen["redrawn"])
+        self.assertEqual(seen["sent"], [["act", "/projects/p/watch", [["at", "07:30"], ["unit", "app.service"], ["cron", "0 3 * * * backup"]]]])
+        self.assertEqual(seen["left"], ["q"])
+        self.assertEqual(len(re.findall(ticked, seen["other"])), 3)

@@ -36,7 +36,8 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Repo note** | `KANDU.md` in a project's repo, rendered by `kandu.note`: it says Kandu changes the repo, where its tasks are and how a breakage goes back to Kandu |
 | **Report file** | A file of the project's own, listed under `reports` in the registry, that Didban reads with the brief and never changes |
 | **Bazras** | The inspector bee: a daily, read-only look at a live project's health; its findings go in a private report, never into a task by itself |
-| **Finding** (Bazras) | Something Bazras's code found wrong: a reverted Kandu commit, rework, a failed unit or cron line, new error lines in a log, failing tests or a failing check |
+| **Watch list** (Bazras) | A project's `inspect.units`, `inspect.cron` and `inspect.logs`: what Bazras reads each day. Turning Bazras on, or **Find again**, proposes what the project runs on its machine to add to it; nothing is ever taken out of it but by hand |
+| **Finding** (Bazras) | Something Bazras's code found wrong: a reverted Kandu commit, rework, a failed unit or cron line, new error lines in a log, failing tests or a failing check, or a unit, cron line or log the project runs that its watch list does not hold, named once |
 | **Request** | What the user wants done, in their words, before it is a task; Didban keeps it until its tasks exist |
 | **Spec** | The issue that holds a request of several tasks, or any request defined with `/kandu-to-issue`: its Problem, Solution, Decisions and Out of scope. It is never work: no `agent` label, no card, never sized; each of its tasks names it and takes its Out of scope, and it closes with the last of them |
 | **Decision map** | The short list Didban shows after each round of refining a task: ✅ decided, ❓ asked now, ⏳ waits for another answer, ✂️ out of scope; refining ends when nothing is ❓ or ⏳. Didban saves it with the request after each round |
@@ -56,6 +57,7 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Ready task** | An `agent` task in `Ready` whose blockers are all done |
 | **Slice** | A task that delivers a complete path that can be verified alone |
 | **Blocker** | A review finding that the worker fixes and that stops the merge until it is gone |
+| **Chain** | Tasks ordered by `Blocked by`, each starting once the one before is done: the slices of a group, or a new task the user chained, on their yes, to an open task that changes the same code |
 | **Blocking task** | A task named under another task's `Blocked by`; its merge must come first. Avoid: blocker (that is a review finding), dependency |
 | **Note** | A review finding that does not stop a merge. The splitter sizes it: a `Small`, `two-way` one is fixed in the same PR, and the queen parks any other in `Technical debt` |
 | **Second review** | The last review of a PR: it checks only the items the first review left for the worker, and reports nothing new |
