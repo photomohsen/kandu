@@ -13,16 +13,72 @@ from .flights import Flights
 from .github import GitHubError
 from .mirror import MIRROR_DIR, open_github
 from .state import StateStore
+from .queen import ENDED, all_events
 from .tasks import label_by_hand
+from .timer import start_cycle as start_timer_cycle
 
 DROPPED_SHOWN = 10
 
 
-def sync(config, mirror, store=None, flights=None):
+def ended_unseen(config, mirror, store):
+    """Tasks Kandu worked on whose end is on GitHub but not yet in Kandu's log, each with why: `merged #<PR>` or
+    `closed`. By the copy alone. A paused project's tasks are left out: its cycle would not land them.
+
+    Only a cycle records an end and takes the next step (landing, deploy, the card to Done), so a PR merged by
+    hand while the supervisor sleeps would wait up to its whole wake interval."""
+    paused = store.paused_projects() | {p.name for p in config.projects if getattr(p, "paused", False)}
+    projects = {p.name for p in config.projects} - paused
+    last, woken = {}, set()
+    for event in all_events(store):
+        key = event.get("task")
+        if key is None or event.get("project") not in projects:
+            continue
+        last.setdefault(key, None)
+        if event["type"] == "task_finished":
+            last[key] = event["outcome"]
+        elif event["type"] == "woken_for_end":
+            woken.add((key, event["why"]))
+    found = []
+    for key, outcome in last.items():
+        if outcome in ENDED:
+            continue
+        repo, number = key.rsplit("#", 1)
+        pr = mirror.copied_pr_of(repo, int(number))
+        if pr is not None and pr["state"] == "MERGED":
+            why = f"merged #{pr['number']}"
+        elif mirror.copied_closure(repo, int(number)) is not None:
+            why = "closed"
+        else:
+            continue
+        if (key, why) not in woken:
+            found.append((key, why))
+    return found
+
+
+def wake_for_ends(config, mirror, store, start_cycle=start_timer_cycle):
+    """Starts a cycle now when a task ended on GitHub and Kandu has not recorded it, so it lands the task without
+    waiting for the timer. Each end wakes it once: a cycle that cannot land it is not started again for it.
+
+    Nothing starts while Kandu is stopped. While a cycle runs, nothing is recorded: it may have looked at the task
+    before the end, so the next sync after it starts one. Returns the tasks it woke for."""
+    if store.stop_file.exists():
+        return []
+    found = ended_unseen(config, mirror, store)
+    if not found or not start_cycle():
+        return []
+    projects = {e["task"]: e["project"] for e in all_events(store) if e.get("task") in dict(found)}
+    for key, why in found:
+        store.record("woken_for_end", task=key, project=projects[key], why=why)
+    return [key for key, _ in found]
+
+
+def sync(config, mirror, store=None, flights=None, start_cycle=start_timer_cycle):
     """Reads first, then sends the queue, which wins over what changed on GitHub meanwhile. Returns a line to print.
 
     Once sent, the tasks' free flights that are done close, by the copy alone (`flights.Flights.close_finished`).
     An error there is reported in the line and does not stop the sync.
+
+    After a full read, a task that ended on GitHub without Kandu recording it starts a cycle (`wake_for_ends`).
 
     With a `store`, the first sync that reads everything also gives the open by-hand tasks made before the
     `by-hand` label that label, once: a marker in the state keeps later syncs from doing it again.
@@ -44,6 +100,10 @@ def sync(config, mirror, store=None, flights=None):
     except Exception as e:  # a hung tmux or a flight forgotten meanwhile must not stop the next sync
         closed = []
         lines.append(f"  could not close sessions: {type(e).__name__}")
+    if store is not None and not failed:
+        woke = wake_for_ends(config, mirror, store, start_cycle)
+        if woke:
+            lines.append(f"  started a cycle for what ended on GitHub: {', '.join(woke)}")
     line = f"sync: sent {sent}, waiting {kept}, dropped {dropped}, closed {len(closed)} session(s)"
     return "\n".join([line, *lines, *[f"  could not read {f}" for f in failed]])
 

@@ -961,6 +961,7 @@
   "setting_changed": "یک گزینهٔ کندو تغییر کرد",
   "kandu_restarted": "کندو ری‌استارت شد",
   "wake_requested": "{{queen}} دستی بیدار شد",
+  "woken_for_end": "کاری در گیت‌هاب تمام شد و چرخه زودتر شروع شد",
   "notification_sent": "اعلان فرستاده شد",
   "notification_failed": "اعلان فرستاده نشد",
   "project_resumed": "پروژه ادامه یافت",

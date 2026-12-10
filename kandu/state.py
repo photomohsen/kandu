@@ -87,6 +87,7 @@ EVENT_FIELDS = {
     "requests_shown_changed": ("enabled",),
     "kandu_restarted": (),
     "wake_requested": (),
+    "woken_for_end": TASK_FIELDS + ("why",),  # the sync saw a task end on GitHub and started a cycle, once
     "queen_decided": TASK_FIELDS + ("action", "note"),
     "queen_finished": ("run_id", "brief", "backlog", "by_hand", "splits"),
     "queen_held": ("run_id", "brief", "decisions", "backlog", "by_hand", "splits"),  # a stop came while she looked
