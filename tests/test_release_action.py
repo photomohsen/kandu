@@ -240,7 +240,7 @@ class BrowserTest(Base):
         self.base = f"http://127.0.0.1:{server.server_address[1]}"
 
     def drive(self, plan):
-        with tempfile.TemporaryDirectory() as profile:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_release.js"), browser(), self.base, profile, TOKEN,
                                    json.dumps(plan)], capture_output=True, text=True, timeout=170)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

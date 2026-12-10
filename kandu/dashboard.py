@@ -553,18 +553,22 @@ class Api:
         return out
 
     def _open_marks(self, marks):
-        """The log's marks, with «waits for you» kept only on a task that is still open: its card on a board, not
-        in `Done`, its issue not closed. Read from the copy, so it costs GitHub nothing; a reopened task gets its
-        mark back from the log alone. An unreadable copy leaves the log's marks as they are.
+        """The log's marks, with «waits for you» and a problem, error or stop kept only on a task that is still
+        open: its card on a board, not in `Done`, its issue not closed. A closed task needs nothing more, so it is
+        fine. Read from the copy, so it costs GitHub nothing; a reopened task gets its marks back from the log alone.
+        An unreadable copy leaves the log's marks as they are.
         """
-        if not any(mark["yours"] for mark in marks.values()):
+        def needs_open(mark):
+            return mark["yours"] or mark["status"]["state"] != "fine"
+        if not any(needs_open(mark) for mark in marks.values()):
             return marks
         try:
             open_tasks = {f"{i.repo}#{i.number}" for b in self._boards() for i in self.github.board_items(b)
                           if i.status != DONE and not i.closed_at}
         except GitHubError:
             return marks
-        return {task: mark | {"yours": False} if mark["yours"] and task not in open_tasks else mark
+        return {task: mark | {"yours": False, "status": _status("fine") | {"cleaned": None}}
+                if needs_open(mark) and task not in open_tasks else mark
                 for task, mark in marks.items()}
 
     def _waits_for_you(self, marks):

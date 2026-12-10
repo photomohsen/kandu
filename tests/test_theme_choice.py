@@ -181,7 +181,7 @@ class ThemeChosenBrowserTest(Served):
         copy_of_hive(self.root / "local", meadow="site plan")
         status, body = dispatch(self.api, "POST", "/api/v1/settings", test_dashboard.TOKEN, "dashboard.theme=site")
         self.assertEqual(status, 200, body)
-        with tempfile.TemporaryDirectory() as profile:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_theme.js"), browser(), self.base, profile, '["en"]'],
                                   capture_output=True, text=True, timeout=150)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

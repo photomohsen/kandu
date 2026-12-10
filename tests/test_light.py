@@ -17,7 +17,7 @@ class LightTabTest(Served):
     CASES = [{"look": "classic-new", "width": 1280, "height": 900, "mobile": False}]
 
     def test_a_burst_reads_the_state_once_hidden_tabs_wait_the_meadow_stays_and_calm_stops_everything(self):
-        with tempfile.TemporaryDirectory() as profile:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_light.js"), browser(), self.base, profile, json.dumps(self.CASES)],
                                   capture_output=True, text=True, timeout=190)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

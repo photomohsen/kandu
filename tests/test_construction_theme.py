@@ -107,7 +107,7 @@ class ConstructionColorsTest(unittest.TestCase):
 @unittest.skipUnless(NODE and browser(), "needs node and a Chromium to open the page")
 class ConstructionPageTest(Served):
     def drive(self, asked):
-        with tempfile.TemporaryDirectory() as profile:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_theme.js"), browser(), self.base, profile, json.dumps(asked)],
                                   capture_output=True, text=True, timeout=400)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

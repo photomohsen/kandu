@@ -304,7 +304,7 @@ OWN_OVERVIEW = """const OVERVIEW = {
 @unittest.skipUnless(NODE and browser(), "needs node and a Chromium to open the page")
 class ThemeBrowserTest(Served):
     def drive(self, languages):
-        with tempfile.TemporaryDirectory() as profile:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_theme.js"), browser(), self.base, profile, json.dumps(languages)],
                                   capture_output=True, text=True, timeout=150)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

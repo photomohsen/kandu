@@ -80,11 +80,13 @@ const TABS = `[...document.querySelectorAll("button.tab[data-tab]")].map(el => e
     await evaluate(`localStorage.setItem("kandu-language", "${lang}")`);
     if (field) await evaluate(`localStorage.setItem("kandu-field", "${field}")`);
     await send("Page.navigate", {url: base + "/"});
-    let seen = null;
-    for (let i = 0; i < 40; i++) {  // until the overview is drawn
+    let seen = null, before = null;
+    for (let i = 0; i < 40; i++) {  // until the overview is drawn, with the same tasks on two reads in a row
       await sleep(250);
       seen = await evaluate(READ).catch(() => null);
-      if (seen && seen.scene.includes("<svg") && seen.legend) break;
+      const drawn = seen && seen.scene.includes("<svg") && seen.legend;
+      if (drawn && before === seen.tasks) break;
+      before = drawn ? seen.tasks : null;
     }
     if (seen) {
       seen.words = [];

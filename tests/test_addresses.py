@@ -113,7 +113,7 @@ class BrowserAddressTest(Served):
         task = f"{REPO}#1"
         plan = {"looks": list(PAGES), "task": task, "project": "website", "run": "r-1",
                 "lost": [f"/tasks/task/{REPO}/999", "/settings/project/gone", "/today/run/r-gone", "/today/flower/1"]}
-        with tempfile.TemporaryDirectory() as profile:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_addresses.js"), browser(), self.base, profile, json.dumps(plan)],
                                   capture_output=True, text=True, timeout=200)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

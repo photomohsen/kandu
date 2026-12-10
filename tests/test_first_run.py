@@ -198,7 +198,7 @@ class FirstRunBrowserTest(Served):
         self.api.reachable_owners = lambda: REACHABLE
 
     def drive(self, plan):
-        with tempfile.TemporaryDirectory() as profile:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_first_run.js"), browser(), self.base, profile,
                                    json.dumps(plan)], capture_output=True, text=True, timeout=150)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
