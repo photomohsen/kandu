@@ -127,10 +127,15 @@ class Host:
             pass
 
     def run_folder(self, unit):
-        """The run temporary folder of the run in scope `unit`, or None where the machine's option is off."""
+        """The run temporary folder of the run in scope `unit`, or None where the machine's option is off.
+
+        Its name is `kandu-` and the unit's random part, never the whole unit. A program in the run may put a Unix
+        socket under its temporary folder, and a socket path longer than 107 bytes fails. Chrome's socket sits about
+        40 bytes under the folder, so a folder named after a long run id made every browser test fail.
+        """
         if self.run_tmp_dir is None:
             return None
-        return posixpath.join(self.absolute(self.run_tmp_dir), unit)
+        return posixpath.join(self.absolute(self.run_tmp_dir), f"kandu-{unit.rsplit('-', 1)[-1]}")
 
     @staticmethod
     def in_run_folder(command, folder, claude=False):

@@ -1012,6 +1012,13 @@ class RunFolderTest(GitCase):
         self.assertNotEqual(str(setup), self.seen())
         self.assert_had_its_own_folder_now_gone()
 
+    def test_the_folder_name_stays_short_however_long_the_run_id(self):
+        # A Unix socket path fails past 107 bytes, and Chrome puts its socket about 40 bytes under TMPDIR.
+        self.use()
+        self.assertEqual(self.runner.run_command(self.project(), str(self.home), SEE_TMP, "r-20261210154453-1592b3" * 3), 0)
+        self.assertRegex(Path(self.seen()).name, r"^kandu-[0-9a-f]{8}$")
+        self.assert_had_its_own_folder_now_gone()
+
     def test_a_deploy_gets_no_run_folder(self):
         self.use()
         self.assertEqual(self.runner.run_command(self.project(), str(self.home), SEE_TMP, "run-d", scoped=False), 0)
