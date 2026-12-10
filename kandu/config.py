@@ -259,6 +259,7 @@ class Project:
     split_approval: str = "user"     # who accepts this project's split proposals (SPLIT_APPROVALS)
     queen_answers_one_way: bool = False   # the queen's yes to a head answers its one-way door and its questions
     watch_main: bool = False         # test `main` when a PR's tests fail; two failures on one commit hold the project
+    start_after_blockers: bool = False  # a task starts only once the tasks it is blocked by are closed, not only merges after
     multi_user: bool = False         # several people share the board, each with a Kandu of their own: this install
                                      # sees only the cards assigned to its `github.account`; off, assignees do not matter
     # A team repo's own rule on PRs (DESIGN §4): the heading of a PR body section Kandu fills with the tail of its own run of `test` on the pushed branch, such as

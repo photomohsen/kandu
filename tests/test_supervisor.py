@@ -909,6 +909,15 @@ class SelectionTest(Base):
         self.github.open_issues.add((REPO, 2))
         self.assertEqual(self.keys(), [f"{REPO}#1"])
 
+    def test_with_start_after_blockers_a_ready_task_waits_for_its_open_blocker(self):
+        self.config.projects[0].start_after_blockers = True
+        self.github.add(1, body="## Blocked by\n#2\n")
+        self.github.add(3, "In review", body="## Blocked by\n#2\n")
+        self.github.open_issues.add((REPO, 2))
+        self.assertEqual([t.key for t in self.sup._read_tasks()], [f"{REPO}#3"])  # a review it already has goes on
+        self.github.open_issues.discard((REPO, 2))
+        self.assertEqual(sorted(t.key for t in self.sup._read_tasks()), [f"{REPO}#1", f"{REPO}#3"])
+
     def test_reviews_take_no_workers_place(self):
         self.config.settings.supervisor.max_parallel_workers = 1
         self.github.add(1, "Ready")
@@ -1637,6 +1646,26 @@ class QueenPacesTest(Base):
 
     def test_she_may_release_a_task_whose_blocker_is_open(self):
         self.github.add(1, "Backlog")
+        self.github.add(2, "Backlog", body="## Blocked by\n#1\n")
+        self.store.record("task_sized", task=f"{REPO}#2", project="website", run_id="r", size="Small", files=1,
+                          door="two-way", criteria=1, slices=0)
+        refused, released = self.new_supervisor()._carry_out([self.release(2)], [])
+        self.assertEqual((refused, released), ([], [f"{REPO}#2"]))
+
+    def test_with_start_after_blockers_she_cannot_release_a_task_whose_blocker_is_open(self):
+        self.config.projects[0].start_after_blockers = True
+        self.github.add(1, "In review")
+        self.github.add(2, "Backlog", body="## Blocked by\n#1\n")
+        self.store.record("task_sized", task=f"{REPO}#2", project="website", run_id="r", size="Small", files=1,
+                          door="two-way", criteria=1, slices=0)
+        sup = self.new_supervisor()
+        self.assertEqual(sup._startable(list(sup._board_items())), [])
+        refused, released = sup._carry_out([self.release(2)], [])
+        self.assertEqual(released, [])
+        self.assertIn(f"starts only after {REPO}#1", refused[0])
+
+    def test_with_start_after_blockers_she_may_release_it_once_the_blocker_is_closed(self):
+        self.config.projects[0].start_after_blockers = True
         self.github.add(2, "Backlog", body="## Blocked by\n#1\n")
         self.store.record("task_sized", task=f"{REPO}#2", project="website", run_id="r", size="Small", files=1,
                           door="two-way", criteria=1, slices=0)

@@ -299,7 +299,16 @@ class Supervisor:
     def _read_tasks(self):
         specs = tasks.specs(self.store)
         return [task for task in read_tasks(self.config, self.github, self._held_projects())
-                if task.key not in specs]
+                if task.key not in specs
+                and not (task.status == READY and self._waits_to_start(task.project, task.repo, task.number))]
+
+    def _waits_to_start(self, project, repo, number):
+        """The open tasks this one is blocked by, on a project that starts a task only after them
+        (`start_after_blockers`); else none, since a blocker then holds only the merge."""
+        if not project.start_after_blockers:
+            return []
+        issue = self.github.issue_text(repo, number)
+        return open_blockers(self.github, repo, issue, lambda key: tasks.last_slice(self.store, key))
 
     def _sent_on(self):
         """Tasks outside the working columns that the queen sent a worker or a checker to."""
@@ -1905,7 +1914,8 @@ class Supervisor:
         """The Backlog tasks nothing blocks, the splitter has sized and nothing holds."""
         return [(project, item) for project, item in items if item.status == BACKLOG and _can_start(self.github, item)
                 and self.store.last_event("task_sized", task=f"{item.repo}#{item.number}") is not None
-                and split.held(self.store, f"{item.repo}#{item.number}") is None]
+                and split.held(self.store, f"{item.repo}#{item.number}") is None
+                and not self._waits_to_start(project, item.repo, item.number)]
 
     def _waiting(self, items, events):
         """The tasks of a project that wait on something, with the newest reason, so none is forgotten."""
@@ -1955,7 +1965,8 @@ class Supervisor:
                 "tokens_today": self.store.tokens_counted(today, project=project.name),
                 "daily_token_limit": project.daily_token_limit,
                 "max_parallel_workers": project.max_parallel_workers,
-                "at_work": sum(1 for item in ours if _at_work(item, events, self.github)),
+                "at_work": sum(1 for item in ours if _at_work(item, events, self.github)
+                               and not (item.status == READY and self._waits_to_start(project, item.repo, item.number))),
                 "first_in_line": self._first_in_line(project, board, backlog),
                 "waiting": self._waiting(ours, events),
                 "backlog": [{"task": f"{item.repo}#{item.number}", "title": item.title, "priority": item.priority,
@@ -2107,7 +2118,9 @@ class Supervisor:
                     refused.append(f"park of {task}: {why}")
                 continue
             if action == "release":
-                why = "it was already released" if task in released else queen.why_no_release(
+                waits = [] if task in released else self._waits_to_start(project, item.repo, item.number)
+                why = "it was already released" if task in released else (
+                    f"it starts only after {', '.join(waits)}" if waits else None) or queen.why_no_release(
                     item, _can_start(self.github, item), self.store.tokens_counted(today, project=project.name),
                     project.daily_token_limit, split.current_size(self.store, task),
                     self._first_in_line(project, items, backlog, released), split.held(self.store, task))
