@@ -595,7 +595,9 @@ class JobCheckTest(unittest.TestCase):
                   "gh api", "restart", "stop", "start ", "enable", "rm ", "-X", "-d ")
         for rule in call.allowed:
             with self.subTest(rule=rule):
-                self.assertFalse(any(word in rule for word in writes), rule)
+                # Only the command is checked: the folder of Kandu's install is a name, and a branch may hold "close".
+                command = rule.replace(str(didban.REPO_DIR), "")
+                self.assertFalse(any(word in command for word in writes), rule)
         self.assertIn(f"Read(/{didban.REPO_DIR}/local/.env)", call.denied)  # Kandu's secrets, and a project's
         self.assertIn("Read(//etc/website.env)", call.denied)
         self.assertIsNotNone(call.schema)
