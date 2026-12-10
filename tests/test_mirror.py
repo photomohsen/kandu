@@ -201,6 +201,19 @@ class MirrorTest(unittest.TestCase):
         self.assertIsNone(self.mirror.copied_issue_text(REPO, 99))
         self.assertEqual(self.names(), ["read_repo"])
 
+    def test_how_a_task_ended_by_the_copy_alone(self):
+        self.remote.prs = {7: pr(7, state="CLOSED"), 8: pr(8, state="MERGED"), 9: pr(9, issue=4)}
+        self.remote.issues[3] |= {"state": "CLOSED", "stateReason": "COMPLETED", "closedBy": {"repo": REPO, "number": 8}}
+        self.assertIsNone(self.mirror.copied_pr_of(REPO, 3))  # no copy yet, and GitHub is not asked
+        self.assertIsNone(self.mirror.copied_closure(REPO, 3))
+        self.assertEqual(self.remote.calls, [])
+        self.mirror.refresh_repo(REPO)
+        self.assertEqual(self.mirror.copied_pr_of(REPO, 3)["state"], "MERGED")  # the newest PR of the issue's branch
+        self.assertEqual(self.mirror.copied_closure(REPO, 3), {"reason": "COMPLETED", "by": {"repo": REPO, "number": 8}})
+        self.assertIsNone(self.mirror.copied_closure(REPO, 99))
+        self.assertIsNone(self.mirror.copied_pr_of(REPO, 99))
+        self.assertEqual(self.names(), ["read_repo"])
+
     def test_merged_prs_come_from_the_copy(self):
         self.remote.prs = {7: pr(7, state="MERGED"), 8: pr(8, issue=4, state="CLOSED"), 9: pr(9, issue=5)}
         self.assertEqual([p["number"] for p in self.mirror.merged_prs(REPO)], [7])

@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from kandu import agents, merge, notify, queen, questions, review, split, supervisor, tasks
+from kandu import agents, dashboard, merge, notify, queen, questions, review, split, supervisor, tasks
 from kandu.config import Rules, load_config
 from kandu.flights import Flights, task_key
 from kandu.notify import Notifier
@@ -145,6 +145,12 @@ class FakeGitHub:
         if (repo, number) in self.open_issues:
             return None
         return self.closures.get((repo, number), {"reason": "NOT_PLANNED", "by": None})
+
+    def copied_closure(self, repo, number):
+        return self.issue_closure(repo, number)
+
+    def copied_pr_of(self, repo, issue):
+        return self.find_pr(repo, issue)
 
     def close_pr(self, repo, number):
         self.pr(repo, number)["state"] = "CLOSED"
@@ -3817,6 +3823,117 @@ class MergedInAnyColumnTest(Base):
         self.card("Ready", issue_open=False)
         self.cycle()
         self.assertEqual(self.events("card_stuck"), [])
+
+
+class EndedOutsideKanduTest(Base):
+    """A task Kandu does not drive whose PR a person merged, or whose issue was closed, outside Kandu: its end is
+    recorded from the copy, so it asks nothing more. Kandu comments nowhere and moves no card."""
+
+    def setUp(self):
+        super().setUp()
+        self.github.add(1, "Blocked")
+        self.github.open_pr(REPO, 1, SHA1)
+        self.store.record("review_finished", criteria=None, task=KEY, project="website", run_id="r", round=1,
+                          head_sha=SHA1, findings=0, blockers=0, door="two-way", criteria_met=True,
+                          wait_for_user=["Keep the old name?", "Drop the flag?"], user_brief=None)
+        self.store.record("task_finished", task=KEY, project="website", outcome="blocked")
+
+    def closed_by_a_person(self, status="Done"):
+        self.github.open_issues.discard((REPO, 1))
+        self.github.set_status(None, f"https://github.com/{REPO}/issues/1", status)
+
+    def outcome(self):
+        return self.store.last_event("task_finished", task=KEY)["outcome"]
+
+    def test_a_blocked_task_whose_pr_a_person_merged_ends_as_merged_and_asks_nothing(self):
+        self.assertEqual(len(questions.open_questions(self.store)), 2)
+        self.github.prs[(REPO, 1)]["state"] = "MERGED"
+        self.closed_by_a_person()
+        self.cycle()
+        self.assertEqual(self.outcome(), "merged")
+        self.assertEqual(questions.open_questions(self.store), [])
+        self.assertNotIn(KEY, dashboard.flower_marks(self.store))
+        self.assertEqual((self.github.status(1), self.github.issue_comments, self.runner.runs), ("Done", [], []))
+        self.cycle()
+        self.assertEqual(len(self.events("task_finished")), 2)  # its end is recorded once
+
+    def test_an_issue_a_person_closed_ends_the_task_as_issue_closed_and_leaves_the_pr(self):
+        self.closed_by_a_person()
+        self.cycle()
+        self.assertEqual(self.outcome(), "issue_closed")
+        self.assertEqual(questions.open_questions(self.store), [])
+        self.assertEqual(self.github.prs[(REPO, 1)]["state"], "OPEN")
+        self.assertEqual((self.github.status(1), self.github.issue_comments), ("Done", []))
+
+    def test_an_issue_another_merged_pr_completed_ends_the_task_as_replaced(self):
+        self.github.closures[(REPO, 1)] = {"reason": "COMPLETED", "by": {"repo": REPO, "number": 9, "merged": True}}
+        self.closed_by_a_person(status="Blocked")
+        self.cycle()
+        self.assertEqual(self.outcome(), "replaced")
+        self.assertEqual((self.github.prs[(REPO, 1)]["state"], self.github.status(1)), ("OPEN", "Blocked"))
+        self.assertEqual(self.github.issue_comments, [])
+
+    def test_an_open_task_still_blocked_is_left_as_it_is(self):
+        self.cycle()
+        self.assertEqual(self.outcome(), "blocked")
+        self.assertEqual(len(questions.open_questions(self.store)), 2)
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertEqual(len(self.events("task_finished")), 1)
+
+    def ended_elsewhere(self):
+        return [e for e in self.events("decision") if e["decision"] == "ended_elsewhere"]
+
+    def test_a_paused_projects_merged_task_is_left_alone(self):
+        self.store.pause_project("website")
+        self.github.prs[(REPO, 1)]["state"] = "MERGED"
+        self.closed_by_a_person()
+        self.cycle()
+        self.assertEqual(self.outcome(), "blocked")
+        self.assertEqual(self.ended_elsewhere(), [])
+
+    def test_a_merged_pr_on_an_in_review_card_whose_landing_has_not_run_stays_open(self):
+        self.github.set_status(None, f"https://github.com/{REPO}/issues/1", "In review")
+        self.github.prs[(REPO, 1)]["state"] = "MERGED"
+        self.runner.down.add("server")  # its machine is off: no landing runs this cycle
+        self.cycle()
+        self.assertEqual(self.outcome(), "blocked")
+        self.assertEqual(self.ended_elsewhere(), [])
+        self.assertEqual(self.github.status(1), "In review")
+
+    def test_a_task_with_a_queen_step_pending_is_left_to_its_step(self):
+        self.store.record("queen_decided", task=KEY, project="website", action="rework", note="r")
+        self.github.prs[(REPO, 1)]["state"] = "MERGED"
+        self.closed_by_a_person()
+        self.cycle()
+        self.assertEqual(self.outcome(), "blocked")
+        self.assertEqual(self.ended_elsewhere(), [])
+
+    def test_a_blocked_card_whose_pr_merged_is_landed_once_and_not_recorded_here(self):
+        self.config.projects[0].deploy = None
+        self.github.prs[(REPO, 1)]["state"] = "MERGED"
+        self.runner.down.add("server")  # its machine is off: the landing waits, and nothing else records its end
+        self.cycle()
+        self.assertEqual((self.outcome(), self.github.status(1)), ("blocked", "Blocked"))
+        self.runner.down.clear()
+        self.cycle()
+        self.assertEqual(self.outcome(), "merged")
+        self.assertEqual(len(self.events("task_finished")), 2)  # setUp's, then `_land`'s alone
+        self.assertEqual(self.ended_elsewhere(), [])
+        self.assertEqual(self.github.status(1), "Done")
+
+    def test_an_issue_its_own_pr_closed_records_nothing_while_the_copy_shows_the_pr_open(self):
+        self.github.closures[(REPO, 1)] = {"reason": "COMPLETED", "by": {"repo": REPO, "number": 7, "merged": True}}
+        self.closed_by_a_person()
+        self.cycle()
+        self.assertEqual(self.outcome(), "blocked")
+        self.assertEqual(self.ended_elsewhere(), [])
+
+    def test_a_board_that_cannot_be_read_is_recorded_and_the_cycle_goes_on(self):
+        self.github.board_items = mock.Mock(side_effect=GitHubError("HTTP 502"))
+        self.cycle()
+        self.assertTrue(any("ends outside Kandu: HTTP 502" in e["detail"] for e in self.events("copy_not_read")))
+        self.assertEqual(len(self.events("supervisor_slept")), 1)
+        self.assertEqual(self.outcome(), "blocked")
 
 
 class IssueClosedTest(Base):

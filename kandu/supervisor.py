@@ -1858,6 +1858,46 @@ class Supervisor:
         self._finish(task, BLOCKED, "issue_closed")
         return True
 
+    def _record_ends_elsewhere(self):
+        """Records the end of a task that ended outside Kandu while no cycle drove it, such as a `Blocked` or `Done`
+        card whose PR a person merged. Only `_drive` records an end otherwise, so the task would keep its open
+        questions and its marks.
+
+        By the copy alone, once per cycle. Its own PR merged: `merged`. Its issue closed any other way: `replaced` or
+        `issue_closed`, by the rules of `_closed_elsewhere`. A person ended it, so Kandu comments nowhere, moves no card
+        and closes no PR. A card Kandu drives (`_board_tasks`, `_sent_on`) is left to `_drive`, which lands a merged
+        task with its deploy."""
+        events = queen.all_events(self.store)
+        last = {e["task"]: e for e in events if e["type"] == "task_finished"}
+        open_ = {key: e for key, e in last.items() if e["outcome"] not in queen.ENDED}
+        if not open_:
+            return
+        columns = {f"{item.repo}#{item.number}": item.status for _, item in self._board_items()}
+        projects = {project.name: project for project in self.config.projects}
+        for key, finished in open_.items():
+            project = projects.get(finished.get("project"))
+            if project is None or self._is_paused(project) or columns.get(key) in (READY, *RESUMED) \
+                    or queen.pending_step(events, key) is not None:
+                continue
+            repo, number = key.rsplit("#", 1)
+            pr = self.github.copied_pr_of(repo, int(number))
+            if pr is not None and pr["state"] == "MERGED":
+                if columns.get(key) == BLOCKED:
+                    continue  # `_merged_elsewhere` lands it, deploy and all
+                outcome = "merged"
+            else:
+                closed = self.github.copied_closure(repo, int(number))
+                if closed is None:
+                    continue
+                by = closed["by"]
+                if pr is not None and by is not None and (by["repo"], by.get("number")) == (repo, pr["number"]):
+                    continue  # its own PR closed it: the copy shows the merge on a later read
+                outcome = "replaced" if closed["reason"] == "COMPLETED" and by is not None and by["merged"] \
+                    else "issue_closed"
+            self.store.record("decision", task=key, project=project.name, decision="ended_elsewhere",
+                              reason=f"it ended outside Kandu: {outcome}")
+            self.store.record("task_finished", task=key, project=project.name, outcome=outcome)
+
     def _run_task(self, task, drive=None):
         with self._lock:
             retry = self.retrying.get(task.key)
@@ -2481,6 +2521,10 @@ class Supervisor:
             except (GitHubError, RunnerError) as e:
                 self.queen_trouble = type(e).__name__
             reason = self._work_through_board()
+        try:
+            self._record_ends_elsewhere()
+        except GitHubError as e:  # the boards could not be read: the next cycle looks again
+            self.store.record("copy_not_read", detail=f"ends outside Kandu: {e}")
         self._tell_open_flights()
         self._clean(clean_since)
         self._watch_machines()

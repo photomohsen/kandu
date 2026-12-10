@@ -284,6 +284,19 @@ class Mirror:
         issue = ((self._load(self._path("repos", repo)) or {}).get("issues") or {}).get(str(number))
         return None if issue is None else {"title": issue["title"], "body": issue["body"]}
 
+    def copied_closure(self, repo, number):
+        """`issue_closure` by the copy alone: None while the issue is open or the copy does not hold it. Asks GitHub
+        nothing."""
+        issue = ((self._load(self._path("repos", repo)) or {}).get("issues") or {}).get(str(number))
+        return None if issue is None else closure(issue)
+
+    def copied_pr_of(self, repo, issue):
+        """`find_pr` by the copy alone: the newest PR of the issue's `kandu/` branch as the copy last read it, or
+        None. Asks GitHub nothing."""
+        prs = ((self._load(self._path("repos", repo)) or {}).get("prs") or {}).values()
+        found = [pr for pr in prs if pr["headRefName"].startswith(f"kandu/{issue}-") and not pr["isCrossRepository"]]
+        return max(found, key=lambda pr: pr["number"]) if found else None
+
     def issue_is_open(self, repo, number):
         issue = self._issue(repo, number)
         if issue is None:
