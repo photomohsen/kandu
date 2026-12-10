@@ -19,7 +19,7 @@ class QuestionsTest(unittest.TestCase):
         self.store = StateStore(Path(folder.name) / "state")
 
     def review(self, *asked, head="abc", round=1, task=TASK):
-        self.store.record("review_finished", task=task, project="website", run_id="r", round=round, head_sha=head,
+        self.store.record("review_finished", criteria=None, task=task, project="website", run_id="r", round=round, head_sha=head,
                           findings=0, blockers=0, door="two-way", criteria_met=True, wait_for_user=list(asked),
                           user_brief=None)
 

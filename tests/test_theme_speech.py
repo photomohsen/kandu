@@ -87,7 +87,7 @@ class TelegramMessageTest(Base):
 
     def test_a_ready_pr_carries_its_approve_button_in_the_notification_language(self):
         notifier, store = self.notifier("site", "fa")
-        store.record("review_finished", task="o/r#7", project="site", run_id="r", round=1, head_sha="a" * 40,
+        store.record("review_finished", criteria=None, task="o/r#7", project="site", run_id="r", round=1, head_sha="a" * 40,
                      criteria_met=True, findings=[], blockers=[], door="two_way", wait_for_user=False, user_brief="")
         notifier.tell(Message("pr_ready", "pr_ready", values={"task": "o/r#7"}))
         self.assertEqual(notifier.adapter.sent[0][1]["inline_keyboard"][0][0]["text"], "✅ تأیید ادغام")

@@ -465,7 +465,7 @@ class FlowerMarksTest(Base):
         return self.get("/api/v1/state")[1]["flowers"].get(f"{REPO}#1")
 
     def review(self, blockers=0, door="two-way", wait_for_user=()):
-        self.task_event("review_finished", run_id="r-1", round=1, head_sha="abc", findings=blockers, blockers=blockers,
+        self.task_event("review_finished", criteria=None, run_id="r-1", round=1, head_sha="abc", findings=blockers, blockers=blockers,
                         door=door, criteria_met=True, wait_for_user=list(wait_for_user), user_brief=None)
 
     def test_size_and_door_come_from_the_log(self):
@@ -592,7 +592,7 @@ class ReviewPageTest(Base):
     def test_rounds_in_plain_words(self):
         report = {"head_sha": "abc", "criteria": [], "brief": "Short.", "door": "two-way", "blast_radius": "b", "wait_for_user": [],
                   "summary": "s"}
-        self.store.record("review_finished", task=f"{REPO}#1", project="site", run_id="r", round=1, head_sha="abc",
+        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="site", run_id="r", round=1, head_sha="abc",
                           findings=0, blockers=0, door="two-way", criteria_met=True, wait_for_user=[], user_brief="کوتاه")
         self.github.board_items.return_value = [BoardItem(REPO, 1, "t", "u", "In review", ["agent"], "")]
         self.github.find_pr.return_value = self.pr(review.comment_for(report, 1, []))
@@ -635,7 +635,7 @@ class ControlTest(Base):
         return dispatch(self.api, "POST", target, token)
 
     def reviewed(self, head="abc", blockers=0, criteria_met=True, status="In review"):
-        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1, head_sha=head,
+        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1, head_sha=head,
                           findings=0, blockers=blockers, door="one-way", criteria_met=criteria_met,
                           wait_for_user=["Merge?"], user_brief=None)
         self.github.find_pr.return_value = {"number": 7, "title": "T", "url": "u", "state": "OPEN", "headRefOid": "abc",
@@ -1261,7 +1261,7 @@ class HeldByBlockerTest(Base):
         self.cards = {1: BoardItem(REPO, 1, "Ours", "u", "In review", ["agent"], "## Blocked by\n#2\n"),
                       2: BoardItem(REPO, 2, "Theirs", "u", "In progress", ["agent"], "")}
         self.github.board_items.side_effect = lambda board: list(self.cards.values())
-        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1, head_sha="abc",
+        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1, head_sha="abc",
                           findings=0, blockers=0, door="two-way", criteria_met=True, wait_for_user=[], user_brief=None)
         self.github.find_pr.return_value = {"number": 7, "title": "T", "url": "u", "state": "OPEN", "headRefOid": "abc",
                                             "comments": []}
@@ -1357,7 +1357,7 @@ class HeldByBlockerTest(Base):
 
     def test_a_yes_keeps_what_a_yes_cannot_answer(self):
         self.open -= {f"{REPO}#2"}
-        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=2, head_sha="abc",
+        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=2, head_sha="abc",
                           findings=0, blockers=0, door="one-way", criteria_met=True, wait_for_user=["Ship it now?"],
                           user_brief=None)
         self.waited("Ship it now?", "this is a one-way door", "the tests fail on this head", "the PR has conflicts")

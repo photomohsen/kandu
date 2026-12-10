@@ -955,7 +955,7 @@ class QueenTest(Base):
         return {"task": f"{REPO}#1", "action": "approve", "head_sha": head, "note": "Deferring it is fine."}
 
     def reviewed(self, head=SHA1, blockers=0, criteria_met=True):
-        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
+        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
                           head_sha=head, findings=0, blockers=blockers, door="one-way", criteria_met=criteria_met,
                           wait_for_user=["Deferred work?"], user_brief=None)
 
@@ -977,7 +977,7 @@ class QueenTest(Base):
         for door, asked in cases:
             with self.subTest(door=door):
                 self.github.open_pr(REPO, 1, SHA1)
-                self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
+                self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
                                   head_sha=SHA1, findings=0, blockers=0, door=door, criteria_met=True,
                                   wait_for_user=asked, user_brief=None)
                 refused, _ = self.sup._carry_out([self.approve()], [])
@@ -986,7 +986,7 @@ class QueenTest(Base):
 
     def test_while_it_is_off_her_yes_to_a_head_with_nothing_for_the_user_is_kept(self):
         self.github.open_pr(REPO, 1, SHA1)
-        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
+        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
                           head_sha=SHA1, findings=0, blockers=0, door="two-way", criteria_met=True,
                           wait_for_user=[], user_brief=None)
         refused, _ = self.sup._carry_out([self.approve()], [])
@@ -994,10 +994,10 @@ class QueenTest(Base):
 
     def test_a_question_an_earlier_head_left_open_waits_for_the_user_while_it_is_off(self):
         self.github.open_pr(REPO, 1, SHA1)
-        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
+        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
                           head_sha="0" * 40, findings=0, blockers=0, door="two-way", criteria_met=True,
                           wait_for_user=["Deferred work?"], user_brief=None)
-        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=2,
+        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=2,
                           head_sha=SHA1, findings=0, blockers=0, door="two-way", criteria_met=True,
                           wait_for_user=[], user_brief=None)
         refused, _ = self.sup._carry_out([self.approve()], [])
@@ -1023,6 +1023,56 @@ class QueenTest(Base):
                 refused, _ = self.sup._carry_out([self.approve(head)], [])
                 self.assertIn(why, refused[0])
         self.assertIsNone(self.store.last_event("queen_approved"))
+
+    def test_a_second_refused_yes_to_the_same_head_stops_the_task_for_going_round(self):
+        self.github.open_pr(REPO, 1, SHA1)
+        self.reviewed(blockers=1)
+        refused, _ = self.sup._carry_out([self.approve()], queen.all_events(self.store))
+        self.assertIn("a blocker is open", refused[0])
+        self.assertIsNotNone(self.store.last_event("queen_refused", task=f"{REPO}#1", head_sha=SHA1))
+        self.assertIsNone(self.store.last_event("loop_stopped"))
+        refused, _ = self.sup._carry_out([self.approve()], queen.all_events(self.store))
+        stop = self.store.last_event("loop_stopped", task=f"{REPO}#1")
+        self.assertEqual(stop["action"], "approve")
+        self.assertEqual(self.github.status(1), "Blocked")
+        refused, _ = self.sup._carry_out([self.approve()], queen.all_events(self.store))
+        self.assertIn("stopped for going round", refused[0])
+        self.assertEqual(len([e for e in queen.all_events(self.store) if e["type"] == "loop_stopped"]), 1)
+
+    def test_a_refused_yes_to_another_head_does_not_count_as_going_round(self):
+        self.github.open_pr(REPO, 1, SHA1)
+        self.reviewed(blockers=1)
+        self.sup._carry_out([self.approve()], queen.all_events(self.store))
+        self.github.open_pr(REPO, 1, SHA2)
+        self.reviewed(head=SHA2, blockers=1)
+        self.sup._carry_out([self.approve(SHA2)], queen.all_events(self.store))
+        self.assertIsNone(self.store.last_event("loop_stopped"))
+
+    def test_a_repeated_yes_to_a_head_that_waits_for_the_user_does_not_stop_it(self):
+        self.github.open_pr(REPO, 1, SHA1)
+        self.reviewed()  # a one-way door: the user's yes is what it waits for
+        for _ in range(2):
+            refused, _ = self.sup._carry_out([self.approve()], queen.all_events(self.store))
+            self.assertEqual(refused, [f"approve of {REPO}#1: the user answers this project's one-way merges"])
+        self.assertIsNone(self.store.last_event("loop_stopped"))
+
+    def test_her_steps_show_her_refused_yes_and_why(self):
+        self.github.open_pr(REPO, 1, SHA1)
+        self.reviewed(blockers=1)
+        self.sup._carry_out([self.approve()], queen.all_events(self.store))
+        steps = queen.steps_on(queen.all_events(self.store), [f"{REPO}#1"])[f"{REPO}#1"]
+        self.assertEqual(steps, [{"action": "approve", "head_sha": SHA1, "refused": "a blocker is open"}])
+
+    def test_her_yes_to_a_head_reviewed_before_the_criteria_changed_asks_for_a_retry(self):
+        self.answers_one_way()
+        self.github.items[0].body = "## Acceptance criteria\n- [ ] It stops\n"
+        self.github.open_pr(REPO, 1, SHA1)
+        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
+                          head_sha=SHA1, findings=1, blockers=1, door="two-way", criteria_met=False,
+                          wait_for_user=[], user_brief=None, criteria=review.criteria_fingerprint(["It runs"]))
+        refused, _ = self.sup._carry_out([self.approve()], queen.all_events(self.store))
+        self.assertIn("acceptance criteria changed since this head's review", refused[0])
+        self.assertIn("retry", refused[0])
 
     def test_her_yes_needs_a_review_of_that_head(self):
         self.github.open_pr(REPO, 1, SHA1)
@@ -1432,7 +1482,7 @@ class QueenAtWorkTest(Base):
         self.github.add(2, "Backlog")
         self.github.add(1, "In progress", body="## Blocked by\n#2\n")
         self.hold(1, 2)
-        self.store.record("review_finished", task=KEY, project="website", run_id="r", round=2, head_sha=SHA2,
+        self.store.record("review_finished", criteria=None, task=KEY, project="website", run_id="r", round=2, head_sha=SHA2,
                           findings=1, blockers=1, door="two-way", criteria_met=True, wait_for_user=[],
                           user_brief=None)
         self.assertEqual(self.view()["at_work"], 1)
@@ -2017,7 +2067,7 @@ class FirstRunTest(Base):
 
     def test_progress_starts_the_count_again(self):
         self.tried_before()
-        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
+        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
                           head_sha=SHA1, findings=0, blockers=0, door="two-way", criteria_met=True,
                           wait_for_user=[], user_brief="")
         self.runner.steps = ["All done!"]
@@ -2211,6 +2261,32 @@ class ReviewRoundsTest(Base):
         self.assertIn("This breaks.", self.runner.runs[3].prompt)
         self.assertEqual([e["head_sha"] for e in self.events("review_finished")], [SHA1, SHA2])
         self.assertNotEqual(self.github.status(1), "Blocked")
+
+    def test_new_criteria_after_a_settled_review_get_a_fresh_review_not_a_fix_round(self):
+        self.stuck_then_sent_back()
+        self.github.items[0].body = "## Acceptance criteria\n- [ ] It stops, as the owner chose\n"
+        self.runner.steps = [report(SHA1)]
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), 4)  # the fresh review, and no worker on the same head
+        self.assertIn("# Reviewer", self.runner.runs[3].prompt)
+        self.assertIn("1. It stops, as the owner chose", self.runner.runs[3].prompt)
+        self.assertIn("criteria_changed", [e["decision"] for e in self.events("decision")])
+        self.assertEqual([e["head_sha"] for e in self.events("review_finished")], [SHA1, SHA1])
+        self.assertNotEqual(self.github.status(1), "Blocked")
+
+    def test_unchanged_criteria_get_no_second_review_of_the_same_head(self):
+        self.runner.steps = [self.worker_makes_pr(), report(SHA1)]
+        self.cycle()
+        self.cycle()
+        self.assertEqual(len(self.events("review_finished")), 1)
+        self.assertNotIn("criteria_changed", [e["decision"] for e in self.events("decision")])
+
+    def test_a_review_logged_without_criteria_counts_as_current(self):
+        self.github.items[0].body = "## Acceptance criteria\n- [ ] Something new\n"
+        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
+                          head_sha=SHA1, findings=0, blockers=0, door="two-way", criteria_met=True,
+                          wait_for_user=[], user_brief=None)  # as a review logged before criteria were marked
+        self.assertFalse(self.new_supervisor()._criteria_changed(REPO, 1, SHA1))
 
     def test_that_round_pushing_nothing_again_blocks_the_task_until_the_next_back_to_work(self):
         self.stuck_then_sent_back()
@@ -2650,7 +2726,7 @@ class MergeTest(Base):
         self.github.add(1)
         task = read_tasks(self.config, self.github)[0]
         for round, head, asked in ((1, "old", ["Keep it?"]), (2, SHA1, [])):
-            self.store.record("review_finished", task=task.key, project="website", run_id="r", round=round,
+            self.store.record("review_finished", criteria=None, task=task.key, project="website", run_id="r", round=round,
                               head_sha=head, findings=0, blockers=0, door="two-way", criteria_met=True,
                               wait_for_user=asked, user_brief=None)
         pr = {"number": 1, "headRefOid": SHA1, "headRefName": "b", "isDraft": False, "mergeable": "MERGEABLE",
@@ -2663,7 +2739,7 @@ class MergeTest(Base):
         self.github.add(5, body="## Blocked by\n#2\n")
         self.github.open_issues.add((REPO, 2))
         task = next(t for t in read_tasks(self.config, self.github) if t.number == 5)
-        self.store.record("review_finished", task=task.key, project="website", run_id="r", round=1, head_sha=SHA1,
+        self.store.record("review_finished", criteria=None, task=task.key, project="website", run_id="r", round=1, head_sha=SHA1,
                           findings=0, blockers=0, door="two-way", criteria_met=True, wait_for_user=[], user_brief=None)
         pr = {"number": 1, "headRefOid": SHA1, "headRefName": "b", "isDraft": False, "mergeable": "MERGEABLE",
               "statusCheckRollup": []}
@@ -2676,7 +2752,7 @@ class MergeTest(Base):
     def blocked_task(self, body, blocked_by=()):
         self.github.add(5, body=body, blocked_by=blocked_by)
         task = next(t for t in read_tasks(self.config, self.github) if t.number == 5)
-        self.store.record("review_finished", task=task.key, project="website", run_id="r", round=1, head_sha=SHA1,
+        self.store.record("review_finished", criteria=None, task=task.key, project="website", run_id="r", round=1, head_sha=SHA1,
                           findings=0, blockers=0, door="two-way", criteria_met=True, wait_for_user=[], user_brief=None)
         self.github.review_threads = lambda *_: []
         self.sup._unreviewed_companions = lambda *_: []
@@ -3581,7 +3657,7 @@ class MergeRetryTest(Base):
 
     def test_while_kandu_retries_code_refuses_her_question_and_a_repeated_yes(self):
         self.config.settings.supervisor.queen = True
-        self.store.record("review_finished", task=KEY, project="website", run_id="r", round=1, head_sha=SHA1,
+        self.store.record("review_finished", criteria=None, task=KEY, project="website", run_id="r", round=1, head_sha=SHA1,
                           findings=0, blockers=0, door="two-way", criteria_met=True, wait_for_user=[], user_brief=None)
         self.store.record("queen_approved", task=KEY, project="website", head_sha=SHA1, note="Fine.")
         self.store.record("merge_retry", task=KEY, project="website", head_sha=SHA1,

@@ -94,7 +94,7 @@ class BotBase(Base):
             self.api.refresh_config()
 
     def reviewed(self, head=HEAD):
-        self.store.record("review_finished", task=TASK, project="website", run_id="r", round=1, head_sha=head,
+        self.store.record("review_finished", criteria=None, task=TASK, project="website", run_id="r", round=1, head_sha=head,
                           findings=0, blockers=0, door="one-way", criteria_met=True, wait_for_user=["Merge?"], user_brief=None)
         self.github.find_pr.return_value = {"number": 7, "title": "T", "url": "u", "state": "OPEN", "headRefOid": head, "comments": []}
         self.github.board_items.return_value = [BoardItem(REPO, 1, "t", "u", "In review", ["agent"], "")]
@@ -252,7 +252,7 @@ class MessageButtonTest(unittest.TestCase):
 
     def test_only_a_pr_that_waits_for_the_yes_carries_the_button_and_only_when_on(self):
         self.assertIsNone(self.tell(True, "pr_ready"))  # no review yet: no head to carry
-        self.store.record("review_finished", **REVIEW, head_sha=HEAD)
+        self.store.record("review_finished", criteria=None, **REVIEW, head_sha=HEAD)
         self.assertEqual(self.tell(True, "pr_ready")["inline_keyboard"][0][0]["callback_data"], f"a:{TASK}:{H}")
         self.assertIsNone(self.tell(False, "pr_ready"))
         self.assertIsNone(self.tell(True, "pr_held"))

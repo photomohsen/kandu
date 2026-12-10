@@ -4,6 +4,7 @@ The record lives in the PR's comments, so a cycle that is cut off loses nothing.
 Each comment carries a hidden JSON marker. Only comments by Kandu's own account
 count; anyone else on a public repo can write the same text.
 """
+import hashlib
 import json
 import re
 
@@ -16,6 +17,14 @@ EARLIER_RESULTS = ("fixed", "not_fixed", "partly_fixed")
 REVIEW_MARKER = re.compile(r"<!-- kandu-review (\{.*?\}) -->", re.DOTALL)
 FIX_MARKER = re.compile(r"<!-- kandu-fix ([0-9a-f]+) -->")  # also on update rounds, before they got their own mark
 UPDATE_MARKER = re.compile(r"<!-- kandu-update ([0-9a-f]+) -->")
+
+
+def criteria_fingerprint(criteria):
+    """A short mark of the acceptance criteria a review read, kept in its `review_finished`. When the issue's
+    criteria no longer give the same mark, that review judged other criteria, and its head is reviewed again."""
+    return hashlib.sha256(json.dumps(list(criteria), ensure_ascii=False).encode()).hexdigest()[:16]
+
+
 # The last thing in a reply. A model may write a line before it, however clearly it is told not to.
 _TEXT = {"type": "string"}
 _TEXTS = {"type": "array", "items": _TEXT}

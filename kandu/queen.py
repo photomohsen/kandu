@@ -152,10 +152,21 @@ def retries_used(events, task):
     return steps_used(events, task, "retry")
 
 
+def refused_before(events, task, head, reason):
+    """True when code already refused her yes to this head for this reason, since it last stopped the task."""
+    return any(e["type"] == "queen_refused" and e["task"] == task and e["head_sha"] == head and e["reason"] == reason
+               for e in _since_loop_stop(events, task))
+
+
 def steps_on(events, tasks):
-    """What she already did on each task, so she can see herself going round."""
-    return {task: [{"action": e["action"], "note": e["note"]} for e in _since_loop_stop(events, task)
-                   if e["type"] == "queen_decided" and e["task"] == task and e["action"] in LIMITED]
+    """What she already did on each task, so she can see herself going round: her limited steps, and each yes code
+    refused, with why."""
+    def step(e):
+        if e["type"] == "queen_refused":
+            return {"action": e["action"], "head_sha": e["head_sha"], "refused": e["reason"]}
+        return {"action": e["action"], "note": e["note"]}
+    return {task: [step(e) for e in _since_loop_stop(events, task) if e.get("task") == task and (
+                   e["type"] == "queen_refused" or e["type"] == "queen_decided" and e["action"] in LIMITED)]
             for task in tasks}
 
 

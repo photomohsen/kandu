@@ -384,7 +384,7 @@ class FlightOnATaskTest(unittest.TestCase):
         self.store.record(event_type, task="acme-org/website#6", project="website", **fields)
 
     def review(self, blockers=0, criteria_met=True, wait_for_user=(), door="two-way"):
-        self.record("review_finished", run_id="r-1", round=1, head_sha="abc", findings=blockers, blockers=blockers,
+        self.record("review_finished", criteria=None, run_id="r-1", round=1, head_sha="abc", findings=blockers, blockers=blockers,
                     door=door, criteria_met=criteria_met, wait_for_user=list(wait_for_user), user_brief="")
 
     def open_task(self, language="fa"):

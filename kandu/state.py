@@ -33,7 +33,7 @@ EVENT_FIELDS = {
     "merge_retry": TASK_FIELDS + ("head_sha", "next_try", "reason"),
     "run_finished": TASK_FIELDS + ("run_id", "role", "models", "duration_ms", "is_error"),
     "review_finished": TASK_FIELDS + ("run_id", "round", "head_sha", "findings", "blockers", "door", "criteria_met",
-                                      "wait_for_user", "user_brief"),
+                                      "wait_for_user", "user_brief", "criteria"),
     "notes_sized": TASK_FIELDS + ("run_id", "head_sha", "notes"),
     "debt_reported": TASK_FIELDS + ("finding", "title", "body", "size", "reason"),
     "debt_parked": TASK_FIELDS + ("finding", "url", "note"),
@@ -93,6 +93,7 @@ EVENT_FIELDS = {
     "queen_step_done": TASK_FIELDS + ("action", "decided", "result", "summary", "head_sha", "run_id"),
     "queen_opened": TASK_FIELDS + ("url",),
     "loop_stopped": TASK_FIELDS + ("action", "reason"),
+    "queen_refused": TASK_FIELDS + ("action", "head_sha", "reason"),  # code refused her yes to a head
     "backup_made": ("copy", "files", "removed"),
     "backup_failed": ("reason",),
     "backup_changed": ("enabled", "at", "destination", "keep"),
