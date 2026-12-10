@@ -90,6 +90,7 @@ def recommendation(record):
 MERGE_PROBLEMS, MERGE_PENDING = waits.MERGE_PROBLEMS, waits.MERGE_PENDING  # why a merge waits: see waits.py
 MERGE_WAITS_TOO_OFTEN = 2  # a merge held this often in a row will not pass by itself
 SETTLED = ("approved", "approved_with_notes")  # Kandu takes the PR as it is; a round that pushed nothing is over
+LANDED = ("merged", "replaced")  # the work is in: a deploy that fails after it is recorded later and shows
 STOPPED = ("blocked", "needs_info", "sizing_failed", "failed", "deploy_failed", "live_check_failed")
 
 
@@ -149,6 +150,9 @@ def task_statuses(events):
         elif kind == "loop_stopped":
             seen["ended"] = True
             say("stuck", "loop_stopped", event["reason"], stuck=True)
+        elif kind == "task_finished" and event["outcome"] in LANDED:
+            seen.update(ended=True, approved=False, waits=0, no_commit=None, failed=None)
+            say("fine")  # an earlier error or stop is behind it
         elif kind == "task_finished" and event["outcome"] in STOPPED:
             outcome = event["outcome"]
             detail = seen["no_commit"] if outcome == "blocked" else seen["failed"] if outcome == "failed" else None

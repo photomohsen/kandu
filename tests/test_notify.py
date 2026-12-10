@@ -88,6 +88,15 @@ class WhatIsImportantTest(unittest.TestCase):
         self.assertEqual(self.kind_of("queen_decided", action="ask_user", note="?", **ON_TASK), "needs_decision")
         self.assertIsNone(self.kind_of("queen_decided", action="release", note="", **ON_TASK))
 
+    def test_the_queen_asks_about_one_task_once_a_day(self):
+        def asked(ts, action="ask_user", task=TASK):
+            event = {"type": "queen_decided", "action": action, "note": "?", "ts": ts, "task": task, "project": "site"}
+            return message_for(event).key
+        self.assertEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-10T00:41:09+01:00"))
+        self.assertNotEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-11T00:37:54+01:00"))
+        self.assertNotEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-10T00:37:54+01:00", task="o/r#8"))
+        self.assertNotEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-10T00:37:54+01:00", "drop_blocker"))
+
     def test_a_new_task_that_waits_for_a_last_slice_is_told(self):
         fields = dict(old="o/r#5", new="o/r#7", **ON_TASK)
         message = message_for({"type": "blocker_rewritten", "when": "defined", "ts": "t", **fields})
@@ -168,6 +177,13 @@ class NotifierTest(Base):
         firsts = [text.splitlines()[0] for text in self.adapter.sent]
         self.assertEqual([line[0] for line in firsts], ["🔴", "🟡", "🟢"])
         self.assertIn("ادغام شد و تمام شد", self.adapter.sent[2])
+
+    def test_a_question_the_queen_asks_again_the_same_day_is_not_sent_again(self):
+        for note in ("Approve PR #53?", "Do you approve the fix in PR #53?", "Which steps of PR #53?"):
+            self.store.record("queen_decided", task=TASK, project="site", action="ask_user", note=note)
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.store.record("queen_decided", task="o/r#8", project="site", action="ask_user", note="?")
+        self.assertEqual(len(self.adapter.sent), 2)
 
     def test_changing_the_language_changes_only_the_message(self):
         self.use(list(NOTIFY_EVENTS), "en")

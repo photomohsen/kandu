@@ -74,6 +74,14 @@ class StatusTest(unittest.TestCase):
         self.assertEqual((stopped["state"], stopped["why"], stopped["detail"]), ("stuck", "failed", "boom"))
         self.assertEqual(status(decision("internal_error"), review())["tries"], None)
 
+    def test_a_merged_task_leaves_its_earlier_error_or_stop_behind(self):
+        merged = event("task_finished", outcome="merged")
+        self.assertEqual(status(decision("internal_error", "boom"), merged)["state"], "fine")
+        blocked = event("task_finished", outcome="blocked")
+        self.assertEqual(status(blocked, merged)["state"], "fine")
+        later = status(merged, event("task_finished", outcome="deploy_failed"))
+        self.assertEqual((later["state"], later["why"]), ("stuck", "deploy_failed"))
+
     def test_a_machine_that_dropped_the_connection_costs_no_try(self):
         dropped = decision("internal_error", f"{tries.UNREACHABLE}: server did not answer over SSH")
         found = status(decision("internal_error", "boom"), dropped, dropped)

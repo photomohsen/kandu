@@ -149,7 +149,9 @@ def message_for(event, queen=False):
         return Message("task_done", "blocker_rewritten",
                        values={"task": event["task"], "old": event["old"], "new": event["new"]})
     if kind == "queen_decided" and event["action"] in ("ask_user", "drop_blocker"):
-        return _task_message("needs_decision", "queen_asks", event, waits.decision())
+        # Once a day per task: each look while the task still waits asks again, in new words.
+        key = f"queen_asks:{event['action']}:{event['task']}:{event['ts'][:10]}"
+        return Message("needs_decision", "queen_asks", key, values={"task": event["task"]}, wait=waits.decision())
     if kind == "decision" and event["decision"] in READY_FOR_USER:
         return _ready_message(event)
     if kind == "decision" and event["decision"] == "over_budget":
