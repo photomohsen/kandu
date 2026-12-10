@@ -29,6 +29,7 @@ from .config import (DEFAULT_LOCAL_DIR, INSTALL_SETTINGS, NOTIFY_EVENTS, PACE_SE
                      set_telegram_buttons)
 from .github import AGENT_LABEL, GitHubError, reachable_owners, task_blockers
 from . import telegram_bot
+from .notify import notifier_for
 from .usage import pace as pace_now
 from .mirror import FRESH_SECONDS, open_github
 from .runner import DEFAULT_LOGS_DIR, RunnerError
@@ -341,7 +342,8 @@ class Api:
         self.releases = version.Releases(install_dir)
         self.release_command = release or (lambda args: run_release(install_dir, args))
         self._release_lock = threading.Lock()  # one release at a time
-        self.bot = telegram_bot.Bot(self, self._approve_from_telegram)  # it takes presses only once main() starts it
+        self.bot = telegram_bot.Bot(self, self._approve_from_telegram, self._drop_from_telegram,
+                                   self._keep_from_telegram)  # it takes presses only once main() starts it
         self._config_stamp = config_stamp(local_dir)
         self._config_lock = threading.Lock()
         self._add_lock = threading.Lock()  # one change to the config files at a time
@@ -453,7 +455,19 @@ class Api:
             self.releases.tick(self.store, self.github, settings, now)
         except Exception:  # A failed read is logged by the tick; anything else must not stop the count.
             pass
-        return self.upstream.tick(self.store, settings, now)
+        checked = self.upstream.tick(self.store, settings, now)
+        if checked:
+            self._tell(self.store.last_event("upstream_checked"))
+        return checked
+
+    def _tell(self, event):
+        """Tells the user of an event this process logs, as the supervisor tells of its own. Never raises."""
+        try:
+            notifier = notifier_for(self.config.settings, self.store, self.local_dir)
+            if notifier is not None and event is not None:
+                notifier.on_event(event)
+        except Exception:
+            pass
 
     def bring_in_updates(self, query):
         """Creates one task on the board of Kandu's own project to bring the commits in through a PR.
@@ -1289,6 +1303,36 @@ class Api:
         except ApiError as e:
             raise telegram_bot.Refused(e.message) from None
 
+    def _drop_from_telegram(self, task, blocker):
+        """The dashboard's yes to her ask to drop a blocker, for a press in Telegram."""
+        repo, number = task.split("#")
+        owner, name = repo.split("/")
+        try:
+            self.drop_blocker({"blocker": [blocker]}, owner, name, number)
+        except ApiError as e:
+            raise telegram_bot.Refused(e.message) from None
+
+    def _keep_from_telegram(self, task, blocker):
+        """The user's no to her ask: the blocker stays, and she does not ask about it again that day."""
+        repo, number = task.split("#")
+        owner, name = repo.split("/")
+        try:
+            self.keep_blocker({"blocker": [blocker]}, owner, name, number)
+        except ApiError as e:
+            raise telegram_bot.Refused(e.message) from None
+
+    def keep_blocker(self, query, owner, repo, number):
+        """The user's no to her ask to drop a blocker: nothing on GitHub changes, the ask leaves the dashboard, and
+        code refuses the same ask again that day."""
+        task = self._split_task(owner, repo, number)
+        blocker = query.get("blocker", [""])[0]
+        ask = next((a for a in queen.drop_asks(queen.all_events(self.store))
+                    if a["task"] == task and a["blocker"] == blocker), None)
+        if ask is None:
+            raise ApiError(409, f"the queen has not asked to drop {blocker or 'a blocker'} from {task}")
+        self.store.record("blocker_kept", task=task, project=ask["project"], blocker=blocker)
+        return {"task": task, "kept": blocker}
+
     def _telegram(self, step):
         try:
             return step()
@@ -1952,6 +1996,7 @@ ROUTES = [
     ("POST", "/clean-merged", Api.change_clean_merged),
     ("POST", "/weekly-pace", Api.change_weekly_pace),
     ("POST", "/drop-blockers/{owner}/{repo}/{number}", Api.drop_blocker),
+    ("POST", "/keep-blockers/{owner}/{repo}/{number}", Api.keep_blocker),
     ("POST", "/stop", Api.stop),
     ("POST", "/resume", Api.resume),
     ("POST", "/limits", Api.change_limits),

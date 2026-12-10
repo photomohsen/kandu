@@ -1,11 +1,13 @@
 import json
+import re
 import tempfile
+from datetime import datetime
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from kandu import doctor, notify, queen, supervisor
+from kandu import doctor, notify, queen, supervisor, text
 from kandu.config import NOTIFY_EVENTS, ClaudeLimits
 from kandu.notify import Message, Notifier, NotifyError, Telegram, message_for, notifier_for
 from kandu.state import StateStore
@@ -18,12 +20,14 @@ ON_TASK = {"task": TASK, "project": "site"}
 class Adapter:
     def __init__(self):
         self.sent = []
+        self.buttons = []
         self.fails = None
 
-    def send(self, text):
+    def send(self, text, buttons=None):
         if self.fails is not None:
             raise self.fails
         self.sent.append(text)
+        self.buttons.append(buttons)
 
 
 class Base(unittest.TestCase):
@@ -64,7 +68,7 @@ class WhatIsImportantTest(unittest.TestCase):
         limits = ClaudeLimits(session_5h_percent=70, weekly_percent=60)
         for reason, kind in (("nothing ready", None), ("tasks ran out", None), ("waiting for a machine", None),
                              ("cycle time is up", None), ("stopped while an agent was running", None),
-                             ("stopped by the user", "supervisor_stopped"),
+                             ("stopped by the user", None),  # the user did it: no news to them
                              (over_limit(Usage(90, 10), limits), "usage_limit"),
                              (over_limit(Usage(10, 90), limits), "usage_limit"),
                              ("the queen reached her daily token limit", "usage_limit"),
@@ -95,7 +99,8 @@ class WhatIsImportantTest(unittest.TestCase):
         self.assertEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-10T00:41:09+01:00"))
         self.assertNotEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-11T00:37:54+01:00"))
         self.assertNotEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-10T00:37:54+01:00", task="o/r#8"))
-        self.assertNotEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-10T00:37:54+01:00", "drop_blocker"))
+        self.assertIsNone(message_for({"type": "queen_decided", "action": "drop_blocker", "note": "?",
+                                       "ts": "2026-12-10T00:37:54+01:00", **ON_TASK}))  # her ask is told instead
 
     def test_a_new_task_that_waits_for_a_last_slice_is_told(self):
         fields = dict(old="o/r#5", new="o/r#7", **ON_TASK)
@@ -139,7 +144,7 @@ class WhatIsImportantTest(unittest.TestCase):
     def test_a_failed_check_says_what_failed_and_links_the_repo(self):
         detail = f"{notify.TESTS_FAIL_IN}acme/site; {notify.LIVE_DOWN}"
         text = notify._render(self.check(detail), "en")
-        self.assertIn("the tests fail on the default branch of acme/site; its live URL does not answer", text)
+        self.assertIn("The tests fail on the default branch of: acme/site\nIts live URL does not answer.", text)
         self.assertIn("https://github.com/acme/site/commits", text)
         self.assertIn("آدرس زنده", notify._render(self.check(detail), "fa"))
 
@@ -167,7 +172,8 @@ class NotifierTest(Base):
         self.finished("blocked")
         self.assertIn("تصمیم تو", self.adapter.sent[0])
         self.assertIn(TASK, self.adapter.sent[0])
-        self.assertTrue(self.adapter.sent[0].endswith("https://github.com/o/r/issues/7"))
+        lines = self.adapter.sent[0].splitlines()
+        self.assertEqual(lines[lines.index(notify.RULE) - 1], "https://github.com/o/r/issues/7")
         self.assertEqual(self.logged("notification_sent")[0]["kind"], "needs_decision")
 
     def test_the_first_line_says_how_soon_to_act(self):
@@ -212,7 +218,7 @@ class NotifierTest(Base):
 
     def test_another_state_is_news(self):
         self.slept("weekly usage at 90%, limit 60%")
-        self.slept("stopped by the user")
+        self.slept("something new")
         self.assertEqual(len(self.adapter.sent), 2)
 
     def test_a_project_limit_is_told_once_a_day(self):
@@ -232,14 +238,148 @@ class NotifierTest(Base):
 
     def test_a_state_is_told_after_a_failed_send(self):
         self.adapter.fails = NotifyError("down")
-        self.slept("stopped by the user")
+        self.slept("something new")
         self.adapter.fails = None
-        self.slept("stopped by the user")
+        self.slept("something new")
         self.assertEqual(len(self.adapter.sent), 1)
 
     def test_a_crash_is_told(self):
         self.store.listeners[0].__self__.crashed()
         self.assertIn("از کار افتاد", self.adapter.sent[0])
+
+
+LATIN = re.compile(r"[A-Za-z]")
+PERSIAN = re.compile("[\u0600-\u06ff]")
+NOW = datetime(2026, 12, 10, 16, 35)
+SAMPLE = {"task": TASK, "project": "site", "note": "Approve PR #53?", "blocker": "o/r#5", "which": "session",
+          "percent": "88", "limit": "80", "resumes": "2026-12-10T18:00:00+01:00", "next": "2026-12-10T17:00:00+01:00",
+          "repo": "acme/site", "tests": "test_a", "failing": ["acme/site"], "live_down": True, "machine": "m1",
+          "since": "2026-12-10 10:00", "waiting": "o/r#7", "slices": "o/r#8, o/r#9", "old": "o/r#5", "new": "o/r#9",
+          "behind": 1, "ahead": 69, "upstream": "upstream/main"}
+TEXTS = [k for k in notify.messages("en") if k not in ("stuck", "your_turn", "heads_up", "done", "for_your_info")
+         and not k.startswith(("tg_", "check_", "usage_", "line_"))]
+
+
+def mixed_lines(said):
+    """The lines of a Persian text where an English term stands before Persian words (docs/adr/0005)."""
+    return [line for line in said.splitlines()
+            if PERSIAN.search(line) and LATIN.search(line)
+            and LATIN.search(line).start() < max(m.start() for m in PERSIAN.finditer(line))]
+
+
+class LayoutTest(unittest.TestCase):
+    """Every text: how soon to act first, then the project and task, one link, and the footer (docs/NOTIFICATIONS-DECISIONS.md)."""
+
+    def render(self, key, language, link=""):
+        return notify._render(Message("failure", key, values=dict(SAMPLE)), language, machine="m1", now=NOW, link=link,
+                              titles=lambda task: "Fix the login page")
+
+    def test_every_message_in_both_languages_has_its_mark_its_task_one_link_and_the_footer(self):
+        for language in ("en", "fa"):
+            for key in TEXTS:
+                said = self.render(key, language)
+                lines = said.splitlines()
+                self.assertEqual(lines[0][0], notify.MARKS[notify.LEVELS.get(key, notify.STUCK)], key)
+                self.assertIn(f"Fix the login page · {TASK}", said, key)
+                self.assertLessEqual(sum(line.startswith("https://") for line in lines), 1, key)
+                self.assertEqual(lines[-3:], [notify.RULE, "⏱ Kandu · failure", "💻 m1 · 2026-12-10 16:35"], key)
+                self.assertNotIn("{", said, key)
+
+    def test_no_persian_line_holds_an_english_term_before_its_end(self):
+        for key in TEXTS:
+            self.assertEqual(mixed_lines(self.render(key, "fa")), [], key)
+        for wait in ("yes", "decision", "unknown"):
+            self.assertEqual(mixed_lines("\n".join(notify.waits.lines(notify.waits._wait(wait), "fa"))), [], wait)
+        held = {"on": "check", "checks": [{"name": "ci", "url": "https://x.test/1"}], "blockers": [], "detail": [],
+                "held": True}
+        self.assertEqual(mixed_lines("\n".join(notify.waits.lines(held, "fa"))), [])
+        blocker = {"on": "blocker", "checks": [], "blockers": ["o/r#5"], "detail": [], "held": True}
+        self.assertEqual(mixed_lines("\n".join(notify.waits.lines(blocker, "fa"))), [])
+
+    def test_the_check_finds_a_mixed_line(self):
+        self.assertEqual(mixed_lines("PR مربوط به o/r#7 آماده است."), ["PR مربوط به o/r#7 آماده است."])
+        self.assertEqual(mixed_lines("تسک: o/r#7"), [])
+
+    def test_where_the_user_acts_is_the_dashboard_when_the_install_names_it(self):
+        said = self.render("queen_asks", "fa", link="https://kandu.example/")
+        self.assertIn("https://kandu.example/", said)
+        self.assertNotIn("issues/7", said)
+        self.assertIn("issues/7", self.render("task_done", "fa", link="https://kandu.example/"))
+
+    def test_the_task_is_named_by_its_id_when_the_copy_lacks_its_title(self):
+        said = notify._render(Message("task_done", "task_done", values={"task": TASK}), "en", titles=lambda t: None)
+        self.assertIn(f"Task: {TASK}\n", said)
+
+    def test_a_title_comes_from_the_copy_of_the_boards(self):
+        with tempfile.TemporaryDirectory() as boards:
+            (Path(boards) / "b.json").write_text(json.dumps({"items": [{"repo": "o/r", "number": 7, "title": "Fix  it"}]}))
+            self.assertEqual(notify.task_title(TASK, boards), "Fix it")
+            self.assertIsNone(notify.task_title("o/r#8", boards))
+
+
+class WhatTheTextSaysTest(Base):
+    def test_the_queens_question_is_in_the_text_yellow_and_cut_short(self):
+        self.store.record("queen_decided", task=TASK, project="site", action="ask_user", note="Merge it? " + "x" * 400)
+        said = self.adapter.sent[0]
+        self.assertTrue(said.startswith("🟡"))
+        self.assertIn("Merge it? xxx", said)
+        self.assertIn("…", said)
+        self.assertLess(len(said), 900)
+
+    def test_her_ask_to_drop_a_blocker_names_it_says_why_and_is_told_once_a_day(self):
+        for _ in range(2):
+            self.store.record("blocker_drop_asked", task=TASK, project="site", blocker="o/r#5", reason="It is closed.")
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.assertTrue(self.adapter.sent[0].startswith("🟡"))
+        self.assertIn("پیش‌نیاز: o/r#5", self.adapter.sent[0])
+        self.assertIn("It is closed.", self.adapter.sent[0])
+
+    def test_a_usage_limit_says_which_how_far_and_when_work_resumes(self):
+        self.slept("5-hour usage at 88%, limit 80%, resets 2026-12-10T18:00:00+01:00")
+        said = self.adapter.sent[0]
+        self.assertIn("پنج‌ساعته", said)
+        self.assertIn("مصرف الان: 88%", said)
+        self.assertIn("سقف تو: 80%", said)
+        self.assertIn("کار دوباره شروع می‌شود: ", said)
+        self.assertIn(notify._clock("2026-12-10T18:00:00+01:00"), said)
+
+    def test_a_usage_page_kandu_could_not_read_is_not_told_as_a_login_failure(self):
+        self.store.record("supervisor_slept", reason="usage unknown, not starting: usage text has an unknown shape",
+                          next_wake="2026-12-10T02:31:56+01:00")
+        said = self.adapter.sent[0]
+        self.assertTrue(said.startswith("🟡"))
+        self.assertNotIn("ورود به حساب از کار افتاده", said)
+        self.slept("usage unknown, not starting: could not run claude")  # the same state: told once
+        self.assertEqual(len(self.adapter.sent), 1)
+
+    def test_a_stop_the_user_made_is_not_told_back_to_them(self):
+        self.slept("stopped by the user")
+        self.assertEqual(self.adapter.sent, [])
+
+    def test_each_sent_text_is_kept_in_the_log(self):
+        self.finished("merged")
+        self.assertEqual(self.logged("notification_sent")[0]["text"], self.adapter.sent[0])
+
+    def checked(self, behind, ahead=69):
+        self.store.record("upstream_checked", remote="upstream", branch="main", behind=behind, ahead=ahead)
+
+    def test_upstream_changes_are_told_when_their_count_changes_and_again_after_none(self):
+        self.checked(1)
+        self.checked(1, 70)
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.assertEqual(mixed_lines(self.adapter.sent[0]), [])
+        self.assertIn("تغییرهای تازه: 1", self.adapter.sent[0])
+        self.checked(2)
+        self.assertEqual(len(self.adapter.sent), 2)
+        self.checked(0)
+        self.checked(2)
+        self.assertEqual(len(self.adapter.sent), 3)
+
+    def test_drop_and_keep_ride_under_her_ask_when_buttons_are_on(self):
+        self.store.listeners[:] = [Notifier(self.store, self.adapter, list(NOTIFY_EVENTS), "fa", buttons=True).on_event]
+        self.store.record("blocker_drop_asked", task=TASK, project="site", blocker="o/r#5", reason="r")
+        row = self.adapter.buttons[0]["inline_keyboard"][0]
+        self.assertEqual([b["callback_data"] for b in row], [f"d:{TASK}:#5", f"k:{TASK}:#5"])
 
 
 class NotifierForTest(Base):
@@ -335,7 +475,7 @@ class EventLogTest(Base):
     def test_a_new_kind_of_event_does_not_wake_the_queen(self):
         self.finished("merged")
         self.store.record("queen_finished", run_id="r", brief="b", backlog=[], by_hand=[], splits=[])
-        self.store.record("notification_sent", kind="failure", key=None)
+        self.store.record("notification_sent", kind="failure", key=None, text="t")
         before, news = queen.since_last_look(self.store)
         self.assertFalse(queen.worth_a_look(before, news, [], self.store.today()))
 

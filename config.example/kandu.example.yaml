@@ -49,8 +49,10 @@ notify:
   telegram:
     bot_token_env: KANDU_TELEGRAM_BOT_TOKEN   # names of variables in local/.env, not the values
     chat_id_env: KANDU_TELEGRAM_CHAT_ID
-    buttons: false               # optional; an Approve merge button under a PR that waits for your yes. Default: false
+    buttons: false               # optional; an Approve merge button under a PR that waits for your yes, and Drop / Keep under the queen's ask to drop a blocker. Default: false
   language: en                 # optional; the language of notifications only, en | fa. Default: top-level language
+  link: https://kandu.example.com/   # optional; the dashboard as your phone reaches it. Texts you act on link here. Default: GitHub
+  machine: build-box           # optional; the machine named in each text's footer. Default: this machine's host name
   events:                      # optional; what is important enough to send. Default: all of these
     - supervisor_stopped
     - failure
@@ -60,6 +62,7 @@ notify:
     - usage_limit
     - claude_login
     - machine_unreachable      # a machine has not answered for hours while tasks wait for it, and when it is back
+    - upstream                 # the public Kandu has new changes yours lacks (needs `upstream.enabled`)
 
 bazras:                        # optional; Bazras's daily look at projects whose `inspect` is on (DESIGN §5)
   at: "06:00"                  # default hour; a project's inspect.at overrides it

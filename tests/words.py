@@ -27,7 +27,7 @@ TESTISH = {"language": {"name": "Testish", "english_name": "Testish", "short": "
                         "numbers": "en-US", "local_digits": False, "percent": "%", "thousand": "K", "million": "M",
                         "list_separator": "; "},
            "page": {"brand": "Kandu TS", "queue": "Fieldish", "hint_lang": "Pageish in {lang}."},
-           "messages": {"task_done": "{task} is mergedish.", "done": "Doneish"},
+           "messages": {"task_done": "This task is mergedish.", "done": "Doneish"},
            "waits": {"on": "Waitsish on: {}."}}
 
 

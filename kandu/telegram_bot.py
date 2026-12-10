@@ -29,6 +29,7 @@ TROUBLE_SECONDS = 30         # how long it waits after Telegram failed
 HEAD_CHARS = 12              # how much of the head a confirm button carries
 KEPT_CHATS = 10              # the newest chats that wrote to the bot, offered as the chat to use
 APPROVE, SURE, CANCEL = "a", "y", "n"
+DROP, KEEP = "d", "k"  # the user's answer to the queen's ask to drop a blocker: one press, final
 OFFSET_FILE = "telegram-offset"
 
 
@@ -117,6 +118,27 @@ def approve_markup(task, head, language, theme=themes.DEFAULT, local_dir=None):
     return {"inline_keyboard": [[{"text": _words(language, theme, local_dir)["tg_approve"], "callback_data": data}]]}
 
 
+def short_blocker(task, blocker):
+    """The blocker as a button carries it: `#N` when it is in the task's own repo, so the data fits."""
+    repo = task.partition("#")[0]
+    return blocker[len(repo):] if blocker.startswith(f"{repo}#") else blocker
+
+
+def full_blocker(task, short):
+    return f"{task.partition('#')[0]}{short}" if short.startswith("#") else short
+
+
+def drop_markup(task, blocker, language, theme=themes.DEFAULT, local_dir=None):
+    """Drop and Keep under the queen's ask to drop a blocker, or None when their data would not fit."""
+    short = short_blocker(task, blocker)
+    drop, keep = _data(DROP, task, short), _data(KEEP, task, short)
+    if drop is None or keep is None:
+        return None
+    words = _words(language, theme, local_dir)
+    return {"inline_keyboard": [[{"text": words["tg_drop"], "callback_data": drop},
+                                 {"text": words["tg_keep"], "callback_data": keep}]]}
+
+
 def _words(language, theme=themes.DEFAULT, local_dir=None):
     return messages(language, theme, local_dir)
 
@@ -128,11 +150,13 @@ def _chat_name(chat):
 class Bot:
     """The dashboard's side of the bot: its token and chat, the chats that wrote to it, and the presses it takes.
 
-    `approve(task, head)` is the dashboard's approval; it raises Refused with its reason."""
+    `approve(task, head)` is the dashboard's approval; it raises Refused with its reason. `drop(task, blocker)` and
+    `keep(task, blocker)` answer the queen's ask to drop a blocker, the same as the dashboard does."""
 
-    def __init__(self, api, approve):
+    def __init__(self, api, approve, drop=None, keep=None):
         self.api = api
         self.approve = approve
+        self.drop, self.keep = drop, keep
         self.username = None    # the bot's name, from getMe
         self.error = None       # what went wrong the last time it spoke to Telegram, or None
         self.listening = False  # it takes presses now
@@ -265,6 +289,8 @@ class Bot:
             self._answer(token, press, words["tg_buttons_off"])
             self._markup(token, message, None)
             return "off"
+        if action in (DROP, KEEP):
+            return self._answer_drop(token, press, message, words, action, task, head)
         repo, _, number = task.partition("#")
         if action not in (APPROVE, SURE, CANCEL) or not number.isdigit() or repo.count("/") != 1:
             self._answer(token, press, "")
@@ -308,6 +334,26 @@ class Bot:
         call(token, "sendMessage", {"chat_id": message["chat"]["id"], "text": f"✅ {words['tg_approved']}",
                                     "reply_to_message_id": message.get("message_id", "")})
         return "approved"
+
+    def _answer_drop(self, token, press, message, words, action, task, short):
+        """Drop or Keep: one press decides, the buttons go, and the answer says what happened."""
+        repo, _, number = task.partition("#")
+        answer = self.drop if action == DROP else self.keep
+        if answer is None or not number.isdigit() or repo.count("/") != 1 or not short:
+            self._answer(token, press, words["tg_on_dashboard"])
+            return "unknown"
+        try:
+            answer(task, full_blocker(task, short))
+        except Refused as e:
+            self._answer(token, press, words["tg_not_dropped"].format(reason=str(e))[:190])
+            self._markup(token, message, None)
+            return "refused"
+        said = words["tg_dropped"] if action == DROP else words["tg_kept"]
+        self._answer(token, press, said[:190])
+        self._markup(token, message, None)
+        call(token, "sendMessage", {"chat_id": message["chat"]["id"], "text": f"✅ {said}",
+                                    "reply_to_message_id": message.get("message_id", "")})
+        return "dropped" if action == DROP else "kept"
 
     def _answer(self, token, press, text):
         try:

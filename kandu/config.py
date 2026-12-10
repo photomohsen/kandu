@@ -36,7 +36,7 @@ BOARD_FIELDS = {"Priority": ("High", "Medium", "Low"), "Kind": ("Bug", "Feature"
                 "Size": ("Small", "Medium", "Large")}
 DEADLINE_FIELD = "Deadline"
 NOTIFY_EVENTS = ("supervisor_stopped", "failure", "needs_decision", "pr_ready", "task_done", "usage_limit", "claude_login",
-                 "machine_unreachable")
+                 "machine_unreachable", "upstream")
 # A run temporary folder's parent: absolute or under ~, with no `..` and no space, and never the root or ~ itself.
 RUN_TMP_DIR = re.compile(r"(/|~/)[\w.@+/-]*[\w@+-][\w.@+/-]*")
 
@@ -114,6 +114,8 @@ class Notify:
     telegram: Telegram | None = None
     events: list[str] = field(default_factory=lambda: list(NOTIFY_EVENTS))
     language: str | None = None    # the language of notifications only; without it, top-level `language`
+    link: str = ""                 # the dashboard's address as the phone reaches it; empty: texts link to GitHub
+    machine: str = ""              # the machine named in each text's footer; empty: this machine's host name
 
 
 @dataclass

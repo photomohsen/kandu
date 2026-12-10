@@ -1,30 +1,39 @@
 """Tells the user the important things, as they enter the event log (DESIGN §8).
 
-Each message comes from a fixed text: an error or an agent's words never reach
-a third party, and details stay on the dashboard. A notification can never stop
-a cycle; one that fails is recorded and the dashboard shows it.
+Each message is built from fixed words. An agent's own words (the queen's question, her reason to drop a blocker)
+go in only cut short and on lines of their own, and only to the owner's own chat (docs/adr/0004). A notification
+can never stop a cycle; one that fails is recorded and the dashboard shows it. Each sent text is kept in the log.
+In a right-to-left language every English term stands at the end of its line (docs/adr/0005).
 """
 import json
 import os
+import re
+import socket
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 
 from . import text, theme as themes, waits
 from .queen import COULD_NOT_FINISH
 
 TIMEOUT_SECONDS = 10
+NOTE_CHARS = 300  # how much of an agent's words a text carries; the dashboard keeps all of them
 QUIET_SLEEPS = ("nothing ready", "tasks ran out", "waiting for a machine", "cycle time is up",
                 "cycle time ran out while an agent was running",
                 "stopped while an agent was running")  # The last three: the next cycle resumes the task. The last
 # one is how a cycle that ran out of time ended before; the events of those days still hold it.
+STOPPED_BY_USER = "stopped by the user"  # the user did it, so it is no news to them
 BOARDS_UNREADABLE = "could not read the boards"
 QUEEN_TROUBLE = "the queen could not look"
 LIMIT_SLEEPS = ("5-hour usage", "weekly usage", "the queen reached her daily token limit")
 USAGE_UNKNOWN = "usage unknown"
+USAGE_UNREADABLE = "unknown shape"  # `/usage` answered, in words Kandu could not read: no sign of login trouble
+PERCENT, LIMIT, ALLOWED = re.compile(r" at (\d+)%"), re.compile(r"limit (\d+)%"), re.compile(r"allows (\d+)%")
+RESUMES = re.compile(r"(?:resets|until) (\S+?)\s*$")
 # The end-of-cycle check's problems, as the supervisor writes them in `project_checked`'s detail.
 CHECK_NOT_RUN = "the check could not run"
 TESTS_FAIL_IN = "tests fail in "
@@ -36,17 +45,22 @@ STUCK_OUTCOMES = {"blocked": "blocked", "needs_info": "needs_info", "pr_closed":
 # With the queen on she sees these first and stops the task herself when nothing can be done.
 QUEENS_OUTCOMES = ("failed", "sizing_failed", "blocked", "needs_info", "pr_closed")
 READY_FOR_USER = ("approved", "approved_with_notes")
-# The first line of every message says how soon the user must act, so a glance sorts them.
-STUCK, YOUR_TURN, DONE, FOR_YOUR_INFO = "stuck", "your_turn", "done", "for_your_info"
-MARKS = {STUCK: "🔴", YOUR_TURN: "🟡", DONE: "🟢", FOR_YOUR_INFO: "⚪"}
+# The first line of every message says how soon the user must act, so a glance sorts them. Red is only for work
+# that stopped; a question, or a hitch that passes by itself, is never red.
+STUCK, YOUR_TURN, HEADS_UP, DONE, FOR_YOUR_INFO = "stuck", "your_turn", "heads_up", "done", "for_your_info"
+MARKS = {STUCK: "🔴", YOUR_TURN: "🟡", HEADS_UP: "🟡", DONE: "🟢", FOR_YOUR_INFO: "⚪"}
 LEVELS = {"pr_ready": YOUR_TURN, "pr_held": YOUR_TURN, "split": YOUR_TURN, "flight_left_open": YOUR_TURN,
+          "queen_asks": YOUR_TURN, "drop_asked": YOUR_TURN,
+          "usage_unreadable": HEADS_UP,
           "task_done": DONE, "task_replaced": DONE,
           "split_made": FOR_YOUR_INFO, "check_not_run": FOR_YOUR_INFO,
           "queen_split": FOR_YOUR_INFO,
-          "blocker_rewritten": FOR_YOUR_INFO,
+          "blocker_rewritten": FOR_YOUR_INFO, "upstream": FOR_YOUR_INFO,
           "usage_limit": FOR_YOUR_INFO, "project_limit": FOR_YOUR_INFO, "machine_back": FOR_YOUR_INFO,
           "main_green": DONE}  # Everything else stops work: STUCK.
-
+ON_THE_DASHBOARD = (STUCK, YOUR_TURN, HEADS_UP)  # acted on there, so linked there when the install names its address
+BOARDS_DIR = Path(__file__).resolve().parent.parent / "state" / "mirror" / "boards"
+RULE = "──────────"
 
 
 def messages(language, theme=themes.DEFAULT, local_dir=None):
@@ -64,26 +78,39 @@ class Message:
     kind: str       # one of config.NOTIFY_EVENTS
     text: str       # a key of the language file's `messages`
     key: str | None = None  # the same key is told once; None for something that happens once anyway
-    until_clear: bool = False  # told again after the supervisor has left this state
+    until_clear: bool = False  # told again after the state it tells of has cleared
     values: dict = field(default_factory=dict)
     wait: dict | None = None  # what the task waits on from the user, where and the next step (waits.py)
 
 
-def _sleep_message(reason):
-    """A sleep is a state, so each kept state has one key."""
+def _usage_values(reason):
+    """Which limit stopped the work, how far usage is, the user's limit, and when work can resume, from the reason."""
+    which = ("queen" if reason.startswith(LIMIT_SLEEPS[2]) else "pace" if ALLOWED.search(reason)
+             else "session" if reason.startswith(LIMIT_SLEEPS[0]) else "week")
+    found = [PERCENT.search(reason), LIMIT.search(reason) or ALLOWED.search(reason), RESUMES.search(reason)]
+    percent, limit, resumes = (m and m.group(1) for m in found)
+    return {"which": which, "percent": percent, "limit": limit, "resumes": resumes}
+
+
+def _sleep_message(event):
+    """A sleep is a state, so each kept state has one key. A stop the user made is not told back to them."""
+    reason = event["reason"]
     if QUEEN_TROUBLE in reason or reason.startswith(BOARDS_UNREADABLE):
         return Message("failure", "cycle_trouble", "sleep:trouble", True)
-    if reason.startswith(QUIET_SLEEPS):
+    if reason.startswith(QUIET_SLEEPS) or reason == STOPPED_BY_USER:
         return None
     if reason.startswith(LIMIT_SLEEPS):
-        return Message("usage_limit", "usage_limit", "sleep:limit", True)
+        return Message("usage_limit", "usage_limit", "sleep:limit", True, values=_usage_values(reason))
+    if reason.startswith(USAGE_UNKNOWN) and USAGE_UNREADABLE in reason:
+        return Message("claude_login", "usage_unreadable", "sleep:login", True,
+                       values={"next": event.get("next_wake")})
     if reason.startswith(USAGE_UNKNOWN):
         return Message("claude_login", "claude_login", "sleep:login", True)
     return Message("supervisor_stopped", "stopped", "sleep:stopped", True)
 
 
 def _task_message(kind, text, event, wait=None):
-    return Message(kind, text, values={"task": event["task"]}, wait=wait)
+    return Message(kind, text, values={"task": event["task"], "project": event.get("project")}, wait=wait)
 
 
 def _ready_message(event):
@@ -122,9 +149,9 @@ def message_for(event, queen=False):
         return None
     if kind == "loop_stopped":
         return Message("needs_decision", "loop_stopped", f"loop_stopped:{event['task']}:{event['ts']}",
-                       values={"task": event["task"]}, wait=waits.decision())
+                       values={"task": event["task"], "project": event.get("project")}, wait=waits.decision())
     if kind == "supervisor_slept":
-        return _sleep_message(event["reason"])
+        return _sleep_message(event)
     if kind == "task_finished":
         if event["outcome"] in FAILED_OUTCOMES:
             return _task_message("failure", FAILED_OUTCOMES[event["outcome"]], event)
@@ -135,23 +162,31 @@ def message_for(event, queen=False):
         if event["outcome"] == "replaced":
             return _task_message("task_done", "task_replaced", event)
     if kind == "card_stuck":
-        return Message("failure", "card_stuck", f"card_stuck:{event['task']}", values={"task": event["task"]})
+        return Message("failure", "card_stuck", f"card_stuck:{event['task']}",
+                       values={"task": event["task"], "project": event.get("project")})
     if kind == "flight_left_open":
         return Message("needs_decision", "flight_left_open", f"flight_left_open:{event['task']}:{event['session']}",
-                       values={"task": event["task"]})
+                       values={"task": event["task"], "project": event.get("project")})
     if kind == "decision" and event["decision"] == "split_waits":
         return _task_message("needs_decision", "split", event, waits.yes())
     if kind == "decision" and event["decision"] == "split_approved":
         return _task_message("task_done", "split_made", event)
     if kind == "queen_accepted_split":
-        return Message("task_done", "queen_split", values={"task": event["task"], "slices": ", ".join(event["children"])})
+        return Message("task_done", "queen_split", values={"task": event["task"], "project": event.get("project"),
+                                                           "slices": ", ".join(event["children"])})
     if kind == "blocker_rewritten" and event["when"] == "defined":  # one waiting before the split is no news
-        return Message("task_done", "blocker_rewritten",
-                       values={"task": event["task"], "old": event["old"], "new": event["new"]})
-    if kind == "queen_decided" and event["action"] in ("ask_user", "drop_blocker"):
+        return Message("task_done", "blocker_rewritten", values={
+            "task": event["task"], "project": event.get("project"), "old": event["old"], "new": event["new"]})
+    if kind == "queen_decided" and event["action"] == "ask_user":
         # Once a day per task: each look while the task still waits asks again, in new words.
-        key = f"queen_asks:{event['action']}:{event['task']}:{event['ts'][:10]}"
-        return Message("needs_decision", "queen_asks", key, values={"task": event["task"]}, wait=waits.decision())
+        key = f"queen_asks:ask_user:{event['task']}:{event['ts'][:10]}"
+        return Message("needs_decision", "queen_asks", key, values={
+            "task": event["task"], "project": event.get("project"), "note": event.get("note")}, wait=waits.decision())
+    if kind == "blocker_drop_asked":  # her ask names the blocker, so the text can carry Drop and Keep
+        key = f"drop_asked:{event['task']}:{event['blocker']}:{event['ts'][:10]}"
+        return Message("needs_decision", "drop_asked", key, values={
+            "task": event["task"], "project": event.get("project"), "blocker": event["blocker"],
+            "note": event.get("reason")})
     if kind == "decision" and event["decision"] in READY_FOR_USER:
         return _ready_message(event)
     if kind == "decision" and event["decision"] == "over_budget":
@@ -174,23 +209,100 @@ def message_for(event, queen=False):
         return Message("failure", "backup_failed", f"backup_failed:{event['ts'][:10]}")
     if kind == "queen_finished" and event["brief"].startswith(COULD_NOT_FINISH):
         return Message("failure", "queen_trouble")
+    if kind == "upstream_checked" and event["behind"]:
+        # Told when the count of new upstream commits changes, and again after it was brought down to none.
+        return Message("upstream", "upstream", f"upstream:{event['behind']}", True, values={
+            "behind": event["behind"], "ahead": event["ahead"], "upstream": f"{event['remote']}/{event['branch']}"})
     return None
 
 
-def _render(message, language, theme=themes.DEFAULT, local_dir=None):
+def task_title(task, boards_dir=BOARDS_DIR):
+    """The task's title from Kandu's copy of its boards, or None when the copy does not hold it."""
+    repo, _, number = task.partition("#")
+    try:
+        paths = sorted(Path(boards_dir).glob("*.json"))
+    except OSError:
+        return None
+    for path in paths:
+        try:
+            items = json.loads(path.read_text(encoding="utf-8")).get("items") or []
+        except (OSError, ValueError):
+            continue
+        for item in items:
+            if item.get("repo") == repo and str(item.get("number")) == number and item.get("title"):
+                return " ".join(str(item["title"]).split())
+    return None
+
+
+def _cut(words):
+    """An agent's words, short enough for a phone: the dashboard keeps all of them."""
+    words = " ".join(str(words).split())
+    return words if len(words) <= NOTE_CHARS else words[:NOTE_CHARS - 1].rstrip() + "…"
+
+
+def _clock(iso):
+    """A time the user reads: local date and time, or the text as it came when it is no time."""
+    try:
+        return datetime.fromisoformat(iso).astimezone().strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return iso
+
+
+def _usage_lines(values, words):
+    """The limit's numbers and when work resumes, one per line, each number at the line's end."""
+    lines = [words["usage_now"].format(values["percent"])] if values.get("percent") else []
+    lines += [words["usage_your_limit"].format(values["limit"])] if values.get("limit") else []
+    resumes = values.get("resumes")
+    lines.append(words["usage_resumes"].format(_clock(resumes)) if resumes else words["usage_resumes_unknown"])
+    return lines
+
+
+def _link(message, level, link):
+    """The one link: where the user acts on it, else where the work is."""
+    values, task = message.values, message.values.get("task")
+    if message.text in ("main_red", "main_green"):
+        return f"https://github.com/{values['repo']}/commits"
+    if link and (level in ON_THE_DASHBOARD or message.text == "upstream"):
+        return link
+    if task is not None:
+        repo, number = task.split("#")
+        return f"https://github.com/{repo}/issues/{number}"
+    failing = values.get("failing") or ()
+    return f"https://github.com/{failing[0]}/commits" if failing else None
+
+
+def _render(message, language, theme=themes.DEFAULT, local_dir=None, link="", machine=None, now=None,
+            titles=task_title):
+    """The text: how soon to act, the project and the task, what happened, the agent's words, what it waits on, one
+    link, and the footer that says who sent it, from where and when."""
     words = messages(language, theme, local_dir)
     level = LEVELS.get(message.text, STUCK)
-    values = message.values | ({"what": _check_problems(message.values, words)} if message.text == "check_failed" else {})
-    text = f"{MARKS[level]} {words[level]}\n" + words[message.text].format(**values)
+    values = dict(message.values)
+    if message.text == "usage_limit":
+        values["which"] = words[f"usage_{values.get('which') or 'week'}"]
+    if message.text == "usage_unreadable":
+        values["next"] = _clock(values.get("next")) or words["usage_resumes_unknown"]
+    if message.text == "check_failed":
+        values["what"] = _check_problems(values, words)
+    lines = [f"{MARKS[level]} {words[level]}"]
+    if values.get("project"):
+        lines.append(words["line_project"].format(values["project"]))
+    task = values.get("task")
+    if task is not None:
+        title = titles(task) if titles else None
+        lines.append(words["line_task"].format(f"{title} · {task}" if title else task))
+    lines += words[message.text].format(**values).splitlines()
+    if message.text == "usage_limit":
+        lines += _usage_lines(values, words)
+    if values.get("note"):
+        lines.append(_cut(values["note"]))
     if message.wait:  # what it waits on, where and the next step
-        text += "".join(f"\n{line}" for line in waits.lines(message.wait, language, theme=theme, local_dir=local_dir))
-    task = message.values.get("task")
-    if message.text in ("main_red", "main_green"):
-        return f"{text}\nhttps://github.com/{message.values['repo']}/commits"
-    if task is None:  # a repo whose tests fail is linked, so the user sees its last commits
-        return text + "".join(f"\nhttps://github.com/{repo}/commits" for repo in message.values.get("failing", ()))
-    repo, number = task.split("#")
-    return f"{text}\nhttps://github.com/{repo}/issues/{number}"
+        lines += waits.lines(message.wait, language, theme=theme, local_dir=local_dir)
+    url = _link(message, level, link)
+    lines += [url] if url else []
+    stamp = (now or datetime.now().astimezone()).strftime("%Y-%m-%d %H:%M %Z").strip()
+    lines += [RULE, f"⏱ Kandu · {message.kind}", f"💻 {machine or socket.gethostname()} · {stamp}"]
+    return "\n".join(lines)
 
 
 class Telegram:
@@ -214,12 +326,24 @@ class Telegram:
             raise NotifyError(f"could not reach Telegram: {type(e).__name__}") from None
 
 
+def _cleared(message, event):
+    """For a message told until its state clears: True when this event shows the state cleared, False when it shows
+    the state still held, None when it says nothing of it."""
+    if message.key.startswith("sleep:") and event["type"] == "supervisor_slept":
+        now = _sleep_message(event)
+        return now is None or now.key != message.key
+    if message.key.startswith("upstream:") and event["type"] == "upstream_checked":
+        return not event["behind"]
+    return None
+
+
 class Notifier:
     def __init__(self, store, adapter, events, language, queen=False, buttons=False, theme=themes.DEFAULT,
-                 local_dir=None):
+                 local_dir=None, link="", machine="", titles=task_title):
         self.queen = queen
         self.theme, self.local_dir = theme, local_dir  # whose words name Kandu's roles and things (theme.py)
-        self.buttons = buttons  # an approve button under a PR that waits for the yes (telegram_bot.py)
+        self.buttons = buttons  # the buttons under a PR that waits for the yes and under a drop ask (telegram_bot.py)
+        self.link, self.machine, self.titles = link, machine, titles  # the dashboard's address, the footer's machine
         self.store = store
         self.adapter = adapter
         self.events = events
@@ -241,17 +365,17 @@ class Notifier:
             for event in reversed(self.store.events(day)):
                 if event["type"] == "notification_sent" and event["key"] == message.key:
                     return True
-                if event["type"] == "supervisor_slept":
-                    now = _sleep_message(event["reason"])
-                    if now is None or now.key != message.key:
-                        return False
+                if _cleared(message, event):
+                    return False
         return False
 
     def _buttons(self, message):
-        if not self.buttons or message.text != "pr_ready":
+        if not self.buttons or message.text not in ("pr_ready", "drop_asked"):
             return None
-        from .telegram_bot import approve_markup  # here, as telegram_bot reads this module's words
+        from .telegram_bot import approve_markup, drop_markup  # here, as telegram_bot reads this module's words
         task = message.values["task"]
+        if message.text == "drop_asked":
+            return drop_markup(task, message.values["blocker"], self.language, self.theme, self.local_dir)
         reviewed = self.store.last_event("review_finished", task=task)  # the head the yes is asked for
         return approve_markup(task, reviewed and reviewed.get("head_sha"), self.language, self.theme,
                               self.local_dir)
@@ -264,13 +388,14 @@ class Notifier:
                 if message.key is not None and self._told(message):
                     return
                 markup = self._buttons(message)
-                text = _render(message, self.language, self.theme, self.local_dir)
+                text = _render(message, self.language, self.theme, self.local_dir, self.link, self.machine,
+                               titles=self.titles)
                 self.adapter.send(text, markup) if markup else self.adapter.send(text)
             except Exception as e:
                 reason = str(e) if isinstance(e, NotifyError) else type(e).__name__
                 self.store.record("notification_failed", kind=message.kind, key=message.key, reason=reason)
                 return
-            self.store.record("notification_sent", kind=message.kind, key=message.key)
+            self.store.record("notification_sent", kind=message.kind, key=message.key, text=text)
 
 
 def notifier_for(settings, store, local_dir=None):
@@ -282,4 +407,4 @@ def notifier_for(settings, store, local_dir=None):
     adapter = Telegram(notify.telegram.bot_token_env, notify.telegram.chat_id_env)
     return Notifier(store, adapter, notify.events, notify.language or settings.language, settings.supervisor.queen,
                     getattr(notify.telegram, "buttons", False), themes.chosen(settings.dashboard.theme, local_dir),
-                    local_dir)
+                    local_dir, getattr(notify, "link", ""), getattr(notify, "machine", ""))

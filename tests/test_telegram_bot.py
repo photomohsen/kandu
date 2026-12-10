@@ -235,6 +235,40 @@ class ApproveTest(BotBase):
         self.assertIsNone(self.store.last_event("user_approved"))
 
 
+class DropTest(BotBase):
+    BODY = f"## Goal\nx\n\n## Blocked by\n#2\n\n## Out of scope\ny\n"
+
+    def setUp(self):
+        super().setUp()
+        self.connect()
+        self.cards = {1: BoardItem(REPO, 1, "Ours", "u", "In review", ["agent"], self.BODY)}
+        self.github.board_items.side_effect = lambda board: list(self.cards.values())
+        self.github.edit_issue.side_effect = lambda repo, number, title, body: self.cards.update(
+            {number: BoardItem(repo, number, title, "u", "In review", ["agent"], body)})
+        self.github.board_version.return_value = 1
+        self.store.record("blocker_drop_asked", task=TASK, project="website", blocker=f"{REPO}#2", reason="Not needed.")
+
+    def test_drop_takes_the_blocker_off_in_one_press_and_clears_the_buttons(self):
+        self.assertEqual(self.press(f"d:{TASK}:#2")["result"], "dropped")
+        self.assertEqual(self.store.last_event("blocker_dropped")["blocker"], f"{REPO}#2")
+        self.assertNotIn("#2", self.cards[1].body)
+        self.assertEqual(json.loads(self.telegram.made("editMessageReplyMarkup")[-1]["reply_markup"]), {"inline_keyboard": []})
+
+    def test_keep_leaves_the_issue_and_takes_the_ask_away(self):
+        self.assertEqual(self.press(f"k:{TASK}:#2")["result"], "kept")
+        self.github.edit_issue.assert_not_called()
+        self.assertEqual(self.store.last_event("blocker_kept")["blocker"], f"{REPO}#2")
+        self.assertEqual(self.press(f"d:{TASK}:#2")["result"], "refused")  # nothing left to answer
+
+    def test_a_press_from_another_chat_drops_nothing(self):
+        self.assertEqual(self.press(f"d:{TASK}:#2", chat="999")["result"], "not_your_chat")
+        self.assertIsNone(self.store.last_event("blocker_dropped"))
+
+    def test_a_blocker_in_another_repo_is_carried_whole(self):
+        self.assertEqual(telegram_bot.short_blocker(TASK, "acme/other#5"), "acme/other#5")
+        self.assertEqual(telegram_bot.full_blocker(TASK, "#2"), f"{REPO}#2")
+
+
 class MessageButtonTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

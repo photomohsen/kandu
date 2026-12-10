@@ -53,8 +53,9 @@ class StateTest(unittest.TestCase):
         self.assertEqual(self.store.days(), [])
 
     def test_no_event_type_carries_free_output(self):
-        for fields in EVENT_FIELDS.values():
-            self.assertFalse({"prompt", "output", "text", "command", "secret"} & set(fields))
+        for kind, fields in EVENT_FIELDS.items():
+            free = {"prompt", "output", "text", "command", "secret"} - ({"text"} if kind == "notification_sent" else set())
+            self.assertFalse(free & set(fields), kind)  # a sent text is kept so it can be read back (notify.py)
 
     def test_review_round_is_logged_even_with_no_findings(self):
         self.store.record("review_finished", criteria=None, now=NOW, task="o/r#1", project="site", run_id="r2", round=1,

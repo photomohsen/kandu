@@ -581,8 +581,8 @@ class QueenStepsTest(Base):
 
     def test_she_tells_the_user_she_asks_to_drop_a_blocker(self):
         self.drop()
-        message = notify.message_for(self.events("queen_decided")[-1], True)
-        self.assertEqual(message.kind, "needs_decision")
+        message = notify.message_for(self.events("blocker_drop_asked")[-1], True)  # her ask names the blocker
+        self.assertEqual((message.kind, message.text), ("needs_decision", "drop_asked"))
 
     def test_past_the_limit_the_task_stops_and_the_user_hears_once(self):
         told = []

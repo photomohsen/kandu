@@ -2350,6 +2350,9 @@ class Supervisor:
             return f"its issue does not name {blocker} under Blocked by"
         if any(a["task"] == task and a["blocker"] == blocker for a in queen.drop_asks(events)):
             return f"it already asks to drop {blocker}"
+        if any(e["type"] == "blocker_kept" and e["task"] == task and e["blocker"] == blocker
+               for e in self.store.events(self.store.today())):
+            return f"the user kept {blocker} today"
         events.append(self.store.record("blocker_drop_asked", task=task, project=project.name, blocker=blocker,
                                         reason=decision["note"]))
         return None

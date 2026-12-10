@@ -53,7 +53,7 @@ class TelegramMessageTest(Base):
     def said(self, theme, language, message):
         notifier, _ = self.notifier(theme, language)
         notifier.tell(message)
-        return notifier.adapter.sent[0][0]
+        return notifier.adapter.sent[0][0].split("\n" + notify.RULE)[0]  # the footer is the same in every theme
 
     def test_with_hive_a_message_reads_as_before_in_english_and_persian(self):
         trouble = Message("failure", "queen_trouble")

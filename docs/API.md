@@ -43,6 +43,7 @@ Reads are open on the bound address. Every `POST` needs `Authorization: Bearer <
 | POST | `/api/v1/reviews/{owner}/{repo}/{number}/test-again` | the user's request to test a PR's head again after its tests failed, given as `?head=SHA`; a cycle starts |
 | POST | `/api/v1/splits/{owner}/{repo}/{number}/approve` | the user's yes to that proposal; its slices become issues |
 | POST | `/api/v1/drop-blockers/{owner}/{repo}/{number}` | the user's yes to the queen's ask to drop a blocker from a task, given as `?blocker=OWNER/REPO%23N`; the blocker leaves the issue's `## Blocked by` and a cycle starts |
+| POST | `/api/v1/keep-blockers/{owner}/{repo}/{number}` | the user's no to the queen's ask to drop a blocker, given as `?blocker=OWNER/REPO%23N`; nothing on GitHub changes, the ask leaves the dashboard, and she may not ask it again that day |
 | POST | `/api/v1/drop-blockers` | `enabled=true` or `false`: let the queen ask to drop a blocker, or stop her, in `kandu.yaml`; off is the default |
 | POST | `/api/v1/notify` | `events=` a comma list of the kinds to send (`notify.events`), or `none`: written in `kandu.yaml`, and the next cycle uses it; answers `{"notify": {...}}` as in the state |
 | POST | `/api/v1/telegram/token` | the bot's token, in the request's form body as `token=`, never in the URL: checked with Telegram's `getMe`, then written in `local/.env` under `notify.telegram.bot_token_env`; answers `{"notify": {...}}` as in the state, which says only that it is set. `400` with Telegram's answer when it is refused |

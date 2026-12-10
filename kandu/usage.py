@@ -150,12 +150,17 @@ def pace(limits, week_resets, now=None):
     return Pace(day, round(limits.weekly_percent * day / 7), (start + timedelta(days=day)).isoformat(timespec="seconds"))
 
 
+def _resets(when):
+    """When the limit resets, for the user's text (notify.py), or nothing when `/usage` did not say."""
+    return f", resets {when}" if when else ""
+
+
 def over_limit(usage, limits, now=None):
     """Returns why usage is over a limit, or None if it is under every one."""
     if usage.session >= limits.session_5h_percent:
-        return f"5-hour usage at {usage.session}%, limit {limits.session_5h_percent}%"
+        return f"5-hour usage at {usage.session}%, limit {limits.session_5h_percent}%" + _resets(usage.session_resets)
     if usage.week >= limits.weekly_percent:
-        return f"weekly usage at {usage.week}%, limit {limits.weekly_percent}%"
+        return f"weekly usage at {usage.week}%, limit {limits.weekly_percent}%" + _resets(usage.week_resets)
     today = pace(limits, usage.week_resets, now)
     if today is not None and usage.week >= today.allowed:
         return (f"weekly usage at {usage.week}%, day {today.day} of 7 allows {today.allowed}% "

@@ -49,6 +49,7 @@ EVENT_FIELDS = {
     "blocker_rewritten": TASK_FIELDS + ("old", "new", "when"),
     "blocker_drop_asked": TASK_FIELDS + ("blocker", "reason"),
     "blocker_dropped": TASK_FIELDS + ("blocker",),
+    "blocker_kept": TASK_FIELDS + ("blocker",),  # the user said no to her ask: she asks no more that day
     "split_declined": TASK_FIELDS,
     "task_held": TASK_FIELDS + ("areas", "reason"),
     "hold_released": TASK_FIELDS,
@@ -98,7 +99,7 @@ EVENT_FIELDS = {
     "backup_made": ("copy", "files", "removed"),
     "backup_failed": ("reason",),
     "backup_changed": ("enabled", "at", "destination", "keep"),
-    "notification_sent": ("kind", "key"),
+    "notification_sent": ("kind", "key", "text"),
     "notification_failed": ("kind", "key", "reason"),
     "copy_not_read": ("detail",),
     "cleaned": TASK_FIELDS + ("what", "target"),

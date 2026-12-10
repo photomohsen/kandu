@@ -18,14 +18,14 @@ class NotifyTest(unittest.TestCase):
     def test_a_long_outage_is_told_once_and_its_end_only_if_it_was_told(self):
         down = notify.message_for({"type": "machine_unreachable", "machine": "laptop", "since": SINCE, "waiting": 2})
         self.assertEqual((down.kind, down.key), ("machine_unreachable", f"machine_unreachable:laptop:{SINCE}"))
-        self.assertIn("Machine laptop has not answered since 2026-11-10 08:30. Tasks waiting for it: 2.",
+        self.assertIn("A machine does not answer.\nMachine: laptop\nSince: 2026-11-10 08:30\nTasks waiting for it: 2\n",
                       notify._render(down, "en"))
         back = notify.message_for({"type": "machine_up", "machine": "laptop", "since": SINCE, "told": True})
         self.assertIn("reachable again", notify._render(back, "en"))
         self.assertTrue(notify._render(back, "en").startswith(notify.MARKS[notify.FOR_YOUR_INFO]))
         self.assertIsNone(notify.message_for({"type": "machine_up", "machine": "laptop", "since": SINCE, "told": False}))
         self.assertIn("machine_unreachable", NOTIFY_EVENTS)
-        self.assertIn("ماشین laptop", notify._render(down, "fa"))
+        self.assertIn("ماشین: laptop", notify._render(down, "fa"))
 
 
 class StateTest(unittest.TestCase):

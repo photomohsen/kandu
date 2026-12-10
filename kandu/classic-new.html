@@ -1585,7 +1585,7 @@ const HEAD_HINTS = {setting_workers: "setting_workers_hint", setting_priority: "
 // Telegram: which kinds of news Kandu sends, as `notify.events` in the config; the bot's token and the chat stay in
 // local/.env and never reach the page. The kinds go in the order a user meets them; one the page does not know yet
 // comes last, by its name.
-const NOTIFY_ORDER = ["pr_ready", "task_done", "needs_decision", "failure", "supervisor_stopped", "usage_limit", "claude_login", "machine_unreachable"];
+const NOTIFY_ORDER = ["pr_ready", "task_done", "needs_decision", "failure", "supervisor_stopped", "usage_limit", "claude_login", "machine_unreachable", "upstream"];
 const notifyKinds = n => [...NOTIFY_ORDER.filter(k => n.kinds.includes(k)), ...n.kinds.filter(k => !NOTIFY_ORDER.includes(k))];
 const notifyPath = events => `/notify?events=${encodeURIComponent([...events].join(",") || "none")}`;  // none: send nothing
 // Telegram's connection: the bot's token and the chat go in a POST's body to local/.env, so they are in no URL and no

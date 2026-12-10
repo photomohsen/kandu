@@ -6,13 +6,13 @@ texts carry no news (which limit, when work resumes, a stop the user made himsel
 title are missing; and one question was sent seven times in 30 minutes (already fixed by #173). A daily upstream
 text from a local script also mixed Persian and English inside one sentence, which a phone shows out of order.
 
-The user agreed to every decision below. The spec and the tickets come from this record.
+The user agreed to every decision below, and asked for them to be built in one change, without tickets.
 
 | # | Decision |
 |---|---|
 | 1 | The text carries the queen's question or the blocker-drop reason itself, cut to about 300 characters and escaped. It goes only to the owner's own chat (ADR 0004). |
 | 2 | Colours: a question or a blocker-drop ask is 🟡 (your turn). Only a real stop is 🔴. |
-| 3 | When the usage page has a new format, the text says Kandu cannot read usage, in 🟡, and Kandu opens a fix task. It never says the login may have failed. |
+| 3 | When Kandu cannot read the usage page, the text says so in 🟡 with the time it tries again. It never says the login may have failed. Built without the fix task: the log shows the page unreadable for one cycle at a time (2026-12-03, 12-08, 12-10), each time read fine at the next try, so a task would chase a passing hitch. |
 | 4 | A usage limit sends one text when work stops: which limit, the percent, and the time work resumes. No text when work resumes. A stop the user made himself sends nothing. |
 | 5 | A blocker-drop ask carries two buttons: Drop and Keep. Keep stops the queen asking about that task again the same day. |
 | 6 | Every text names the project and the task title. Its one link goes where the answer is given (the dashboard or Didban), not only to the issue. |
@@ -33,12 +33,6 @@ The user agreed to every decision below. The spec and the tickets come from this
 
 - A test presses Drop and Keep on a blocker-drop ask and checks what Kandu records.
 
-## Ticket split
+## How it was built
 
-1. Text log, footer, project name and task title (decisions 6, 7, 8).
-
-2. Colours, the usage-page text, the usage-limit text and no text for a user stop (decisions 2, 3, 4).
-
-3. The question's words and the Drop and Keep buttons (decisions 1, 5).
-
-4. Persian line layout and the one upstream check (decisions 9, 10).
+One change, in four parts: the text log, footer, project and title (6, 7, 8); the colours, usage and stop texts (2, 3, 4); the question's words and the Drop and Keep buttons (1, 5); the Persian line layout and the one upstream check (9, 10).

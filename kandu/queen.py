@@ -239,7 +239,7 @@ def without_blocker(body, repo, key):
 
 
 def drop_asks(events):
-    """Her asks to drop a blocker that the user has not said yes to, oldest first: one per task and blocker.
+    """Her asks to drop a blocker that the user has not answered, oldest first: one per task and blocker.
 
     A task that ended asks nothing. Whether the issue still names the blocker is for the caller to check.
     """
@@ -249,7 +249,7 @@ def drop_asks(events):
         if event["type"] == "blocker_drop_asked":
             asks[pair] = {"task": event["task"], "project": event["project"], "blocker": event["blocker"],
                           "reason": event["reason"], "ts": event["ts"]}
-        elif event["type"] == "blocker_dropped":
+        elif event["type"] in ("blocker_dropped", "blocker_kept"):
             asks.pop(pair, None)
         elif event["type"] == "task_finished" and event["outcome"] in ENDED:
             asks = {key: ask for key, ask in asks.items() if key[0] != event["task"]}
