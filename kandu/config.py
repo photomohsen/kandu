@@ -167,6 +167,7 @@ class Upstream:
     branch: str = "main"           # its branch the install's `main` is counted against
     every_hours: int = 4           # how often the dashboard checks by itself; "Check now" checks at once
     project: str = ""              # the project in projects.yaml whose repo is this install's own copy
+    issues: bool = False           # Didban's start lists the remote's open issues not marked seen; for its maintainer
 
 
 @dataclass
@@ -272,6 +273,8 @@ class Project:
     reports: list[str] = field(default_factory=list)   # files on its machine that `kandu.brief show` reads, read-only
     models: dict[str, str] = field(default_factory=dict)   # role -> model for this project; a role not named here
                                                            # runs on `claude.models`, and without it on Claude's default
+    watched_elsewhere: bool = False  # another system reads the event log for this project: no chat message about its
+                                     # tasks; every event is still logged, and messages about Kandu itself still go
     archived: bool = False           # kept in the registry, out of every run, sync and look; `kandu.archive` sets it
 
 

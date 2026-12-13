@@ -13,7 +13,7 @@ from kandu import dashboard, notify, text, waits
 from kandu.config import ConfigError, load_config
 from kandu.notify import Message
 from tests.test_dashboard import TOKEN, Base
-from tests.test_looks import NODE, ROOT, Served, browser, line, read, run_js
+from tests.test_looks import NODE, ROOT, Served, browser, chrome_profile, line, read, run_js
 from tests.words import TESTISH, add_language, languages_js
 
 SHIPPED = ROOT / "kandu" / "languages"
@@ -182,7 +182,7 @@ class NumbersTest(unittest.TestCase):
 @unittest.skipUnless(NODE and browser(), "needs node and a Chromium to open the page")
 class BrowserTest(Served):
     def drive(self, languages):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
+        with chrome_profile() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_languages.js"), browser(), self.base, profile, json.dumps(languages)],
                                   capture_output=True, text=True, timeout=150)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

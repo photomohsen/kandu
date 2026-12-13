@@ -207,6 +207,7 @@ class StateStore:
         self.by_hand_labelled_file = self.root / "by-hand-labelled"  # The one-time `by-hand` backfill ran.
         self.clean_since_file = self.root / "clean-since"  # Only a task merged after this is cleaned up.
         self.version_read_file = self.root / "version-read"  # The newest version whose upgrade notice was read.
+        self.upstream_seen_file = self.root / "upstream-issues-seen.json"  # Issue numbers Didban lists no more, by repo.
         self.listeners = []  # Called with each event once it is in the log.
 
     def _make_dirs(self):
@@ -442,6 +443,22 @@ class StateStore:
 
     def mark_version_read(self, version):
         self._write_private(self.root, self.version_read_file.name, f"{version}\n")
+
+    def upstream_issues_seen(self, repo):
+        """The numbers of `repo`'s issues marked seen, so Didban's start lists them no more."""
+        try:
+            seen = json.loads(self.upstream_seen_file.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return set()
+        return set(seen.get(repo.lower(), []))
+
+    def mark_upstream_issue_seen(self, repo, number):
+        try:
+            seen = json.loads(self.upstream_seen_file.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            seen = {}
+        seen[repo.lower()] = sorted(set(seen.get(repo.lower(), [])) | {int(number)})
+        self._write_private(self.root, self.upstream_seen_file.name, json.dumps(seen, indent=2) + "\n")
 
     def pause_project(self, name):
         self._make_dirs()

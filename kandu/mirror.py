@@ -179,16 +179,21 @@ class Mirror:
     def board_layout(self, board):
         """From the copy: the board's id, its columns in Kandu's names, as a card's `status` has them, and each field
         with its id and its options' ids as GitHub names them, which a card change needs."""
-        meta = self._board(board)["meta"]
+        data = self._board(board)
+        meta = data["meta"]
         ours = {theirs: ours for ours, theirs in board.columns.items()}
         columns = [ours.get(name, name) for name in meta["fields"].get("Status", {}).get("options", {})]
-        return {"project_id": meta["project_id"], "columns": columns, "fields": meta["fields"]}
+        return {"project_id": meta["project_id"], "columns": columns, "fields": meta["fields"],
+                "read_at": data["read_at"]}
 
     def board_columns(self, board):
         return self.remote.board_columns(board)
 
     def board_fields(self, board):
         return self.remote.board_fields(board)
+
+    def read_board_fields(self, board):
+        return self.remote.read_board_fields(board)
 
     def create_board(self, owner, title, columns):
         return self.remote.create_board(owner, title, columns)

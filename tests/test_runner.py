@@ -980,6 +980,13 @@ class RunFolderTest(GitCase):
                 self.assertEqual(self.runner.run_command(self.project(), str(self.home), SEE_TMP, "run-on"), 0)
                 self.assert_had_its_own_folder_now_gone()
 
+    def test_a_long_run_id_still_gets_a_short_folder(self):
+        # A socket under TMPDIR must fit Linux's 107 bytes, so the folder is kandu-<8 hex>, whatever the run id.
+        self.use()
+        self.assertEqual(self.runner.run_command(self.project(), str(self.home), SEE_TMP, "r-" + "long-run-id-" * 10), 0)
+        self.assertRegex(Path(self.seen()).name, r"^kandu-[0-9a-f]{8}$")
+        self.assert_had_its_own_folder_now_gone()
+
     def test_each_run_has_a_fresh_folder(self):
         self.use()
         self.runner.run_command(self.project(), str(self.home), SEE_TMP, "run-a")

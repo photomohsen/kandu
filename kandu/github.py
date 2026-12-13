@@ -44,6 +44,11 @@ THREADS_QUERY = costed("""query($owner: String!, $name: String!, $number: Int!) 
 BLOCKED_BY_NODE = "blockedBy(first: 50) { nodes { number repository { nameWithOwner } } }"
 SELECT_VALUE = "... on ProjectV2ItemFieldSingleSelectValue { name }"
 # `fieldValueByName` is what keeps this at one point a page: `gh project item-list` costs 100.
+BOARD_FIELDS_QUERY = costed("""query($owner: String!, $number: Int!) {
+  repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: $number) {
+    fields(first: 50) { nodes { ... on ProjectV2FieldCommon { name } ... on ProjectV2SingleSelectField { options { name } } } }
+  } } }
+}""")
 BOARD_QUERY = costed(f"""query($owner: String!, $number: Int!, $after: String) {{
   repositoryOwner(login: $owner) {{ ... on ProjectV2Owner {{ projectV2(number: $number) {{
     id
@@ -108,6 +113,7 @@ CHANGE_QUERY = costed(f"""query($owner: String!, $name: String!, $number: Int!) 
 }}""")
 REPO_ISSUE_LIMIT = 500
 OPEN_PR_LIMIT = 100
+UPSTREAM_ISSUE_LIMIT = 100
 CONTENT_QUERY = costed("query($url: URI!) { resource(url: $url) { ... on Issue { id } ... on PullRequest { id } } }")
 ADD_ITEM = ("mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: {projectId: $project, contentId: $content}) "
             "{ item { id } } }")
@@ -459,6 +465,15 @@ class GitHub:
         data = self._json(["project", "field-list", str(board.number), "--owner", board.owner, "--format", "json"])
         return [field["name"] for field in data["fields"]]
 
+    def read_board_fields(self, board):
+        """One GraphQL read that asks its cost: the board's field names and its `Status` options (its columns),
+        each as GitHub names them."""
+        data = self._graphql(BOARD_FIELDS_QUERY, owner=board.owner, number=board.number)
+        project = ((data["data"].get("repositoryOwner") or {}).get("projectV2")) or {}
+        nodes = [f for f in (project.get("fields") or {}).get("nodes", []) if f.get("name")]
+        status = next((f for f in nodes if f["name"] == "Status"), {})
+        return {"columns": [o["name"] for o in status.get("options") or []], "fields": [f["name"] for f in nodes]}
+
     def create_board(self, owner, title, columns):
         """Creates a board and gives its `Status` field exactly these columns."""
         board = self._json(["project", "create", "--owner", owner, "--title", title, "--format", "json"])
@@ -535,6 +550,11 @@ class GitHub:
             if made:
                 return made
             raise GitHubError(f"{e}; no issue was made, so running it again is safe") from e
+
+    def create_bug_report(self, repo, title, body):
+        """Files a bug report on Kandu's public repo, usually not the user's own, and returns its URL. It creates
+        and adds no label, which only the repo's maintainers may do; a lost answer is looked for as above."""
+        return self.create_issue(repo, title, body, spec=True)
 
     def _made_just_now(self, repo, title, body):
         """The URL of the newest issues' one with exactly this title and body, or None."""
@@ -661,9 +681,29 @@ class GitHub:
     def issue_text(self, repo, number):
         return self._json(["issue", "view", str(number), "--repo", repo, "--json", "title,body,url"])
 
+    def open_issues(self, repo, limit=UPSTREAM_ISSUE_LIMIT):
+        """Each open issue of `repo`, as {"number", "title"}; PRs are not issues here."""
+        return self._json(["issue", "list", "--repo", repo, "--state", "open", "--limit", str(limit),
+                           "--json", "number,title"])
+
     def issue_is_open(self, repo, number):
         data = self._json(["issue", "view", str(number), "--repo", repo, "--json", "state"])
         return data["state"] == "OPEN"
+
+    def merge_commit(self, repo, number):
+        """The SHA of the commit a merged PR made on its base branch, or None when it made none."""
+        data = self._json(["pr", "view", str(number), "--repo", repo, "--json", "mergeCommit"])
+        return (data.get("mergeCommit") or {}).get("oid")
+
+    def on_branch(self, repo, branch, sha):
+        """Whether the commit `sha` is in `branch` of `repo`. A commit GitHub does not know there is not."""
+        try:
+            data = self._json(["api", f"repos/{repo}/compare/{branch}...{sha}"])
+        except GitHubError as e:
+            if "Not Found" in str(e) or "404" in str(e):
+                return False
+            raise
+        return data.get("status") in ("identical", "behind")
 
     def close_issue(self, repo, number):
         self._run(["api", f"repos/{repo}/issues/{number}", "-X", "PATCH", "-f", "state=closed"])

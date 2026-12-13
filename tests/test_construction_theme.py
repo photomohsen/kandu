@@ -3,13 +3,14 @@ import json
 import os
 import re
 import subprocess
-import tempfile
+import time
 import unittest
 
 from kandu import text, theme
 from kandu.github import BoardItem
-from tests.test_looks import NODE, ROOT, Served, browser
-from tests.test_plain_theme import HEXAGON, HIVE_DRAWING, METAPHOR, contrast
+from tests.test_looks import NODE, ROOT, Served, browser, chrome_profile
+from tests.test_plain_theme import (HEXAGON, HIVE_DRAWING, METAPHOR, a_task_naming_hive, contrast, metaphor_words,
+                                    release_notes_naming_hive)
 from tests.test_dashboard import REPO
 from tests.test_theme import choose, missing_words, read_json
 
@@ -107,13 +108,38 @@ class ConstructionColorsTest(unittest.TestCase):
 @unittest.skipUnless(NODE and browser(), "needs node and a Chromium to open the page")
 class ConstructionPageTest(Served):
     def drive(self, asked):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
+        with chrome_profile() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_theme.js"), browser(), self.base, profile, json.dumps(asked)],
                                   capture_output=True, text=True, timeout=400)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
         report = json.loads(done.stdout)
         self.assertEqual(report["errors"], [])
         return {case["asked"]: case["seen"] for case in report["results"]}
+
+    def test_the_reading_waits_for_the_board_however_slow_it_is_to_read(self):
+        # The overview is first drawn from the state alone, with only the task at work: a slow board must not be
+        # read as an overview with one task (#239). The served board puts five tasks on the overview.
+        items = self.github.board_items.return_value
+
+        def slow(*_, **__):
+            time.sleep(1.5)
+            return items
+        self.github.board_items.side_effect = slow
+        self.assertEqual(self.drive(["en"])["en"]["tasks"], 5)
+
+    def test_a_board_that_never_answers_fails_the_reading_with_a_clear_message(self):
+        # Past its wait the driver says why it stopped, rather than counting the tasks of a half-drawn overview.
+        items = self.github.board_items.return_value
+
+        def stuck(*_, **__):
+            time.sleep(40)
+            return items
+        self.github.board_items.side_effect = stuck
+        with chrome_profile() as profile:
+            done = subprocess.run([NODE, str(ROOT / "tests" / "drive_theme.js"), browser(), self.base, profile, json.dumps(["en"])],
+                                  capture_output=True, text=True, timeout=400)
+        self.assertNotEqual(done.returncode, 0, done.stdout[-3000:])
+        self.assertIn("en: the overview was not drawn with the board within 20 s", done.stderr)
 
     def test_with_construction_the_page_shows_a_2_5d_site_and_no_bee_flower_hive_meadow_or_honey(self):
         hive = self.drive(["en"])["en"]
@@ -125,9 +151,8 @@ class ConstructionPageTest(Served):
         for asked, page in seen.items():
             code = asked.split("/")[0]
             self.assertGreaterEqual(len(page["words"]), 6, asked)  # every tab was opened
-            for words in page["words"]:
-                found = METAPHOR[code].findall(words)
-                self.assertEqual(found, [], (asked, found))
+            found = metaphor_words(page, code)
+            self.assertEqual(found, [], (asked, found))
             for drawing in HIVE_DRAWING:
                 self.assertNotIn(drawing, page["scene"] + page["legend"] + page["wake"], (asked, drawing))
             self.assertNotIn(HEXAGON, page["cell"] + page["brand"], asked)
@@ -145,6 +170,21 @@ class ConstructionPageTest(Served):
         light, dark = read_json(CONSTRUCTION / "theme.json")["colors"]["light"], read_json(CONSTRUCTION / "theme.json")["colors"]["dark"]
         self.assertEqual((seen["en"]["bg"], seen["en"]["ink"]), (light["bg"], light["ink"]))
         self.assertEqual((seen["fa/dark"]["bg"], seen["fa/dark"]["ink"]), (dark["bg"], dark["ink"]))
+
+    def test_release_notes_naming_hive_in_the_upgrade_notice_leave_the_check_passing(self):
+        release_notes_naming_hive(self)
+        choose(self.root / "local", "construction")
+        page = self.drive(["en"])["en"]
+        self.assertIn("bees in the Hive theme", page["notice"])  # the notice shows it
+        self.assertEqual(metaphor_words(page, "en"), [])
+
+    def test_the_same_words_in_the_pages_own_text_still_fail_the_check(self):
+        release_notes_naming_hive(self)
+        a_task_naming_hive(self)
+        choose(self.root / "local", "construction")
+        page = self.drive(["en"])["en"]
+        self.assertIn("bees in the Hive theme", page["notice"])
+        self.assertEqual(sorted(set(metaphor_words(page, "en"))), ["Hive", "bees"])
 
     def test_the_site_reads_on_a_phone_and_a_wide_screen_with_no_sideways_scroll(self):
         choose(self.root / "local", "construction")

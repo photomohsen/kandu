@@ -11,7 +11,7 @@ const [browserPath, base, profile, languagesJson] = process.argv.slice(2);
 const languages = JSON.parse(languagesJson);
 const browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--password-store=basic", "--remote-debugging-port=0",
                                     `--user-data-dir=${profile}`, "about:blank"], {stdio: ["ignore", "ignore", "pipe"]});
-const fail = message => { console.error(message); browser.kill(); process.exit(1); };
+const {stop, fail} = require("./browser_stop")(browser);
 setTimeout(() => fail("the browser took too long"), 120000);
 const endpoint = new Promise((resolve, reject) => {
   let said = "";
@@ -19,11 +19,13 @@ const endpoint = new Promise((resolve, reject) => {
   browser.on("exit", () => reject(new Error(`the browser stopped: ${said}`)));
 });
 let socket, next = 0, session = null;
-const waiting = new Map(), errors = [];
+const waiting = new Map(), errors = [], boardRead = new Set();
+let boardDrawn = false;
 const send = (method, params = {}) => new Promise((resolve, reject) => {
   const id = ++next; waiting.set(id, {resolve, reject});
   socket.send(JSON.stringify({id, method, params, ...(session ? {sessionId: session} : {})}));
 });
+const DRAWN_WITHIN = 20000;  // how long the overview may take to draw with the board
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function evaluate(expression) {
   const answer = await send("Runtime.evaluate", {expression, awaitPromise: true, returnByValue: true});
@@ -47,16 +49,22 @@ const READ = `(() => { const html = document.documentElement, scene = document.g
                   + document.getAnimations().filter(a => a.playState === "running").length}; })()`;
 // Every word a user can see on the open tab: its text, and the hints, labels and SVG titles shown on hover.
 // The theme picker names every other theme the install has, by its own name: those are choices, not this theme's words.
+// The upgrade notice's entries are the changelog as written, which may name any theme: release notes, not this theme's
+// words. They are left out here and read on their own, as "notice"; the notice's title and button are still read.
 const WORDS = `(() => { const picker = document.querySelector('select[data-install="dashboard.theme"]');
   const all = picker ? [...picker.options] : [];
   all.filter(o => !o.selected).forEach(o => o.remove());
+  const entries = document.getElementById("upgradeentries"), notes = entries ? [...entries.childNodes] : [];
+  if (entries) entries.replaceChildren();
   const read = [document.body.innerText,
   ...[...document.querySelectorAll("[title], [aria-label], [placeholder], [alt]")].filter(el => el.getClientRects().length)
      .flatMap(el => ["title", "aria-label", "placeholder", "alt"].map(name => el.getAttribute(name) || "")),
   ...[...document.querySelectorAll("svg title")].filter(el => el.parentElement.getClientRects().length).map(el => el.textContent),
   document.title].join("\\n");
   if (picker) picker.replaceChildren(...all);
+  if (entries) entries.replaceChildren(...notes);
   return read; })()`;
+const NOTICE = `(() => { const box = document.getElementById("upgrade"); return box && !box.hidden ? document.getElementById("upgradeentries").innerText : ""; })()`;
 const TABS = `[...document.querySelectorAll("button.tab[data-tab]")].map(el => el.dataset.tab)`;
 (async () => {
   socket = new WebSocket(await endpoint);
@@ -64,12 +72,16 @@ const TABS = `[...document.querySelectorAll("button.tab[data-tab]")].map(el => e
     const message = JSON.parse(data);
     if (message.id && waiting.has(message.id)) { const {resolve, reject} = waiting.get(message.id); waiting.delete(message.id);
       message.error ? reject(new Error(message.error.message)) : resolve(message.result); }
+    // The overview is first drawn from the state alone, then again with the board: count its tasks only once the
+    // board's answer has come since the last navigation.
+    if (message.method === "Network.responseReceived" && new URL(message.params.response.url).pathname === "/api/v1/queue") boardRead.add(message.params.requestId);
+    if (message.method === "Network.loadingFinished" && boardRead.has(message.params.requestId)) boardDrawn = true;
     if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
   };
   await new Promise(resolve => { socket.onopen = resolve; });
   const {targetId} = await send("Target.createTarget", {url: "about:blank"});
   session = (await send("Target.attachToTarget", {targetId, flatten: true})).sessionId;
-  await send("Runtime.enable"); await send("Page.enable");
+  await send("Runtime.enable"); await send("Page.enable"); await send("Network.enable");
   const results = [];
   for (const asked of languages) {
     const [lang, scheme = "light", wide, field] = asked.split("/");
@@ -79,17 +91,22 @@ const TABS = `[...document.querySelectorAll("button.tab[data-tab]")].map(el => e
     await send("Page.navigate", {url: base + "/"}); await sleep(600);
     await evaluate(`localStorage.setItem("kandu-language", "${lang}")`);
     if (field) await evaluate(`localStorage.setItem("kandu-field", "${field}")`);
+    boardDrawn = false;
     await send("Page.navigate", {url: base + "/"});
+    // Until the overview is drawn with the board, and two readings in a row show the same drawing.
     let seen = null, before = null;
-    for (let i = 0; i < 40; i++) {  // until the overview is drawn, with the same tasks on two reads in a row
+    for (let waited = 0; ; waited += 250) {
+      if (waited >= DRAWN_WITHIN) fail(`${asked}: the overview was not drawn with the board within ${DRAWN_WITHIN / 1000} s`
+                                       + ` (board read: ${boardDrawn}, last reading: ${seen ? `${seen.tasks} tasks, ${seen.scene.length} characters of drawing` : "none"})`);
       await sleep(250);
       seen = await evaluate(READ).catch(() => null);
-      const drawn = seen && seen.scene.includes("<svg") && seen.legend;
-      if (drawn && before === seen.tasks) break;
-      before = drawn ? seen.tasks : null;
+      const drawn = boardDrawn && seen && seen.scene.includes("<svg") && seen.legend;
+      if (drawn && before && before.scene === seen.scene && before.legend === seen.legend) break;
+      before = drawn ? seen : null;
     }
     if (seen) {
       seen.words = [];
+      seen.notice = await evaluate(NOTICE);
       for (const tab of await evaluate(TABS)) {
         await evaluate(`document.querySelector('button.tab[data-tab="${tab}"]').click()`); await sleep(700);
         seen.words.push(await evaluate(WORDS));
@@ -100,5 +117,5 @@ const TABS = `[...document.querySelectorAll("button.tab[data-tab]")].map(el => e
     results.push({asked, seen});
   }
   // Exit only once the whole report is written: a pipe takes 64 KB at a time.
-  process.stdout.write(JSON.stringify({errors, results}) + "\n", () => { browser.kill(); process.exit(0); });
+  process.stdout.write(JSON.stringify({errors, results}) + "\n", () => { stop(0); });
 })().catch(error => fail(error.stack || String(error)));

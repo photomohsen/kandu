@@ -1,12 +1,12 @@
 """The Plain theme: Kandu with no metaphor, for a company that wants no bees, in English and Persian (#174)."""
+import dataclasses
 import json
 import re
 import subprocess
-import tempfile
 import unittest
 
-from kandu import text, theme
-from tests.test_looks import NODE, ROOT, Served, browser
+from kandu import text, theme, version
+from tests.test_looks import NODE, ROOT, Served, browser, chrome_profile
 from tests.test_theme import choose, missing_words, read_json
 
 PLAIN = ROOT / "kandu" / "themes" / "plain"
@@ -24,6 +24,28 @@ METAPHOR = {
 # Hive's drawing on the page: its flowers, bees with wings, soil, hills, sky and the hive's bands.
 HIVE_DRAWING = ('class="bloom"', 'class="wing', 'class="soil', 'class="hill', 'id="sky"', 'class="band"', 'class="stripe"')
 HEXAGON = "polygon(25% 0"
+
+
+def metaphor_words(page, code):
+    """Every bee, flower, hive, meadow or honey word the page shows, tab by tab: the page's own text, without the
+    upgrade notice's changelog entries, which are release notes as written and may name any theme (#240)."""
+    return [found for words in page["words"] for found in METAPHOR[code].findall(words)]
+
+
+def release_notes_naming_hive(test):
+    """Serves an install whose newest changelog entry, shown in the upgrade notice, names the Hive theme."""
+    install = test.root / "install"
+    install.mkdir()
+    (install / "VERSION").write_text("9.9.0\n", encoding="utf-8")
+    (install / "CHANGELOG.md").write_text("# Changelog\n\n## 9.9.0 - 2026-12-01\n\n### Features\n"
+                                          "- The board draws its bees in the Hive theme (#1)\n", encoding="utf-8")
+    test.api.releases = version.Releases(install)
+
+
+def a_task_naming_hive(test):
+    """Puts the same words in the page's own text: the title of a task on the board."""
+    items = test.github.board_items.return_value
+    items[0] = dataclasses.replace(items[0], title="The board draws its bees in the Hive theme")
 
 
 def luminance(color):
@@ -101,7 +123,7 @@ class PlainColorsTest(unittest.TestCase):
 @unittest.skipUnless(NODE and browser(), "needs node and a Chromium to open the page")
 class PlainPageTest(Served):
     def drive(self, asked):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
+        with chrome_profile() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_theme.js"), browser(), self.base, profile, json.dumps(asked)],
                                   capture_output=True, text=True, timeout=280)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])
@@ -120,9 +142,8 @@ class PlainPageTest(Served):
         for asked, page in seen.items():
             code = asked.split("/")[0]
             self.assertGreaterEqual(len(page["words"]), 6, asked)  # every tab was opened
-            for words in page["words"]:
-                found = METAPHOR[code].findall(words)
-                self.assertEqual(found, [], (asked, found))
+            found = metaphor_words(page, code)
+            self.assertEqual(found, [], (asked, found))
             for drawing in HIVE_DRAWING:
                 self.assertNotIn(drawing, page["scene"] + page["legend"] + page["wake"], (asked, drawing))
             self.assertNotIn(HEXAGON, page["cell"] + page["brand"], asked)
@@ -137,6 +158,21 @@ class PlainPageTest(Served):
         light, dark = read_json(PLAIN / "theme.json")["colors"]["light"], read_json(PLAIN / "theme.json")["colors"]["dark"]
         self.assertEqual((seen["en"]["bg"], seen["en"]["ink"]), (light["bg"], light["ink"]))
         self.assertEqual((seen["fa/dark"]["bg"], seen["fa/dark"]["ink"]), (dark["bg"], dark["ink"]))
+
+    def test_release_notes_naming_hive_in_the_upgrade_notice_leave_the_check_passing(self):
+        release_notes_naming_hive(self)
+        choose(self.root / "local", "plain")
+        page = self.drive(["en"])["en"]
+        self.assertIn("bees in the Hive theme", page["notice"])  # the notice shows it
+        self.assertEqual(metaphor_words(page, "en"), [])
+
+    def test_the_same_words_in_the_pages_own_text_still_fail_the_check(self):
+        release_notes_naming_hive(self)
+        a_task_naming_hive(self)
+        choose(self.root / "local", "plain")
+        page = self.drive(["en"])["en"]
+        self.assertIn("bees in the Hive theme", page["notice"])
+        self.assertEqual(sorted(set(metaphor_words(page, "en"))), ["Hive", "bees"])
 
 
 if __name__ == "__main__":

@@ -53,6 +53,25 @@ class MeterScriptTest(unittest.TestCase):
         self.env["PATH"] = f"{loop}:{self.env['PATH']}"
         self.assertEqual(self.call("issue", "list").returncode, 3)
 
+    def test_a_meter_of_another_checkout_is_not_the_real_gh(self):
+        # A worktree's meter first on PATH, the live install's after it: neither may take the other for the real
+        # gh, or the two call each other until the caller's timeout and the chain runs on after it.
+        other = self.tmp / "other" / "meter"
+        other.mkdir(parents=True)
+        (other / "gh").write_text(ghmeter.METER.read_text())
+        (other / "gh").chmod(0o755)
+        self.env["PATH"] = f"{ghmeter.METER_DIR}:{other}:{self.env['PATH']}"
+        proc = subprocess.Popen([str(ghmeter.METER), "issue", "list"], stdout=subprocess.PIPE, text=True,
+                                env=self.env, start_new_session=True)
+        try:
+            out, _ = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, 9)
+            proc.communicate()
+            self.fail("the two meters called each other instead of the real gh")
+        self.assertEqual((out, proc.returncode), ("real issue list\n", 3))
+        self.assertEqual(len(self.lines()), 1)
+
 
 class MeterBackoffTest(unittest.TestCase):
     """Every `gh` through the meter, an agent's too, honors GitHub's back-off and starts one when refused."""

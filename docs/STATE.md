@@ -169,7 +169,7 @@ A snapshot, replaced atomically, so a reader never sees half a file.
 `phase` is `implement`, `review round N`, `sizing notes` or `fix round N`.
 
 ## gh/<day>.jsonl
-`meter/gh` stands first on the PATH of Kandu, its agents, Didban and dashboard sessions. It runs the real `gh` and writes one line per call:
+`meter/gh` stands first on the PATH of Kandu, its agents, Didban and dashboard sessions. It runs the real `gh`, the first on the PATH that is no copy of the meter, and writes one line per call:
 
 | Field | Meaning |
 |---|---|

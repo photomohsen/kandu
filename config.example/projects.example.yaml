@@ -46,6 +46,9 @@ projects:
                                        # questions for the user; off, those wait for the user's yes. The dashboard's switch wins
     watch_main: false                  # true: when a PR's tests fail, test main; two failures on one commit hold the project's
                                        # merges and new work, and open one fix task. The dashboard's switch wins
+    watched_elsewhere: false           # true: another system reads Kandu's event log for this project and tells the user
+                                       # what matters, so Kandu sends no chat message about its tasks; every event is
+                                       # still logged, and messages about Kandu itself (stopped, limits) still go
     multi_user: false                  # true: several people share this board, each with a Kandu of their own; this
                                        # install works only the tasks assigned to its github.account. Off: assignees do not matter
     pr_test_output: ""                 # a team repo that wants the test run in each PR: "Local test output". Kandu fills that

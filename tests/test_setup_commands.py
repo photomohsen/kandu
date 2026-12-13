@@ -1,6 +1,7 @@
 import json
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -531,11 +532,12 @@ class DoctorTest(unittest.TestCase):
         host.succeeds.side_effect = lambda command, cwd=None: (token if command[0] == "grep" else
                                                                copy if command[0] == "test" else tool)
         runner = mock.Mock(hosts={"m": host})
-        github = mock.Mock()
-        github.board_columns.return_value = list(columns)
-        github.board_fields.return_value = list(fields)
+        github = mock.Mock()  # the board copy, `Mirror.board_layout`
+        status = {"Status": {"id": "FS", "options": {c: c for c in columns}}}
+        github.board_layout.return_value = {"fields": status | {f: {"id": f, "options": {}} for f in fields},
+                                            "read_at": time.time()}
         if github_error:
-            github.board_columns.side_effect = GitHubError("x")
+            github.board_layout.side_effect = GitHubError("x")
         item = mock.Mock(path="~/p", repos=["o/r"], run=run, machine="m", test="npm test", board=Board("o", 1),
                          secrets_from="~/p/.env", task_tokens=task_tokens, base_branch="")
         item.name = "site"

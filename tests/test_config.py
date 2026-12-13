@@ -239,6 +239,15 @@ class ConfigTest(unittest.TestCase):
         self.edit("projects.yaml", lambda d: d["projects"][0].update(queen_answers_one_way="yes"))
         self.assertIn("projects[0].queen_answers_one_way: must be bool", self.problems())
 
+    def test_watched_elsewhere_is_a_boolean_off_by_default(self):
+        self.assertIn("watched_elsewhere: false", (EXAMPLES / "projects.example.yaml").read_text(encoding="utf-8"))
+        self.edit("projects.yaml", lambda d: d["projects"][0].pop("watched_elsewhere", None))
+        self.assertEqual([p.watched_elsewhere for p in load_config(self.local).projects], [False, False])
+        self.edit("projects.yaml", lambda d: d["projects"][0].update(watched_elsewhere=True))
+        self.assertTrue(load_config(self.local).projects[0].watched_elsewhere)
+        self.edit("projects.yaml", lambda d: d["projects"][0].update(watched_elsewhere="yes"))
+        self.assertIn("projects[0].watched_elsewhere: must be bool", self.problems())
+
     def test_wrong_type(self):
         self.edit("kandu.yaml", lambda d: d["dashboard"].update(port="8790"))
         self.assertIn("dashboard.port: must be int", self.problems())

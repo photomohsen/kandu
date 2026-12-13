@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# kandu-gh-meter: this line marks every copy of the meter, so none takes another for the real gh.
 # Counts one `gh` call in state/gh/<day>.jsonl, then runs the real `gh` (docs/STATE.md).
 # Only the caller, the run, the call's id and the first two words are kept: never a body, a query or a token.
 # It also keeps GitHub's back-off (state/gh/backoff.json, kandu/ghlimit.py) for every caller, agents too:
@@ -9,6 +10,9 @@ IFS=: read -ra dirs <<< "$PATH"
 for dir in "${dirs[@]}"; do
   [ -n "$dir" ] && [ -x "$dir/gh" ] || continue
   [ "$(readlink -f "$dir/gh")" = "$here/gh" ] && continue
+  # Another checkout's meter (a worktree's and the live install's are both on PATH) is not the real gh either:
+  # taking it, the two would call each other until the caller's timeout, and on after it.
+  [ "$(head -c 2 "$dir/gh")" = '#!' ] && grep -q '^# kandu-gh-meter:' "$dir/gh" && continue
   real="$dir/gh"
   break
 done

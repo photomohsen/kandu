@@ -9,7 +9,7 @@ const [chromiumFile, base, profile, apiToken, planJson] = process.argv.slice(2);
 const plan = JSON.parse(planJson);
 const browser = spawn(chromiumFile, ["--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--password-store=basic", "--remote-debugging-port=0",
                                     `--user-data-dir=${profile}`, "about:blank"], {stdio: ["ignore", "ignore", "pipe"]});
-const fail = message => { console.error(message); browser.kill(); process.exit(1); };
+const {stop, fail} = require("./browser_stop")(browser);
 setTimeout(() => fail("the browser took too long"), 150000);
 
 const endpoint = new Promise((resolve, reject) => {
@@ -135,8 +135,7 @@ async function run() {
     results.push(steps);
   }
   console.log(JSON.stringify({results, errors}));
-  browser.kill();
-  process.exit(0);
+  stop(0);
 }
 
 run().catch(error => fail(error.stack || String(error)));

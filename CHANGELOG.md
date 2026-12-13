@@ -1,5 +1,47 @@
 # Changelog
 
+## 2.2.0 - 2026-12-12
+
+### Features
+- Give the queen her issues, PRs and last run results in her prompt (#168)
+- Run the queen in one turn with no tools (#184)
+- Run a head's tests once before review and give the reviewer the result (#190)
+- Move the shared dashboard tests onto Classic new (#191)
+- Let the merge gate use the head's test run from before review (#194)
+- Serve only Classic new and remove Kandu Clean and Classic (#192)
+- Install Kandu on Linux with one command: bin/install (#195)
+- Remove the default-look setting and its API (#193)
+- Change Kandu's install-wide options from the settings tab (#198)
+- Change a project's rules, secret location, reports and Bazras checks from its settings pop-up (#199)
+- Edit and remove a machine in the settings tab (#197)
+- Move the dashboard's and messages' text to one file per language (#196)
+- Change a project's test and setup commands, deploy, allowed tools and run_local from its settings pop-up (#200)
+- Themes with their own vocabulary, and the Hive theme (#201)
+- Change where and how a project runs from its settings pop-up (#202)
+- The Plain theme: Kandu with no metaphor, in English and Persian (#204)
+- Telegram messages and dashboard sessions use the theme's names (#205)
+- The Construction theme: Kandu as a building site, with a 2.5D site plan (#206)
+- Choose the theme and the default language in the settings tab (#203)
+- First-run setup on the dashboard's first open after bin/install (#207)
+- Turning Bazras on proposes what the project runs: its units, cron lines and logs (#211)
+- A per-project setting to work one task at a time until merged (#218)
+- Defining a task proposes a chain when it changes the same code as an open one (#220)
+- Didban lists new issues from the public Kandu repo, and one becomes a task only on the user's yes (#231)
+- Bug reports go to the public repo's Issues tab: template, README, and a dry-run report command (#234)
+- File a bug report upstream on --yes, and have Didban offer it (#235)
+- Didban offers to close an upstream issue once the task made from it is done (#225) (#237)
+
+### Fixes
+- A deploy pull waits for a busy live copy, and logs git's whole message (#209)
+- A task waits to start until its blockers are done (#217)
+- Never size a closed task, and move its Backlog or Ready card to Done (#219)
+- A run's temporary folder is named kandu-<8 hex>, so a socket under it fits Linux's 107-byte limit (#228)
+- Every other browser test waits for Chrome to exit and removes its profile reliably (#236)
+- The gh meter passes over other copies of itself, so the release command no longer times out (#243)
+- The theme browser tests count tasks only once the board has drawn, or fail saying so (#242)
+- The upgrade-notice browser test waits for Chrome to exit before removing its profile (#232)
+- The theme browser tests leave the upgrade notice's changelog out of the other-theme word check (#244)
+
 ## 2.1.0 - 2026-12-05
 
 ### Features

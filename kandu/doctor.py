@@ -1,4 +1,4 @@
-"""Checks that a Kandu install can work (DESIGN §1C). Uses no tokens and changes nothing."""
+"""Checks that a Kandu install can work (DESIGN §1C). Uses no tokens, and changes nothing but a board copy Kandu lacks."""
 import argparse
 import getpass
 import os
@@ -6,14 +6,16 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from . import base, theme
 from .boards import missing_columns, missing_fields
 from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
 from .dashboard import TOKEN_ENV
-from .github import GitHub, GitHubError
+from .github import GitHubError
 from .install import DASHBOARD_UNIT, VENV_PYTHON, linger
+from .mirror import open_github
 from .privateterms import all_terms
 from .runner import Runner, RunnerError, repo_path
 from .timer import UNITS_DIR
@@ -23,6 +25,7 @@ REPO_DIR = Path(__file__).resolve().parent.parent
 REQUIRED_TOOLS = ("claude", "gh", "git")
 SESSION_TOOLS = ("tmux", "systemd-run")
 OK, WARN, FAIL = "ok", "warn", "FAIL"
+OLD_COPY_SECONDS = 3600  # a board copy older than this is a warning: sync refreshes it every few minutes
 
 
 def check_tools(which=shutil.which):
@@ -107,7 +110,34 @@ def check_machine(machine, runner):
     return level, f"machine {machine.name} is not reachable"
 
 
-def check_project(project, runner, github):
+def _age(seconds):
+    minutes = max(0, int(seconds // 60))
+    return f"{minutes} min" if minutes < 120 else f"{minutes // 60} h"
+
+
+def check_board(project, github, live=False, now=time.time):
+    """The board's columns and fields. By default from Kandu's copy of the board (`Mirror.board_layout`), which asks
+    GitHub nothing unless there is no copy yet; with `live`, one costed GraphQL read from GitHub."""
+    board = project.board
+    try:
+        if live:
+            found = github.read_board_fields(board)
+            columns, fields, source, old = found["columns"], found["fields"], "read from GitHub now", False
+        else:
+            layout = github.board_layout(board)
+            columns = list(layout["fields"].get("Status", {}).get("options", {}))
+            fields = list(layout["fields"])
+            age = now() - layout["read_at"]
+            source, old = f"copy {_age(age)} old", age > OLD_COPY_SECONDS
+    except GitHubError:
+        return FAIL, f"{project.name}: board cannot be read"
+    missing = missing_columns(board, columns) + missing_fields(fields)
+    level = FAIL if missing else WARN if old else OK
+    text = f"{project.name}: board columns ({source})" + (f"; missing: {', '.join(missing)}" if missing else "")
+    return level, text + ("; run kandu.sync or --live" if old and not missing else "")
+
+
+def check_project(project, runner, github, live=False):
     results = []
     host = runner.hosts[project.machine]
     test_tool = project.test.split()[0]
@@ -139,14 +169,7 @@ def check_project(project, runner, github):
     if project.board is None:
         results.append((WARN, f"{project.name}: no board"))
         return results
-    try:
-        missing = missing_columns(project.board, github.board_columns(project.board))
-        missing += missing_fields(github.board_fields(project.board))
-    except GitHubError:
-        results.append((FAIL, f"{project.name}: board cannot be read"))
-        return results
-    level = FAIL if missing else OK
-    results.append((level, f"{project.name}: board columns" + (f"; missing: {', '.join(missing)}" if missing else "")))
+    results.append(check_board(project, github, live))
     return results
 
 
@@ -161,7 +184,7 @@ def check_theme(name, local_dir):
     return WARN, f"theme: {name} is broken: {found['file']}: {found['detail']}. See docs/THEMES.md"
 
 
-def run_checks(config, local_dir, runner, github):
+def run_checks(config, local_dir, runner, github, live=False):
     settings = config.settings
     results = check_tools()
     auth = subprocess.run(["gh", "auth", "status"], capture_output=True, text=True)
@@ -178,7 +201,7 @@ def run_checks(config, local_dir, runner, github):
     results += [check_machine(m, runner) for m in settings.machines]
     for project in config.projects:
         if runner.reachable(project.machine):
-            results += check_project(project, runner, github)
+            results += check_project(project, runner, github, live)
     return results
 
 
@@ -186,13 +209,15 @@ def main():
     os.environ["PATH"] = f"{Path.home() / '.local' / 'bin'}:{os.environ['PATH']}"  # As the timer and the runner do.
     parser = argparse.ArgumentParser(description="Check a Kandu install.")
     parser.add_argument("--local", default=DEFAULT_LOCAL_DIR, help="config directory (default: local/)")
+    parser.add_argument("--live", action="store_true",
+                        help="read each board from GitHub once, not from Kandu's copy (costs GraphQL quota)")
     args = parser.parse_args()
     try:
         config = load_config(args.local)
     except ConfigError as e:
         print(f"{FAIL} config: {len(e.problems)} problem(s); run: python -m kandu.config")
         return 1
-    results = run_checks(config, args.local, Runner(config), GitHub())
+    results = run_checks(config, args.local, Runner(config), open_github(config), args.live)
     for level, message in results:
         print(f"{level:4} {message}")
     return 1 if any(level == FAIL for level, _ in results) else 0

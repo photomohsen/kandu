@@ -13,7 +13,7 @@ from kandu.config import load_config
 from kandu.dashboard import Api, dispatch
 from kandu.state import StateStore
 from tests import test_dashboard
-from tests.test_looks import NODE, Served, browser
+from tests.test_looks import NODE, Served, browser, chrome_profile
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKEN = "secret-token"
@@ -198,7 +198,7 @@ class FirstRunBrowserTest(Served):
         self.api.reachable_owners = lambda: REACHABLE
 
     def drive(self, plan):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
+        with chrome_profile() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_first_run.js"), browser(), self.base, profile,
                                    json.dumps(plan)], capture_output=True, text=True, timeout=150)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

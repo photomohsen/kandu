@@ -8,7 +8,7 @@ const plan = JSON.parse(planJson);
 
 const browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--password-store=basic", "--remote-debugging-port=0",
                                     `--user-data-dir=${profile}`, "about:blank"], {stdio: ["ignore", "ignore", "pipe"]});
-const fail = message => { console.error(message); browser.kill(); process.exit(1); };
+const {stop, fail} = require("./browser_stop")(browser);
 setTimeout(() => fail("the browser took too long"), 170000);
 
 const endpoint = new Promise((resolve, reject) => {
@@ -134,8 +134,7 @@ async function run() {
   const lost = {};
   for (const address of plan.lost) lost[address] = await open(plan.looks[0], address);
   console.log(JSON.stringify({walks, pasted, lost, errors}));
-  browser.kill();
-  process.exit(0);
+  stop(0);
 }
 
 run().catch(error => fail(error.stack || String(error)));

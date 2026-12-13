@@ -129,9 +129,9 @@ class Host:
     def run_folder(self, unit):
         """The run temporary folder of the run in scope `unit`, or None where the machine's option is off.
 
-        Its name is `kandu-` and the unit's random part, never the whole unit. A program in the run may put a Unix
-        socket under its temporary folder, and a socket path longer than 107 bytes fails. Chrome's socket sits about
-        40 bytes under the folder, so a folder named after a long run id made every browser test fail.
+        It is named `kandu-` and the unit's random 8 hex tail only, never the run id: programs put Unix sockets under
+        TMPDIR (Chrome's is about 41 bytes below it), and Linux refuses a socket path longer than 107 bytes. The
+        `kandu-` prefix is what the stale cleanup in `in_run_folder` removes.
         """
         if self.run_tmp_dir is None:
             return None

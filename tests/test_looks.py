@@ -4,9 +4,12 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
+import time
 import unittest
 import urllib.request
+from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -51,6 +54,30 @@ def browser():
             return shutil.which(name)
     kept = sorted(Path.home().glob(".cache/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell"))
     return str(kept[-1]) if kept else None
+
+
+def remove_profile(profile):
+    """Removes a Chrome profile. The driver waits for the browser to exit, but Chrome's helper processes can still
+    write to the profile for a moment after, so a removal that meets a late file tries again."""
+    for _ in range(20):
+        try:
+            shutil.rmtree(profile)
+            return
+        except OSError:
+            if not Path(profile).exists():
+                return
+            time.sleep(0.25)
+    shutil.rmtree(profile)
+
+
+@contextmanager
+def chrome_profile():
+    """An empty folder for a browser test's Chrome profile, removed after the block even if Chrome wrote to it late."""
+    profile = tempfile.mkdtemp()
+    try:
+        yield profile
+    finally:
+        remove_profile(profile)
 
 
 class Served(Base):

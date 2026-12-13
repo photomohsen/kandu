@@ -3,7 +3,6 @@ config folder, a broken theme refused and a missing theme falling back to Hive (
 import json
 import shutil
 import subprocess
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -12,7 +11,7 @@ from kandu.config import load_config
 from kandu.dashboard import dispatch
 from tests import test_dashboard
 from tests.test_install_settings import TOKEN, Base
-from tests.test_looks import NODE, Served, browser
+from tests.test_looks import NODE, Served, browser, chrome_profile
 from tests.test_theme import HIVE, choose
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -181,7 +180,7 @@ class ThemeChosenBrowserTest(Served):
         copy_of_hive(self.root / "local", meadow="site plan")
         status, body = dispatch(self.api, "POST", "/api/v1/settings", test_dashboard.TOKEN, "dashboard.theme=site")
         self.assertEqual(status, 200, body)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
+        with chrome_profile() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_theme.js"), browser(), self.base, profile, '["en"]'],
                                   capture_output=True, text=True, timeout=150)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

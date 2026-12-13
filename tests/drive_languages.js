@@ -8,7 +8,7 @@ const [browserPath, base, profile, languagesJson] = process.argv.slice(2);
 const languages = JSON.parse(languagesJson);
 const browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--password-store=basic", "--remote-debugging-port=0",
                                     `--user-data-dir=${profile}`, "about:blank"], {stdio: ["ignore", "ignore", "pipe"]});
-const fail = message => { console.error(message); browser.kill(); process.exit(1); };
+const {stop, fail} = require("./browser_stop")(browser);
 setTimeout(() => fail("the browser took too long"), 120000);
 const endpoint = new Promise((resolve, reject) => {
   let said = "";
@@ -62,5 +62,5 @@ const READ = `(() => { const html = document.documentElement, button = document.
     results.push({asked: lang, seen, after});
   }
   console.log(JSON.stringify({errors, results}));
-  browser.kill(); process.exit(0);
+  stop(0);
 })().catch(error => fail(error.stack || String(error)));

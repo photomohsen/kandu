@@ -14,7 +14,7 @@ from pathlib import Path
 from kandu import dashboard, text, theme
 from kandu.config import ConfigError, load_config
 from tests.test_dashboard import Base
-from tests.test_looks import NODE, ROOT, Served, browser
+from tests.test_looks import NODE, ROOT, Served, browser, chrome_profile
 
 SHIPPED = ROOT / "kandu" / "themes"
 HIVE = SHIPPED / "hive"
@@ -304,7 +304,7 @@ OWN_OVERVIEW = """const OVERVIEW = {
 @unittest.skipUnless(NODE and browser(), "needs node and a Chromium to open the page")
 class ThemeBrowserTest(Served):
     def drive(self, languages):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:  # Chrome may still write as it exits
+        with chrome_profile() as profile:
             done = subprocess.run([NODE, str(ROOT / "tests" / "drive_theme.js"), browser(), self.base, profile, json.dumps(languages)],
                                   capture_output=True, text=True, timeout=150)
         self.assertEqual(done.returncode, 0, done.stderr[-3000:])

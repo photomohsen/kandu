@@ -339,8 +339,12 @@ def _cleared(message, event):
 
 class Notifier:
     def __init__(self, store, adapter, events, language, queen=False, buttons=False, theme=themes.DEFAULT,
-                 local_dir=None, link="", machine="", titles=task_title):
+                 local_dir=None, link="", machine="", titles=task_title,
+                 watched_repos=()):
         self.queen = queen
+        # The repos of projects watched by another system (`watched_elsewhere`): their tasks' events stay in the
+        # event log, which that system reads, and the user hears nothing of them from Kandu.
+        self.watched_repos = frozenset(watched_repos)
         self.theme, self.local_dir = theme, local_dir  # whose words name Kandu's roles and things (theme.py)
         self.buttons = buttons  # the buttons under a PR that waits for the yes and under a drop ask (telegram_bot.py)
         self.link, self.machine, self.titles = link, machine, titles  # the dashboard's address, the footer's machine
@@ -351,6 +355,8 @@ class Notifier:
         self._lock = threading.Lock()
 
     def on_event(self, event):
+        if str(event.get("task") or "").partition("#")[0] in self.watched_repos:
+            return
         message = message_for(event, self.queen)
         if message is not None:
             self.tell(message)
@@ -398,13 +404,15 @@ class Notifier:
             self.store.record("notification_sent", kind=message.kind, key=message.key, text=text)
 
 
-def notifier_for(settings, store, local_dir=None):
+def notifier_for(settings, store, local_dir=None, projects=()):
     """Returns the configured notifier, or None when notifications are off. It speaks in the install's theme, found
-    among the shipped ones and those in `local_dir`."""
+    among the shipped ones and those in `local_dir`. It tells nothing about the tasks of `projects` that another
+    system watches (`watched_elsewhere`)."""
     notify = settings.notify
     if notify.adapter == "none":
         return None
     adapter = Telegram(notify.telegram.bot_token_env, notify.telegram.chat_id_env)
     return Notifier(store, adapter, notify.events, notify.language or settings.language, settings.supervisor.queen,
                     getattr(notify.telegram, "buttons", False), themes.chosen(settings.dashboard.theme, local_dir),
-                    local_dir, getattr(notify, "link", ""), getattr(notify, "machine", ""))
+                    local_dir, getattr(notify, "link", ""), getattr(notify, "machine", ""),
+                    watched_repos=[repo for p in projects if p.watched_elsewhere for repo in p.repos])

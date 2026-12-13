@@ -397,6 +397,40 @@ class NotifierForTest(Base):
         self.assertEqual(notifier_for(self.settings(), self.store).language, "fa")
 
 
+class WatchedElsewhereTest(Base):
+    """A project another system watches gets no chat message about its tasks; the event log keeps every event."""
+    def setUp(self):
+        super().setUp()
+        telegram = SimpleNamespace(bot_token_env="TOKEN", chat_id_env="CHAT")
+        settings = SimpleNamespace(
+            notify=SimpleNamespace(adapter="telegram", telegram=telegram, events=list(NOTIFY_EVENTS), language="en"),
+            language="en", supervisor=SimpleNamespace(queen=False), dashboard=SimpleNamespace(theme="hive"))
+        projects = [SimpleNamespace(name="site", repos=["o/r"], watched_elsewhere=True),
+                    SimpleNamespace(name="tool", repos=["o/tool"], watched_elsewhere=False)]
+        self.notifier = notifier_for(settings, self.store, projects=projects)
+        self.notifier.adapter = self.adapter
+        self.store.listeners[:] = [self.notifier.on_event]
+
+    def test_a_stuck_task_of_a_watched_project_sends_nothing_and_is_still_logged(self):
+        self.finished("blocked")
+        self.assertEqual(self.adapter.sent, [])
+        self.assertEqual([(e["task"], e["outcome"]) for e in self.logged("task_finished")], [(TASK, "blocked")])
+        self.assertEqual(self.logged("notification_sent") + self.logged("notification_failed"), [])
+
+    def test_the_same_event_of_another_project_is_sent(self):
+        self.store.record("task_finished", task="o/tool#3", project="tool", outcome="blocked")
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.assertIn("https://github.com/o/tool/issues/3", self.adapter.sent[0])
+
+    def test_a_crash_is_sent(self):
+        self.notifier.crashed()
+        self.assertEqual(len(self.adapter.sent), 1)
+
+    def test_a_message_of_no_project_is_sent(self):
+        self.slept("weekly usage at 50%")
+        self.assertEqual(len(self.adapter.sent), 1)
+
+
 class TelegramTest(unittest.TestCase):
     ENV = {"TOKEN": "t0ken", "CHAT": "42"}
 
@@ -450,7 +484,7 @@ class SupervisorMainTest(Base):
         with mock.patch("sys.argv", ["supervisor"]), mock.patch.multiple(
                 "kandu.supervisor", StateStore=lambda: self.store, load_config=mock.Mock(), Supervisor=mock.Mock(),
                 open_github=mock.Mock(), Runner=mock.Mock(), _locked_cycle=cycle,
-                notifier_for=lambda settings, store, local=None: notifier):
+                notifier_for=lambda settings, store, local=None, projects=(): notifier):
             supervisor.main()
         return notifier
 
@@ -465,7 +499,7 @@ class SupervisorMainTest(Base):
         with mock.patch("sys.argv", ["supervisor"]), mock.patch.multiple(
                 "kandu.supervisor", StateStore=lambda: self.store, load_config=mock.Mock(), Supervisor=mock.Mock(),
                 open_github=mock.Mock(), Runner=mock.Mock(),
-                _locked_cycle=mock.Mock(side_effect=RuntimeError), notifier_for=lambda settings, store, local=None: notifier):
+                _locked_cycle=mock.Mock(side_effect=RuntimeError), notifier_for=lambda settings, store, local=None, projects=(): notifier):
             with self.assertRaises(RuntimeError):
                 supervisor.main()
         notifier.crashed.assert_called_once()

@@ -9,7 +9,7 @@ const [browserPath, base, profile, planJson] = process.argv.slice(2);
 const plan = JSON.parse(planJson);
 const browser = spawn(browserPath, ["--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--password-store=basic", "--remote-debugging-port=0",
                                     `--user-data-dir=${profile}`, "about:blank"], {stdio: ["ignore", "ignore", "pipe"]});
-const fail = message => { console.error(message); browser.kill(); process.exit(1); };
+const {stop, fail} = require("./browser_stop")(browser);
 setTimeout(() => fail("the browser took too long"), 120000);
 const endpoint = new Promise((resolve, reject) => {
   let said = "";
@@ -93,5 +93,5 @@ async function giveToken(value) {
   }
   report.after = [];
   for (const path of plan.after || []) report.after.push(await open(path));
-  process.stdout.write(JSON.stringify(report) + "\n", () => { browser.kill(); process.exit(0); });
+  process.stdout.write(JSON.stringify(report) + "\n", () => { stop(0); });
 })().catch(error => fail(error.stack || String(error)));
