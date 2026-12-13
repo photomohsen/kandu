@@ -3,11 +3,15 @@
 Fails closed: if usage cannot be read, the caller must treat it as over the limit.
 """
 import json
+import os
 import re
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 SESSION = re.compile(r"Current session:\s*(\d+)% used(.*)")
@@ -19,6 +23,15 @@ TIMEOUT_SECONDS = 60
 # `/usage` sometimes answers without its limit lines, only the part on what fills the usage. One such answer is no
 # sign of a broken login, so it is read again, a little later, before Kandu stops for it.
 ATTEMPTS, PAUSE_SECONDS = 3, 10
+UNKNOWN_SHAPE = "usage text has an unknown shape"
+# When `/usage` keeps answering without its limit lines, the same percents come from the account's usage endpoint,
+# read with the login Claude Code keeps on this machine. The token goes only to Anthropic and is never logged.
+ACCOUNT_URL = "https://api.anthropic.com/api/oauth/usage"
+ACCOUNT_BETA = "oauth-2025-04-20"
+# The last reading that worked, from either source. When both fail, a reading at most this old still counts, so one
+# bad hour of `/usage` does not stop every project; an older one does not, and Kandu stays closed.
+LAST_USAGE = Path(__file__).resolve().parent.parent / "state" / "usage-last.json"
+LAST_MAX_AGE = timedelta(hours=1)
 
 
 class UsageError(Exception):
@@ -70,24 +83,102 @@ def parse_usage(text, now=None):
     """
     session, week = SESSION.search(text), WEEK.search(text)
     if week is None:
-        raise UsageError("usage text has an unknown shape")
+        raise UsageError(UNKNOWN_SHAPE)
     now = now or datetime.now().astimezone()
     return Usage(int(session.group(1)) if session else 0, int(week.group(1)),
                  parse_resets(session.group(2), now) if session else None, parse_resets(week.group(2), now))
 
 
-def read_usage(attempts=ATTEMPTS, pause=PAUSE_SECONDS, sleep=time.sleep):
+def read_usage(attempts=ATTEMPTS, pause=PAUSE_SECONDS, sleep=time.sleep, account=None):
     """Reads `/usage`, up to `attempts` times with `pause` seconds between; raises the last UsageError.
 
-    A missing `claude` is not read again: it will not appear in a few seconds.
+    A missing `claude` is not read again: it will not appear in a few seconds. When the last answer still has no limit
+    lines, the account's usage endpoint is read instead (`account`, by default `read_account_usage`); if that fails
+    too, the last good reading counts while it is at most LAST_MAX_AGE old, and otherwise both reasons are raised.
     """
     for attempt in range(1, attempts + 1):
         try:
-            return _read_once()
+            return _keep(_read_once())
         except UsageError as e:
-            if attempt == attempts or isinstance(e.__cause__, FileNotFoundError):
+            if isinstance(e.__cause__, FileNotFoundError):
                 raise
+            if attempt == attempts:
+                if str(e) != UNKNOWN_SHAPE:
+                    raise
+                try:
+                    return _keep((account or read_account_usage)())
+                except UsageError as fallback:
+                    last = _last_good()
+                    if last is not None:
+                        return last
+                    raise UsageError(f"{e}; the account's usage could not be read either: {fallback}") from None
             sleep(pause)
+
+
+def _keep(usage):
+    """Saves a reading that worked as the last good one; a failed save changes nothing."""
+    try:
+        LAST_USAGE.parent.mkdir(parents=True, exist_ok=True)
+        LAST_USAGE.write_text(json.dumps({"at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                                          **usage.__dict__}))
+    except OSError:
+        pass
+    return usage
+
+
+def _last_good(now=None):
+    """The last good reading when it is at most LAST_MAX_AGE old, else None."""
+    try:
+        saved = json.loads(LAST_USAGE.read_text())
+        at = datetime.fromisoformat(saved.pop("at"))
+        usage = Usage(**saved)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    now = now or datetime.now().astimezone()
+    return usage if timedelta(0) <= now - at <= LAST_MAX_AGE else None
+
+
+def _credentials_path():
+    return os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), ".credentials.json")
+
+
+def _account_resets(limit):
+    """The endpoint's `resets_at`, an ISO time, on this machine's clock; None when missing or unreadable."""
+    try:
+        return datetime.fromisoformat(limit["resets_at"]).astimezone().isoformat(timespec="seconds")
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def parse_account_usage(data):
+    """Takes the endpoint's JSON; returns Usage. The weekly limit must be there; no 5-hour window counts as 0%."""
+    week, session = (data or {}).get("seven_day"), (data or {}).get("five_hour")
+    try:
+        week_used = round(float(week["utilization"]))
+        session_used = round(float(session["utilization"])) if session and session.get("utilization") is not None else 0
+    except (KeyError, TypeError, ValueError) as e:
+        raise UsageError("the account's usage has an unknown shape") from e
+    return Usage(session_used, week_used, _account_resets(session) if session else None, _account_resets(week))
+
+
+def read_account_usage(path=None, opener=urllib.request.urlopen):
+    """Reads the account's usage endpoint with Claude Code's own login on this machine; returns Usage or raises
+    UsageError. No error names the token."""
+    try:
+        with open(path or _credentials_path(), encoding="utf-8") as f:
+            token = json.load(f)["claudeAiOauth"]["accessToken"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise UsageError("no Claude login to read the account's usage with") from e
+    request = urllib.request.Request(ACCOUNT_URL, headers={"Authorization": f"Bearer {token}",
+                                                           "anthropic-beta": ACCOUNT_BETA})
+    try:
+        with opener(request, timeout=TIMEOUT_SECONDS) as reply:
+            data = json.load(reply)
+    except urllib.error.HTTPError as e:
+        raise UsageError(f"the account's usage answered {e.code}") from None
+    except (OSError, ValueError) as e:
+        raise UsageError(f"could not read the account's usage: {type(e).__name__}") from None
+    return parse_account_usage(data)
 
 
 def _read_once():
