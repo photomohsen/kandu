@@ -699,8 +699,24 @@ class Api:
         report = queen.last_report(self.store)
         if report is None:
             return None
+        report = report | {"questions": self._open_questions(report["questions"])}
         return report | {"today": self.store.tokens_counted(self.store.today(), role="queen"),
                          "limit": self.config.settings.supervisor.queen_daily_token_limit, "drops": self._drop_asks()}
+
+    def _open_questions(self, questions):
+        """Her standing questions on tasks that are still open: card on a board, not in `Done`, issue not closed.
+
+        A question stands until the task moves on in Kandu, so one on a task closed outside Kandu would stay forever.
+        Read from the copy, so it costs GitHub nothing. An unreadable copy shows them all.
+        """
+        if not questions:
+            return questions
+        try:
+            open_tasks = {f"{i.repo}#{i.number}" for b in self._boards() for i in self.github.board_items(b)
+                          if i.status != DONE and not i.closed_at}
+        except GitHubError:
+            return questions
+        return [q for q in questions if q["task"] in open_tasks]
 
     def _drop_asks(self):
         """Her asks to drop a blocker that wait for the user's yes. One whose blocker is already gone, from both

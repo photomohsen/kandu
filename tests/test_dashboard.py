@@ -571,6 +571,12 @@ class QueenReportTest(Base):
         self.store.record("task_picked", task=f"{REPO}#2", project="website")
         self.assertEqual(len(self.api.state({})["queen"]["questions"]), 1)
 
+    def test_a_question_on_a_task_closed_outside_kandu_is_not_shown(self):
+        self.asked()
+        self.github.board_items.return_value = [BoardItem(REPO, 1, "t", "u", "Done", ["agent"], "", closed_at="x"),
+                                                BoardItem(REPO, 2, "t", "u", "Blocked", ["agent"], "")]
+        self.assertEqual(self.api.state({})["queen"]["questions"], [])
+
 
 class TimerStateTest(Base):
     def test_state_says_whether_the_timer_is_on(self):
