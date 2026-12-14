@@ -62,6 +62,9 @@ ON_THE_DASHBOARD = (STUCK, YOUR_TURN, HEADS_UP)  # acted on there, so linked the
 # What waits for the user while work goes on is not sent at once: the next daily digest groups it (digest.py, §8).
 FOR_THE_DIGEST = ("split", "drop_asked", "pr_held")
 DIGEST = "digest"  # the kind of the digest's own `notification_sent`; `notify.max_texts_per_day` does not count it
+# The kinds that wait on the user: only these count against `notify.max_texts_per_day`, and only these are held past
+# it. A message that says Kandu itself cannot work (stopped, crashed, a limit, a machine down, a failure) always goes.
+CAPPED = ("needs_decision", "pr_ready")
 BOARDS_DIR = Path(__file__).resolve().parent.parent / "state" / "mirror" / "boards"
 RULE = footer.RULE
 SOURCE = "kandu/notify.py"  # the footer names it when no systemd unit runs this process
@@ -409,9 +412,9 @@ class Notifier:
                               self.local_dir)
 
     def _sent_today(self):
-        """The messages sent today besides the digest: the ones `notify.max_texts_per_day` counts."""
+        """The messages that wait on the user sent today: the ones `notify.max_texts_per_day` counts."""
         return sum(1 for e in self.store.events(self.store.today())
-                   if e["type"] == "notification_sent" and e["kind"] != DIGEST)
+                   if e["type"] == "notification_sent" and e["kind"] in CAPPED)
 
     def tell(self, message):
         if message.kind not in self.events or message.text in FOR_THE_DIGEST:
@@ -420,7 +423,7 @@ class Notifier:
             try:
                 if message.key is not None and self._told(message):
                     return
-                if self.cap and self._sent_today() >= self.cap:  # it waits for the next digest, which counts it
+                if self.cap and message.kind in CAPPED and self._sent_today() >= self.cap:  # it waits for the next digest, which counts it
                     self.store.record("notification_held", kind=message.kind, key=message.key, message=message.text)
                     return
                 markup = self._buttons(message)

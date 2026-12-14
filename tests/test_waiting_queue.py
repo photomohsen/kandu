@@ -161,23 +161,47 @@ class CapTest(QueueBase):
     def finished(self, number, outcome="merged"):
         self.store.record("task_finished", task=f"{REPO}#{number}", project="website", outcome=outcome)
 
+    def held(self):
+        return [e for e in self.store.events(self.store.today()) if e["type"] == "notification_held"]
+
     def test_past_the_cap_a_message_is_held_for_the_next_digest_which_says_how_many(self):
         for number in (1, 2, 3, 4):
-            self.finished(number)
+            self.queen_asks(number, f"Question {number}?")
         self.assertEqual(len(self.adapter.sent), 2)
-        self.assertEqual(len([e for e in self.store.events(self.store.today()) if e["type"] == "notification_held"]), 2)
-        self.queen_asks(5)  # blocking, yet past the cap: held too
-        self.assertEqual(len(self.adapter.sent), 2)
+        self.assertEqual(len(self.held()), 2)
         self.assertEqual(self.api.digest_tick(at(9)), "sent")
         digest_text = self.adapter.sent[-1]
-        self.assertIn("Messages held by the daily cap: 3", digest_text)
-        self.assertIn("Which way?", digest_text)  # her question still waits, so the digest carries it
-        self.finished(6)  # the digest is not counted, and the cap is per day
-        self.assertEqual(len(self.adapter.sent), 3)
+        self.assertIn("Messages held by the daily cap: 2", digest_text)
+        self.assertIn("#4", digest_text)  # her held question still waits, so the digest carries it
+
+    def test_a_notice_that_kandu_cannot_work_is_never_held(self):
+        for number in (1, 2):
+            self.queen_asks(number)
+        sent = len(self.adapter.sent)
+        self.store.record("supervisor_slept", reason="the queen reached her daily token limit", next_wake=None)
+        self.store.record("supervisor_slept", reason="5-hour usage at 88%, limit 80%", next_wake=None)
+        self.store.listeners[0].__self__.crashed()
+        self.finished(5, "deploy_failed")
+        self.store.record("machine_unreachable", machine="m1", since="2026-12-10T10:00:00", waiting="o/r#7")
+        self.assertEqual(len(self.adapter.sent), sent + 5)
+        self.assertEqual(self.held(), [])
+        self.assertTrue(self.adapter.sent[sent].startswith("🔴"))
+        self.queen_asks(3)  # what waits on the user is still held past the cap
+        self.assertEqual(len(self.held()), 1)
+
+    def test_other_messages_neither_count_nor_are_held(self):
+        for number in (1, 2, 3):
+            self.finished(number)  # done: not waiting on the user
+        self.assertEqual(self.held(), [])
+        self.queen_asks(4)
+        self.assertEqual(len(self.adapter.sent), 4)
 
     def test_held_messages_alone_still_make_a_digest(self):
         for number in (1, 2, 3):
-            self.finished(number)
+            self.queen_asks(number)
+        self.store.record("user_approved", task=f"{REPO}#3", project="website", head_sha="h" * 40)
+        self.store.record("user_approved", task=f"{REPO}#1", project="website", head_sha="h" * 40)
+        self.store.record("user_approved", task=f"{REPO}#2", project="website", head_sha="h" * 40)
         self.assertEqual(self.api.digest_tick(at(9)), "sent")
         self.assertIn("Messages held by the daily cap: 1", self.adapter.sent[-1])
 
