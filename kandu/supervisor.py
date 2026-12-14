@@ -2708,11 +2708,13 @@ class Supervisor:
         return STOPPED_BY_USER
 
     def _clean(self, since):
-        """After the work: a merged task's folders and branches go. It costs no tokens, so no limit holds it back."""
+        """After the work: a merged task's folders and branches go, then every folder whose work finished since the
+        cleanup began. It costs no tokens, so no limit holds it back."""
         if not self.config.settings.supervisor.clean_merged or self.stop_file.exists():
             return
-        clean.Cleaner(self.config, self.store, self.github, self.runner, flights=self.flights,
-                      clock=lambda: self.now().timestamp()).run(since)
+        clock = lambda: self.now().timestamp()
+        clean.Cleaner(self.config, self.store, self.github, self.runner, flights=self.flights, clock=clock).run(since)
+        clean.Sweeper(self.config, self.store, self.github, self.runner, since=since, clock=clock).run()
 
     def _tell_open_flights(self):
         """A task closed without a merge while its free flight is still open: the user hears once."""

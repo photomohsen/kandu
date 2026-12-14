@@ -61,8 +61,9 @@ state/
 | `queen_approved` | `task`, `project`, `head_sha`, `note` |
 | `queen_accepted_split` | `task`, `project`, `children`, `note`: her reason |
 | `copy_not_read` | `detail` |
-| `cleaned` | `task`, `project`, `what`, `target`: after the task's merge, one removal: `what` is `folder` (`target` is its name under `<copy>.kandu-worktrees`), `branch` (the local `kandu/` branch) or `remote_branch` (that branch on GitHub) |
-| `clean_kept` | `task`, `project`, `what`, `target`, `reason`: after the task's merge, a folder or branch stayed, because it holds work found neither in the merged PR nor on GitHub; the task's page shows it |
+| `cleaned` | `task`, `project`, `what`, `target`: after the task's merge, or by the sweep once its issue is closed (DESIGN §4), one removal: `what` is `folder` (`target` is its name under `<copy>.kandu-worktrees`), `branch` (the local `kandu/` branch) or `remote_branch` (that branch on GitHub) |
+| `clean_kept` | `task`, `project`, `what`, `target`, `reason`: after the task's merge, or in the sweep, a folder or branch stayed, because it holds uncommitted changes or work found neither in the merged PR nor on GitHub; the sweep logs each folder once for each reason; the task's page shows it |
+| `folder_swept` | `project`, `repo`, `target`, `outcome`: the sweep and a folder that is no task's, a Kanduban's or a shared checker's checkout under `<copy>.kandu-worktrees`: `outcome` is `removed`, or why it stays, logged once for each reason |
 | `clean_finished` | `task`, `project`, `pr`: the cleanup after this PR's merge is done; it is not looked at again |
 | `priority_raised` | `task`, `project` |
 | `task_sized` | `task`, `project`, `run_id`, `size`, `files`, `door`, `criteria`, `slices` |

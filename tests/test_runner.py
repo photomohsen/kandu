@@ -12,7 +12,7 @@ from unittest import mock
 
 from kandu import ghmeter
 from kandu.config import Config, Machine, Project, Setup
-from kandu.runner import (READ_TOOLS, WORK_TOOLS, KEPT_CHECKED_OUT, KEPT_NOT_WORKTREE, KEPT_UNCOMMITTED, KEPT_UNPUSHED, REMOVED, Host, LocalWork, Runner,
+from kandu.runner import (READ_TOOLS, WORK_TOOLS, KEPT_CHECKED_OUT, KEPT_NOT_WORKTREE, KEPT_UNCOMMITTED, KEPT_UNPUSHED, REMOVED, WOULD_REMOVE, Host, LocalWork, Runner,
                           RunnerError, SCOPE_PROBE, Unreachable, child_env, final_result, repo_path)
 
 import tempfile as _tempfile
@@ -849,6 +849,77 @@ class CleanTaskTest(GitCase):
         project = self.project()
         project.path = "~/work/elsewhere"
         self.assertEqual(self.runner.clean_task(project, "o/site", "kandu/1-a", ["1-a"], self.head), [])
+
+
+class SweepFoldersTest(GitCase):
+    """The sweep's two runner calls, on real git in a temporary folder: listing the folders, and removing them."""
+
+    def setUp(self):
+        super().setUp()
+        self.worktree = Path(self.runner.prepare_worktree(self.project(), "o/site", "kandu/1-a", "main"))
+        (self.worktree / "work.txt").write_text("done")
+        git("add", ".", cwd=self.worktree)
+        git("commit", "-m", "work", cwd=self.worktree)
+        git("push", "origin", "kandu/1-a", cwd=self.worktree)
+        self.head = git("rev-parse", "HEAD", cwd=self.worktree)
+        self.review = Path(self.runner.prepare_review(self.project(), "o/site", "kandu/size-1", "origin/main"))
+        self.stray = Path(f"{self.copy}.kandu-worktrees") / "notes"
+        self.stray.mkdir()
+
+    def remove(self, *names, dry_run=False):
+        return self.runner.remove_folders(self.project(), "o/site", [(name, None) for name in names], dry_run)
+
+    def test_it_lists_each_folder_whether_it_is_a_worktree_and_when_it_was_last_used(self):
+        found = {f["name"]: f for f in self.runner.kandu_folders(self.project(), "o/site")}
+        self.assertEqual(sorted(found), ["1-a", "notes", "size-1-review"])
+        self.assertTrue(found["1-a"]["worktree"] and found["size-1-review"]["worktree"])
+        self.assertFalse(found["notes"]["worktree"])
+        self.assertIsNone(found["notes"]["used"])
+        self.assertLess(abs(found["size-1-review"]["used"] - time.time()), 120)
+
+    def test_no_copy_lists_nothing(self):
+        project = self.project()
+        project.path = "~/work/elsewhere"
+        self.assertEqual(self.runner.kandu_folders(project, "o/site"), [])
+
+    def test_a_dry_run_says_what_would_go_and_removes_nothing(self):
+        self.assertEqual(self.remove("1-a", "size-1-review", "notes", dry_run=True),
+                         [("1-a", WOULD_REMOVE), ("size-1-review", WOULD_REMOVE), ("notes", KEPT_NOT_WORKTREE)])
+        self.assertTrue(self.worktree.exists() and self.review.exists() and self.stray.exists())
+
+    def test_finished_folders_go_their_branch_stays_and_git_forgets_them(self):
+        self.assertEqual(self.remove("1-a", "size-1-review"), [("1-a", REMOVED), ("size-1-review", REMOVED)])
+        self.assertFalse(self.worktree.exists() or self.review.exists())
+        self.assertIn("kandu/1-a", git("branch", "--format=%(refname:short)", cwd=self.copy).split())
+        self.assertEqual(git("worktree", "list", "--porcelain", cwd=self.copy).count("worktree "), 1)
+
+    def test_uncommitted_changes_keep_the_folder(self):
+        (self.worktree / "new.txt").write_text("not committed")
+        (self.review / "first.txt").write_text("changed")
+        self.assertEqual(self.remove("1-a", "size-1-review"),
+                         [("1-a", KEPT_UNCOMMITTED), ("size-1-review", KEPT_UNCOMMITTED)])
+        self.assertTrue((self.worktree / "new.txt").exists() and self.review.exists())
+
+    def test_commits_not_on_github_keep_the_folder(self):
+        (self.worktree / "later.txt").write_text("later")
+        git("add", ".", cwd=self.worktree)
+        git("commit", "-m", "later", cwd=self.worktree)
+        self.assertEqual(self.remove("1-a"), [("1-a", KEPT_UNPUSHED)])
+        self.assertTrue(self.worktree.exists())
+
+    def test_commits_in_the_merged_pr_are_safe(self):
+        (self.worktree / "later.txt").write_text("later")
+        git("add", ".", cwd=self.worktree)
+        git("commit", "-m", "later", cwd=self.worktree)
+        merged = git("rev-parse", "HEAD", cwd=self.worktree)
+        found = self.runner.remove_folders(self.project(), "o/site", [("1-a", merged)])
+        self.assertEqual(found, [("1-a", REMOVED)])
+
+    def test_only_plain_folder_names(self):
+        for name in ("../site", ".git", ""):
+            with self.assertRaises(RunnerError):
+                self.remove(name)
+        self.assertTrue(self.worktree.exists())
 
 
 class SetupTest(GitCase):

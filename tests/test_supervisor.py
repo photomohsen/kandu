@@ -289,6 +289,13 @@ class FakeRunner:
         self.cleaned = getattr(self, "cleaned", []) + [(repo, branch, tuple(folders))]
         return [("folder", name, "removed") for name in folders[:1]]
 
+    def kandu_folders(self, project, repo):
+        return list(getattr(self, "folders", {}).get(repo, []))
+
+    def remove_folders(self, project, repo, folders, dry_run=False):
+        self.swept = getattr(self, "swept", []) + [(repo, name) for name, _ in folders]
+        return [(name, "removed") for name, _ in folders]
+
     def run_test(self, project, cwd, log_name):
         return self.run_command(project, cwd, project.test, log_name)
 
@@ -2978,7 +2985,7 @@ class MergeTest(Base):
     def test_a_merged_task_is_cleaned_up_in_the_same_cycle(self):
         self.runner.steps = [report(SHA1), self.PASS]
         self.cycle()
-        self.assertEqual(self.runner.cleaned, [(REPO, "kandu/1-task", ("1-task", "1-task-review", "check-1-review"))])
+        self.assertEqual(self.runner.cleaned, [(REPO, "kandu/1-task", ("1-task", "1-task-review", "check-1-review", "size-1-review"))])
         self.assertEqual([(e["task"], e["target"]) for e in self.events("cleaned")], [(KEY, "1-task")])
 
     def test_a_pr_merged_by_hand_is_cleaned_up_by_the_next_cycle(self):
@@ -2987,7 +2994,16 @@ class MergeTest(Base):
         by_hand.update(number=8, mergedAt="2026-10-30T13:00:00Z")
         self.runner.steps = [report(SHA1), self.PASS]
         self.cycle()
-        self.assertIn((REPO, "kandu/2-task", ("2-task", "2-task-review", "check-2-review")), self.runner.cleaned)
+        self.assertIn((REPO, "kandu/2-task", ("2-task", "2-task-review", "check-2-review", "size-2-review")), self.runner.cleaned)
+
+    def test_the_cycle_sweeps_the_folders_of_a_task_closed_since_and_keeps_an_open_tasks(self):
+        self.runner.folders = {REPO: [{"name": "7-gone", "worktree": True, "used": None},
+                                      {"name": "size-9-review", "worktree": True, "used": None}]}
+        closed = {7: "2999-01-01T00:00:00Z", 9: None}
+        with mock.patch.object(self.github, "issue_closed_at", create=True, side_effect=lambda r, n: closed[n]):
+            self.cycle()
+        self.assertEqual(self.runner.swept, [(REPO, "7-gone")])
+        self.assertEqual([(e["task"], e["target"]) for e in self.events("cleaned")], [(f"{REPO}#7", "7-gone")])
 
     def test_the_cleanup_can_be_turned_off(self):
         self.config.settings.supervisor.clean_merged = False
@@ -4711,7 +4727,7 @@ class FreeFlightCycleTest(Base):
         self.assertEqual([e["task"] for e in self.events("flight_ended")], [f"{REPO}#2"])
         self.assertFalse(hasattr(self.runner, "cleaned"))
         self.cycle()
-        self.assertIn((REPO, "kandu/2-task", ("2-task", "2-task-review", "check-2-review")), self.runner.cleaned)
+        self.assertIn((REPO, "kandu/2-task", ("2-task", "2-task-review", "check-2-review", "size-2-review")), self.runner.cleaned)
         self.assertEqual(self.sent, [])
 
     def test_with_the_cleanup_off_a_flight_does_not_end_by_itself(self):

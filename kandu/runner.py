@@ -51,6 +51,7 @@ KEPT_UNCOMMITTED = "it has changes that are not committed"
 KEPT_UNPUSHED = "it has commits that are neither in the merged PR nor on GitHub"
 KEPT_NOT_WORKTREE = "it is not a worktree of this copy"
 KEPT_CHECKED_OUT = "it is checked out in a folder that stays"
+WOULD_REMOVE = "would be removed"  # what a dry run says of a folder that would go
 
 
 class RunnerError(Exception):
@@ -493,27 +494,87 @@ class Runner:
         return found
 
     @staticmethod
-    def _merged_or_pushed(host, cwd, rev, merged_sha):
-        """True when every commit of `rev` is in the merged PR or on one of GitHub's branches."""
-        if host.succeeds(["git", "merge-base", "--is-ancestor", rev, merged_sha], cwd=cwd):
+    def _live_branches(host, cwd):
+        """The branches GitHub has now."""
+        return {line.split("\t")[-1].removeprefix("refs/heads/")
+                for line in host.check(["git", "ls-remote", "--heads", "origin"], cwd=cwd).splitlines() if line}
+
+    @classmethod
+    def _merged_or_pushed(cls, host, cwd, rev, merged_sha, live=None):
+        """True when every commit of `rev` is in the merged PR, when there is one, or on one of GitHub's branches.
+        `live`: GitHub's branches, when the caller has read them already."""
+        if merged_sha and host.succeeds(["git", "merge-base", "--is-ancestor", rev, merged_sha], cwd=cwd):
             return True
         # A tracking branch counts only while GitHub still has it: fetch leaves one whose branch is gone.
-        live = {line.split("\t")[-1].removeprefix("refs/heads/")
-                for line in host.check(["git", "ls-remote", "--heads", "origin"], cwd=cwd).splitlines() if line}
+        live = cls._live_branches(host, cwd) if live is None else live
         holding = host.check(["git", "for-each-ref", "--format=%(refname:lstrip=3)", "--contains", rev,
                               "refs/remotes/origin"], cwd=cwd).split()
         return any(name in live for name in holding)
 
-    def _remove_folder(self, host, path, directory, merged_sha):
-        if directory not in {folder for folder, _ in self._worktrees(host, path)}:
+    def _remove_folder(self, host, path, directory, merged_sha, dry_run=False, live=None, trees=None):
+        trees = self._worktrees(host, path) if trees is None else trees
+        if directory not in {folder for folder, _ in trees}:
             return KEPT_NOT_WORKTREE
         if host.check(["git", "status", "--porcelain"], cwd=directory).strip():
             return KEPT_UNCOMMITTED  # untracked files count; ignored ones do not show here
-        if not self._merged_or_pushed(host, directory, "HEAD", merged_sha):
+        if not self._merged_or_pushed(host, directory, "HEAD", merged_sha, live):
             return KEPT_UNPUSHED
+        if dry_run:
+            return WOULD_REMOVE
         # Forced only so that ignored files go with it: everything that counts was checked above.
         host.check(["git", "worktree", "remove", "--force", directory], cwd=path)
         return REMOVED
+
+    def kandu_folders(self, project, repo):
+        """The folders in `<copy>.kandu-worktrees/` on the project's machine, for the sweep (clean.py): for each,
+        {"name", "worktree": a worktree of the copy, "used": when its HEAD last moved, in epoch seconds, or None}.
+        Empty when the machine holds no copy."""
+        host = self.hosts[project.machine]
+        with self._repo_locks[(host.name, repo)]:
+            path = host.absolute(repo_path(project, repo))
+            if not host.succeeds(["test", "-e", ".git"], cwd=path):
+                return []
+            root = _worktree_dir(path, "").rstrip("/")
+            listing = host.check(["sh", "-c", 'cd "$1" 2>/dev/null || exit 0; for f in * .[!.]*; do '
+                                  '[ -d "$f" ] && [ ! -L "$f" ] && printf "%s\\n" "$f"; done; exit 0', "sh", root])
+            trees = {folder for folder, _ in self._worktrees(host, path)}
+            found = []
+            for name in sorted(n for n in listing.splitlines() if n):
+                directory = _worktree_dir(path, name)
+                worktree = directory in trees
+                found.append({"name": name, "worktree": worktree,
+                              "used": self._last_moved(host, directory) if worktree else None})
+            return found
+
+    @staticmethod
+    def _last_moved(host, directory):
+        """When the worktree's HEAD last moved, from its reflog: each checkout writes there, even of the same commit."""
+        result = host.run(["git", "log", "-g", "-1", "--date=unix", "--format=%gd", "HEAD"], cwd=directory)
+        found = re.search(r"@\{(\d+)\}", result.stdout or "")
+        return int(found.group(1)) if result.returncode == 0 and found else None
+
+    def remove_folders(self, project, repo, folders, dry_run=False):
+        """Removes each `(name, merged_sha)` folder in `<copy>.kandu-worktrees/` that holds no work: none that is no
+        worktree of the copy, has uncommitted changes, or has commits found neither in `merged_sha` (None: no merged
+        PR) nor on GitHub. Returns (name, outcome) for each: REMOVED, WOULD_REMOVE on a dry run, or why it stays.
+        Its branch stays. Then `git worktree prune`."""
+        if any("/" in n or n.startswith(".") or not n for n, _ in folders):
+            raise RunnerError(f"not a folder Kandu made: {[n for n, _ in folders]}")
+        host = self.hosts[project.machine]
+        found = []
+        with self._repo_locks[(host.name, repo)]:
+            path = host.absolute(repo_path(project, repo))
+            if not folders or not host.succeeds(["test", "-e", ".git"], cwd=path):
+                return found
+            host.check(["git", "fetch", "origin"], cwd=path)
+            live, trees = self._live_branches(host, path), self._worktrees(host, path)
+            for name, merged_sha in folders:
+                directory = _worktree_dir(path, name)
+                if host.succeeds(["test", "-d", directory]):
+                    found.append((name, self._remove_folder(host, path, directory, merged_sha, dry_run, live, trees)))
+            if not dry_run:
+                host.check(["git", "worktree", "prune"], cwd=path)
+        return found
 
     def _remove_branch(self, host, path, branch, merged_sha):
         if any(ref == f"refs/heads/{branch}" for _, ref in self._worktrees(host, path)):
