@@ -30,6 +30,7 @@ HEAD_CHARS = 12              # how much of the head a confirm button carries
 KEPT_CHATS = 10              # the newest chats that wrote to the bot, offered as the chat to use
 APPROVE, SURE, CANCEL = "a", "y", "n"
 DROP, KEEP = "d", "k"  # the user's answer to the queen's ask to drop a blocker: one press, final
+SPLIT_YES, SPLIT_NO = "s", "r"  # the user's answer to a split proposal, in the digest: one press, final
 OFFSET_FILE = "telegram-offset"
 TEXT_METHODS = ("sendMessage", "editMessageText")  # the calls that put a text in the chat: each needs its footer
 SOURCE = "kandu/telegram_bot.py"  # the footer names it when no systemd unit runs this process
@@ -150,6 +151,25 @@ def drop_markup(task, blocker, language, theme=themes.DEFAULT, local_dir=None):
                                  {"text": words["tg_keep"], "callback_data": keep}]]}
 
 
+def split_markup(task, proposal, language, theme=themes.DEFAULT, local_dir=None):
+    """Approve and Reject under a split proposal, or None when their data would not fit. Each carries the proposal's
+    fingerprint, so a press reaches only the version the message showed."""
+    yes, no = _data(SPLIT_YES, task, proposal), _data(SPLIT_NO, task, proposal)
+    if yes is None or no is None:
+        return None
+    words = _words(language, theme, local_dir)
+    return {"inline_keyboard": [[{"text": words["tg_split_yes"], "callback_data": yes},
+                                 {"text": words["tg_split_no"], "callback_data": no}]]}
+
+
+def without_row(message, data):
+    """The message's buttons without the row that holds `data`, or None when no other row is left: the digest keeps
+    the buttons of the items not answered yet."""
+    rows = ((message.get("reply_markup") or {}).get("inline_keyboard")) or []
+    left = [row for row in rows if not any(button.get("callback_data") == data for button in row)]
+    return {"inline_keyboard": left} if left else None
+
+
 def _words(language, theme=themes.DEFAULT, local_dir=None):
     return messages(language, theme, local_dir)
 
@@ -162,12 +182,14 @@ class Bot:
     """The dashboard's side of the bot: its token and chat, the chats that wrote to it, and the presses it takes.
 
     `approve(task, head)` is the dashboard's approval; it raises Refused with its reason. `drop(task, blocker)` and
-    `keep(task, blocker)` answer the queen's ask to drop a blocker, the same as the dashboard does."""
+    `keep(task, blocker)` answer the queen's ask to drop a blocker, the same as the dashboard does. `split_yes(task,
+    proposal)` and `split_no(task, proposal)` answer a split proposal through the dashboard's own actions."""
 
-    def __init__(self, api, approve, drop=None, keep=None):
+    def __init__(self, api, approve, drop=None, keep=None, split_yes=None, split_no=None):
         self.api = api
         self.approve = approve
         self.drop, self.keep = drop, keep
+        self.split_yes, self.split_no = split_yes, split_no
         self.username = None    # the bot's name, from getMe
         self.error = None       # what went wrong the last time it spoke to Telegram, or None
         self.listening = False  # it takes presses now
@@ -307,6 +329,8 @@ class Bot:
             return "off"
         if action in (DROP, KEEP):
             return self._answer_drop(token, press, message, words, action, task, head)
+        if action in (SPLIT_YES, SPLIT_NO):
+            return self._answer_split(token, press, message, words, action, task, head)
         repo, _, number = task.partition("#")
         if action not in (APPROVE, SURE, CANCEL) or not number.isdigit() or repo.count("/") != 1:
             self._answer(token, press, "")
@@ -362,14 +386,34 @@ class Bot:
             answer(task, full_blocker(task, short))
         except Refused as e:
             self._answer(token, press, words["tg_not_dropped"].format(reason=str(e))[:190])
-            self._markup(token, message, None)
+            self._markup(token, message, without_row(message, press.get("data")))
             return "refused"
         said = words["tg_dropped"] if action == DROP else words["tg_kept"]
         self._answer(token, press, said[:190])
-        self._markup(token, message, None)
+        self._markup(token, message, without_row(message, press.get("data")))
         self._say(token, message["chat"]["id"], f"✅ {said}", "telegram_pressed",
                   reply_to_message_id=message.get("message_id", ""))
         return "dropped" if action == DROP else "kept"
+
+    def _answer_split(self, token, press, message, words, action, task, proposal):
+        """Approve or Reject a split: one press decides, its row goes, and the answer says what happened."""
+        repo, _, number = task.partition("#")
+        answer = self.split_yes if action == SPLIT_YES else self.split_no
+        if answer is None or not number.isdigit() or repo.count("/") != 1 or not proposal:
+            self._answer(token, press, words["tg_on_dashboard"])
+            return "unknown"
+        try:
+            answer(task, proposal)
+        except Refused as e:
+            self._answer(token, press, words["tg_not_split"].format(reason=str(e))[:190])
+            self._markup(token, message, without_row(message, press.get("data")))
+            return "refused"
+        said = words["tg_split_made"] if action == SPLIT_YES else words["tg_split_declined"]
+        self._answer(token, press, said[:190])
+        self._markup(token, message, without_row(message, press.get("data")))
+        self._say(token, message["chat"]["id"], f"✅ {said}", "telegram_pressed",
+                  reply_to_message_id=message.get("message_id", ""))
+        return "split" if action == SPLIT_YES else "split_declined"
 
     def _answer(self, token, press, text):
         try:

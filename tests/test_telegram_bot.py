@@ -296,7 +296,9 @@ class MessageButtonTest(unittest.TestCase):
         self.store.record("review_finished", criteria=None, **REVIEW, head_sha=HEAD)
         self.assertEqual(self.tell(True, "pr_ready")["inline_keyboard"][0][0]["callback_data"], f"a:{TASK}:{H}")
         self.assertIsNone(self.tell(False, "pr_ready"))
-        self.assertIsNone(self.tell(True, "pr_held"))
+        sent = len(self.sent)
+        self.tell(True, "pr_held")  # something else holds it too: it waits for the daily digest
+        self.assertEqual(len(self.sent), sent)
 
 
 if __name__ == "__main__":

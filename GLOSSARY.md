@@ -10,6 +10,10 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Worker** | An agent that does one task in its own `git worktree` |
 | **Technical debt** | The column for tasks the user parked without refining them; no agent reads it, and Didban brings them up |
 | **Multi-user project** | A project whose board several people share, each with a Kandu of their own (`multi_user`); an install works only the tasks assigned to its own GitHub account |
+| **Waiting queue** | Everything that waits on the user's decision, in one list the dashboard and the daily digest both read; an item leaves it once answered |
+| **Blocking item** | An item of the waiting queue that work cannot go on without: a PR held only by the user's yes, the queen's question, a task stopped for a person. It is told at once |
+| **Daily digest** | One Telegram message a day at `notify.digest_at` with everything else that waits, grouped by project and kind, each group with Kandu's recommended answer; none on a day with nothing waiting |
+| **Daily cap** | `notify.max_texts_per_day`: the most messages a day besides the digest; past it they are held, and the next digest says how many |
 | **Watched elsewhere** | A project's setting, off by default (`watched_elsewhere`): another system reads Kandu's event log for it, so Kandu sends no chat message about its tasks; every event is still logged |
 | **Project model** | The model one role runs on for one project (`models` in its entry); a role it does not name runs on the global `claude.models`, and the queen's is global only |
 | **Run temporary folder** | A machine's option, off by default (`run_tmp`): each agent run, test and setup there gets a fresh folder inside `run_tmp_dir` on the machine's own disk as its temporary directory, removed when the run ends; a deploy gets none |

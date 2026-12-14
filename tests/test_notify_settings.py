@@ -93,7 +93,9 @@ class NotifyApiTest(Base):
 def TG_FUNCTIONS(page):
     """What every look shares for Telegram's connection, with a document that has nothing in focus."""
     return ("const document = {activeElement: null};\n" + "".join(line(page, "let tgDraft = ") if "let tgDraft = " in page else "") + line(page, "let tgChats = ")
-            + function(page, "tgKeep") + function(page, "tgConnectHtml"))
+            + function(page, "tgKeep") + function(page, "tgConnectHtml")
+            + line(page, "let tgDigestDraft = ") + function(page, "tgDigestSaved") + function(page, "tgChanged")
+            + function(page, "tgDigestHtml"))
 
 
 class NotifyPagesTest(unittest.TestCase):

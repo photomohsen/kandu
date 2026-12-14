@@ -1654,10 +1654,36 @@ async function tgConnect(button) {
 }
 const TG_ICON = '<svg class="tg-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M5.4 11.6 17.3 7c.6-.2 1 .1.9.9l-2 9.5c-.1.7-.6.9-1.2.5l-3.1-2.3-1.5 1.5c-.2.2-.4.3-.7.3l.2-3.2 5.8-5.2c.3-.2-.1-.4-.4-.2l-7.2 4.5-3.1-1c-.7-.2-.7-.7.1-1z"/></svg>';
 let tgDraft = null, tgButtonsDraft = false;  // the switches as the pop-up shows them; nothing changes until Save
+let tgDigestDraft = null;  // the daily digest's hour and the daily cap as typed: {at, cap}, from kandu.yaml's values
+function tgDigestSaved() {
+  const v = lastState?.install_settings?.values;
+  return v ? {at: v["notify.digest_at"] ?? "08:00", cap: String(v["notify.max_texts_per_day"] ?? 4)} : null;
+}
+function tgChanged() {
+  const n = lastState.notify, saved = tgDigestSaved();
+  return [...tgDraft].sort().join() !== [...n.events].sort().join() || Boolean(n.telegram && tgButtonsDraft !== n.telegram.buttons)
+    || Boolean(saved && tgDigestDraft && (saved.at !== tgDigestDraft.at || saved.cap !== tgDigestDraft.cap));
+}
+// The digest's fields change the draft as they are typed in, and Save follows, with no redraw under the cursor.
+document.addEventListener("input", e => {
+  const field = e.target?.dataset?.tgDigest;
+  if (!field || !tgDigestDraft) return;
+  tgDigestDraft[field] = e.target.value.trim();
+  const save = document.querySelector("[data-tg-save]");
+  if (save) save.disabled = !tgChanged();
+});
+function tgDigestHtml() {
+  if (!tgDigestDraft) return "";
+  const field = (key, input) => `<div class="set-field"><div class="set-label"><span>${esc(t(insWord(key)))}</span><small>${esc(t(insWord(key) + "_hint"))}</small></div>${input}</div>`;
+  return `<div class="set-group"><h3 class="tg-h">${esc(t("tg_digest"))}</h3><div class="muted">${esc(t("tg_digest_hint"))}</div>
+    ${field("notify.digest_at", `<input type="time" dir="ltr" value="${esc(tgDigestDraft.at)}" data-tg-digest="at" aria-label="${esc(t("ins_notify_digest_at"))}">`)}
+    ${field("notify.max_texts_per_day", `<input type="number" min="1" dir="ltr" value="${esc(tgDigestDraft.cap)}" data-tg-digest="cap" aria-label="${esc(t("ins_notify_max_texts_per_day"))}">`)}</div>`;
+}
 function openTelegram() {
   if (!lastState?.notify) return;
   tgDraft = new Set(lastState.notify.events);
   tgButtonsDraft = Boolean(lastState.notify.telegram?.buttons);
+  tgDigestDraft = tgDigestSaved();
   tgChats = null;
   drawTelegram();
   $("tgsheet").showModal();
@@ -1677,16 +1703,19 @@ function drawTelegramNow() {
     ${n.telegram ? `<div class="set-group"><h3 class="tg-h">${esc(t("tg_connection"))}</h3>${tgConnectHtml(n.telegram)}</div>
     <div class="set-group"><div class="set-field"><div class="set-label"><span>${esc(t("tg_buttons"))}</span><small>${esc(t("tg_buttons_hint"))}</small></div>
       <button type="button" class="flip" role="switch" aria-checked="${tgButtonsDraft}" data-tg-buttons aria-label="${esc(t("tg_buttons"))}"><i></i></button></div></div>` : ""}
+    ${tgDigestHtml()}
     <h3 class="tg-h">${esc(t("tg_kinds"))}</h3>
     <div class="tg-quick"><button type="button" class="btn small" data-tg-all="on">${t("tg_all_on")}</button><button type="button" class="btn small" data-tg-all="off">${t("tg_all_off")}</button><span class="muted">${esc(language)}</span></div>
     <div class="set-group">${notifyKinds(n).map(row).join("")}</div>`;
-  const changed = [...tgDraft].sort().join() !== [...n.events].sort().join() || (n.telegram && tgButtonsDraft !== n.telegram.buttons);
-  $("tgfoot").innerHTML = `<div class="actions"><button type="button" class="btn primary" data-tg-save${changed ? "" : " disabled"}>${t("save")}</button><button type="button" class="btn" data-tg-cancel>${t("cancel")}</button></div>`;
+  $("tgfoot").innerHTML = `<div class="actions"><button type="button" class="btn primary" data-tg-save${tgChanged() ? "" : " disabled"}>${t("save")}</button><button type="button" class="btn" data-tg-cancel>${t("cancel")}</button></div>`;
 }
 async function saveTelegram(button) {
   const n = lastState.notify;
   if ([...tgDraft].sort().join() !== [...n.events].sort().join() && !await act(button, notifyPath(tgDraft))) return;
   if (n.telegram && tgButtonsDraft !== n.telegram.buttons && !await act(button, `/telegram/buttons?enabled=${tgButtonsDraft}`)) return;
+  const saved = tgDigestSaved();
+  if (saved && tgDigestDraft && (saved.at !== tgDigestDraft.at || saved.cap !== tgDigestDraft.cap)
+      && !await act(button, "/settings", undefined, {"notify.digest_at": tgDigestDraft.at, "notify.max_texts_per_day": tgDigestDraft.cap})) return;
   $("tgsheet").close();
   toast(t("tg_saved"));
   await refreshState().catch(() => {});
@@ -1706,7 +1735,7 @@ async function changeWeeklyPace(box) {
 // `permissions`, `brain.*` and secrets are not here, and the API refuses them.
 const INSTALL_GROUPS = [
   ["ins_group_look", ["dashboard.theme", "language"]],
-  ["ins_group_notify", ["notify.language", "notify.adapter"]],
+  ["ins_group_notify", ["notify.language", "notify.adapter", "notify.digest_at", "notify.max_texts_per_day"]],
   ["ins_group_github", ["github.account", "github.owners", "github.sync_every_minutes"]],
   ["ins_group_claude", ["claude.models.worker", "claude.models.reviewer", "claude.models.splitter", "claude.models.live_check", "claude.models.queen", "claude.models.bazras", "claude.login_warn_days", "claude.limits.week_starts"]],
   ["ins_group_queen", ["supervisor.queen", "supervisor.queen_max_retries", "supervisor.queen_daily_token_limit"]],

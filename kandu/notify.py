@@ -59,6 +59,9 @@ LEVELS = {"pr_ready": YOUR_TURN, "pr_held": YOUR_TURN, "split": YOUR_TURN, "flig
           "usage_limit": FOR_YOUR_INFO, "project_limit": FOR_YOUR_INFO, "machine_back": FOR_YOUR_INFO,
           "main_green": DONE}  # Everything else stops work: STUCK.
 ON_THE_DASHBOARD = (STUCK, YOUR_TURN, HEADS_UP)  # acted on there, so linked there when the install names its address
+# What waits for the user while work goes on is not sent at once: the next daily digest groups it (digest.py, §8).
+FOR_THE_DIGEST = ("split", "drop_asked", "pr_held")
+DIGEST = "digest"  # the kind of the digest's own `notification_sent`; `notify.max_texts_per_day` does not count it
 BOARDS_DIR = Path(__file__).resolve().parent.parent / "state" / "mirror" / "boards"
 RULE = footer.RULE
 SOURCE = "kandu/notify.py"  # the footer names it when no systemd unit runs this process
@@ -357,8 +360,9 @@ def _cleared(message, event):
 class Notifier:
     def __init__(self, store, adapter, events, language, queen=False, buttons=False, theme=themes.DEFAULT,
                  local_dir=None, link="", machine="", titles=task_title,
-                 watched_repos=(), zone=""):
+                 watched_repos=(), zone="", cap=0):
         self.queen = queen
+        self.cap = cap  # `notify.max_texts_per_day`; 0: no cap
         # The repos of projects watched by another system (`watched_elsewhere`): their tasks' events stay in the
         # event log, which that system reads, and the user hears nothing of them from Kandu.
         self.watched_repos = frozenset(watched_repos)
@@ -404,12 +408,20 @@ class Notifier:
         return approve_markup(task, reviewed and reviewed.get("head_sha"), self.language, self.theme,
                               self.local_dir)
 
+    def _sent_today(self):
+        """The messages sent today besides the digest: the ones `notify.max_texts_per_day` counts."""
+        return sum(1 for e in self.store.events(self.store.today())
+                   if e["type"] == "notification_sent" and e["kind"] != DIGEST)
+
     def tell(self, message):
-        if message.kind not in self.events:
+        if message.kind not in self.events or message.text in FOR_THE_DIGEST:
             return
         with self._lock:
             try:
                 if message.key is not None and self._told(message):
+                    return
+                if self.cap and self._sent_today() >= self.cap:  # it waits for the next digest, which counts it
+                    self.store.record("notification_held", kind=message.kind, key=message.key, text=message.text)
                     return
                 markup = self._buttons(message)
                 text = _render(message, self.language, self.theme, self.local_dir, self.link, self.machine,
@@ -434,4 +446,5 @@ def notifier_for(settings, store, local_dir=None, projects=()):
     return Notifier(store, adapter, notify.events, notify.language or settings.language, settings.supervisor.queen,
                     getattr(notify.telegram, "buttons", False), themes.chosen(settings.dashboard.theme, local_dir),
                     local_dir, getattr(notify, "link", ""), machine,
-                    watched_repos=[repo for p in projects if p.watched_elsewhere for repo in p.repos], zone=zone)
+                    watched_repos=[repo for p in projects if p.watched_elsewhere for repo in p.repos], zone=zone,
+                    cap=getattr(notify, "max_texts_per_day", 0))

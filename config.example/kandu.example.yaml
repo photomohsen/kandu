@@ -54,6 +54,8 @@ notify:
   link: https://kandu.example.com/   # optional; the dashboard as your phone reaches it. Texts you act on link here. Default: GitHub
   machine: build-box           # optional; the machine named in each text's footer. Default: this machine's host name
   timezone: Europe/Berlin      # optional; the time zone of the footer's time, an IANA name. Default: this machine's zone
+  digest_at: "08:00"           # optional; when the one daily message of what waits for you goes, on this machine's clock. Default: "08:00"
+  max_texts_per_day: 4         # optional; the most messages a day besides the digest; past it they wait for the digest. Default: 4
   events:                      # optional; what is important enough to send. Default: all of these
     - supervisor_stopped
     - failure

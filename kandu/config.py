@@ -118,6 +118,8 @@ class Notify:
     link: str = ""                 # the dashboard's address as the phone reaches it; empty: texts link to GitHub
     machine: str = ""              # the machine named in each text's footer; empty: this machine's host name
     timezone: str = ""             # the zone of the footer's time, an IANA name such as Europe/Berlin; empty: this machine's
+    digest_at: str = "08:00"       # when the daily digest of what waits for the user goes, on the brain's clock
+    max_texts_per_day: int = 4     # messages a day besides the digest; past it, they wait for the next digest
 
 
 @dataclass
@@ -472,6 +474,9 @@ def _check_settings(s, problems):
         _check_language(s.notify.language, "notify.language", problems)
     if s.notify.timezone and not _known_zone(s.notify.timezone):
         problems.append(f"notify.timezone: {s.notify.timezone!r} is not a time zone, such as Europe/Berlin")
+    if not CLOCK.fullmatch(s.notify.digest_at):
+        problems.append(f"notify.digest_at: must be HH:MM, got {s.notify.digest_at!r}")
+    _check_positive(s.notify.max_texts_per_day, "notify.max_texts_per_day", problems)
 
     for name in ("wake_every_minutes", "max_cycle_minutes", "max_parallel_workers", "max_parallel_sizers",
                  "queen_max_retries", "queen_daily_token_limit", "unreachable_alert_hours"):
@@ -1371,6 +1376,8 @@ INSTALL_SETTINGS = {
     "dashboard.theme": ("theme", None),  # a theme present and whole (theme.py)
     "notify.language": ("language", None),  # the languages with a file (text.py)
     "notify.adapter": ("choice", ("telegram", "none")),
+    "notify.digest_at": ("clock", None),
+    "notify.max_texts_per_day": ("int", None),
     "github.account": ("login", None),
     "github.owners": ("logins", None),
     "github.sync_every_minutes": ("int", None),

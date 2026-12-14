@@ -19,8 +19,8 @@ from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import (add, archive, backup, base, bazras, clean, firstrun, flights, ghlimit, ghmeter, loops, mainred, merge, queen, questions, remove, rename, review, sessions, split,
-               tasks, text, theme, timer, tries, upstream, version, waits, watchlist)
+from . import (add, archive, backup, base, bazras, clean, digest, firstrun, flights, ghlimit, ghmeter, loops, mainred, merge, queen, questions, remove, rename, review, sessions, split,
+               tasks, text, theme, timer, tries, upstream, version, waiting, waits, watchlist)
 from .config import (DEFAULT_LOCAL_DIR, INSTALL_SETTINGS, NOTIFY_EVENTS, PACE_SETTINGS, PROJECT_FIELDS, PROJECT_MODEL_ROLES, REGISTRY_SETTINGS,
                      RESTART_SETTINGS, RULE_FIELDS, COMMAND_FIELDS, PLACE_FIELDS, install_setting_values, set_install_settings, project_field_values,
                      resume_in_config, set_project_fields, set_first_run, FIRST_RUN_LIMITS,
@@ -343,7 +343,9 @@ class Api:
         self.release_command = release or (lambda args: run_release(install_dir, args))
         self._release_lock = threading.Lock()  # one release at a time
         self.bot = telegram_bot.Bot(self, self._approve_from_telegram, self._drop_from_telegram,
-                                   self._keep_from_telegram)  # it takes presses only once main() starts it
+                                   self._keep_from_telegram, self._split_from_telegram,
+                                   self._decline_from_telegram)  # it takes presses only once main() starts it
+        self.digest_adapter = None  # what sends the daily digest; None: Telegram, as the config names it
         self._config_stamp = config_stamp(local_dir)
         self._config_lock = threading.Lock()
         self._add_lock = threading.Lock()  # one change to the config files at a time
@@ -375,6 +377,7 @@ class Api:
     def state(self, query):
         limits = self.config.settings.claude.limits
         marks = self._open_marks(flower_marks(self.store))
+        waiting_now = self.waiting(marks)
         tokens = self._project_tokens()
         return self.store.read_current() | {
             "timer_on": self.timer_on(),
@@ -398,7 +401,8 @@ class Api:
             "queen": self._queen_report(),
             "loops": self._loop_asks(),
             "flowers": marks,
-            "waits_for_you": self._waits_for_you(marks),
+            "waits_for_you": waiting.count(waiting_now),
+            "waiting": waiting_now,
             "bazras": {"running": self.store.read_bazras(),
                        "last": {p.name: bazras.last_look(p.name, self.local_dir) for p in bazras.inspected(self.config)}},
             "backup": self._backup(),
@@ -588,15 +592,55 @@ class Api:
                 if needs_open(mark) and task not in open_tasks else mark
                 for task, mark in marks.items()}
 
-    def _waits_for_you(self, marks):
-        """How many open tasks wait for the user: those the log marks as theirs, and each open by-hand task, once.
+    def _open_tasks(self):
+        """The tasks whose card is on a board, not in `Done`, and whose issue is not closed; None when the copy
+        cannot be read. From the copy, so it costs GitHub nothing."""
+        try:
+            return {f"{i.repo}#{i.number}" for b in self._boards() for i in self.github.board_items(b)
+                    if i.status != DONE and not i.closed_at}
+        except GitHubError:
+            return None
 
-        The by-hand ones come from the last queue read, so this costs GitHub nothing.
+    def waiting(self, marks=None):
+        """The waiting queue (waiting.py): everything that waits on the user's decision. The dashboard's waiting list
+        and the daily digest both read it, so they always agree.
+
+        From the local log, Kandu's copy and the last queue read, so it costs GitHub nothing. Only open tasks count;
+        an unreadable copy counts them all. The by-hand tasks come from the last queue read.
         """
-        tasks = {task for task, mark in marks.items() if mark["yours"]}
-        for columns in (self._queue or {}).get("projects", {}).values():
-            tasks |= {entry["task"] for column in columns.values() for entry in column if entry["yours"]}
-        return len(tasks)
+        marks = self._open_marks(flower_marks(self.store)) if marks is None else marks
+        events = queen.all_events(self.store)
+        found = {}  # the copy is read once, and only when something is to be checked against it
+
+        def is_open(task):
+            if "open" not in found:
+                found["open"] = self._open_tasks()
+            return found["open"] is None or task in found["open"]
+        by_repo = {repo: p.name for p in self.config.projects for repo in p.repos}
+        by_hand = [entry for columns in (self._queue or {}).get("projects", {}).values()
+                   for column in columns.values() for entry in column if entry["yours"]]
+        return waiting.queue(
+            marks, lambda task: by_repo.get(task.partition("#")[0]), self.config.settings.supervisor.queen,
+            queen_questions=[{"task": e["task"], "question": e["note"]} for e in queen.standing_questions(events)
+                             if is_open(e["task"])],
+            review_questions=[q for q in questions.open_questions(self.store, events) if is_open(q["task"])],
+            splits=[s | {"fingerprint": split.fingerprint(s)} for s in split.pending(self.store) if is_open(s["task"])],
+            drop_asks=self._drop_asks(), by_hand=by_hand,
+            requests=self.store.requests())
+
+    def digest_tick(self, now=None):
+        """The dashboard's own clock: sends the daily digest of the waiting queue at `notify.digest_at` (digest.py).
+        Returns what happened, or None when nothing was due."""
+        self.refresh_config()
+        settings = self.config.settings
+        return digest.tick(self.store, settings.notify, self.waiting, self.digest_adapter,
+                           settings.notify.language or settings.language,
+                           theme.chosen(settings.dashboard.theme, self.local_dir), self.local_dir, now)
+
+    def waiting_list(self, query):
+        """The waiting queue, and how many tasks and requests it holds."""
+        items = self.waiting()
+        return {"count": waiting.count(items), "items": items}
 
     def _backup(self):
         """The backup's settings, its copies newest first, and how its last try ended."""
@@ -1300,6 +1344,22 @@ class Api:
         self._queue = None
         return {"children": children}
 
+    def decline_split(self, query, owner, repo, number):
+        """The user's no to a split proposal: it goes, and the task returns to Backlog to be sized again. Only the
+        version the user saw is declined: `proposal` is its fingerprint."""
+        task = self._split_task(owner, repo, number)
+        proposal = next((s for s in split.pending(self.store) if s["task"] == task), None)
+        if proposal is None:
+            raise ApiError(409, f"{task} has no split proposal that waits")
+        if query.get("proposal", [""])[0] != split.fingerprint(proposal):
+            raise ApiError(409, "the proposal has changed since you saw it")
+        try:
+            split.decline(self.config, self.github, self.store, task)
+        except TaskError as e:
+            raise ApiError(409, str(e))
+        self._queue_time = None
+        return {"task": task, "declined": True}
+
     def drop_blocker(self, query, owner, repo, number):
         """The user's yes to her ask, or to code's offer for a blocker loop: the blocker leaves the issue's
         `## Blocked by` and its GitHub "blocked by" relationship, wherever it is held, and its other blockers stay.
@@ -1357,6 +1417,24 @@ class Api:
         owner, name = repo.split("/")
         try:
             self.keep_blocker({"blocker": [blocker]}, owner, name, number)
+        except ApiError as e:
+            raise telegram_bot.Refused(e.message) from None
+
+    def _split_from_telegram(self, task, proposal):
+        """The dashboard's yes to a split proposal, for a press in Telegram that names the version it approves."""
+        repo, number = task.split("#")
+        owner, name = repo.split("/")
+        try:
+            self.approve_split({"proposal": [proposal]}, owner, name, number)
+        except ApiError as e:
+            raise telegram_bot.Refused(e.message) from None
+
+    def _decline_from_telegram(self, task, proposal):
+        """The dashboard's no to a split proposal, for a press in Telegram that names the version it declines."""
+        repo, number = task.split("#")
+        owner, name = repo.split("/")
+        try:
+            self.decline_split({"proposal": [proposal]}, owner, name, number)
         except ApiError as e:
             raise telegram_bot.Refused(e.message) from None
 
@@ -2024,6 +2102,8 @@ ROUTES = [
     ("POST", "/reviews/{owner}/{repo}/{number}/test-again", Api.test_again),
     ("GET", "/splits/{owner}/{repo}/{number}", Api.split),
     ("POST", "/splits/{owner}/{repo}/{number}/approve", Api.approve_split),
+    ("POST", "/splits/{owner}/{repo}/{number}/decline", Api.decline_split),
+    ("GET", "/waiting", Api.waiting_list),
     ("POST", "/drop-blockers", Api.change_drop_blockers),
     ("POST", "/reference-copy", Api.change_reference_copy),
     ("POST", "/notify", Api.change_notify),
@@ -2244,6 +2324,7 @@ def main():
     bind, port = config.settings.dashboard.bind, config.settings.dashboard.port
     ghmeter.sample_forever()  # the limit as GitHub sees it, beside the calls the meter counts
     upstream.tick_forever(api.upstream_tick)  # does nothing while `upstream.enabled` is off; reads releases daily
+    upstream.tick_forever(api.digest_tick, every=digest.TICK_SECONDS)  # the daily digest at `notify.digest_at`
     threading.Thread(target=api.bot.run_forever, daemon=True).start()  # Telegram's buttons; idle without a token
     server = ThreadingHTTPServer((bind, port), make_handler(api))
     print(f"dashboard: http://{bind}:{port}")

@@ -257,7 +257,7 @@ SAMPLE = {"task": TASK, "project": "site", "note": "Approve PR #53?", "blocker":
           "since": "2026-12-10 10:00", "waiting": "o/r#7", "slices": "o/r#8, o/r#9", "old": "o/r#5", "new": "o/r#9",
           "behind": 1, "ahead": 69, "upstream": "upstream/main", "loop": [TASK, "o/r#5"]}
 TEXTS = [k for k in notify.messages("en") if k not in ("stuck", "your_turn", "heads_up", "done", "for_your_info")
-         and not k.startswith(("tg_", "check_", "usage_", "line_"))]
+         and not k.startswith(("tg_", "check_", "usage_", "line_", "digest_"))]
 
 
 def mixed_lines(said):
@@ -330,13 +330,17 @@ class WhatTheTextSaysTest(Base):
         self.assertIn("…", said)
         self.assertLess(len(said), 900)
 
-    def test_her_ask_to_drop_a_blocker_names_it_says_why_and_is_told_once_a_day(self):
-        for _ in range(2):
-            self.store.record("blocker_drop_asked", task=TASK, project="site", blocker="o/r#5", reason="It is closed.")
-        self.assertEqual(len(self.adapter.sent), 1)
-        self.assertTrue(self.adapter.sent[0].startswith("🟡"))
-        self.assertIn("پیش‌نیاز: o/r#5", self.adapter.sent[0])
-        self.assertIn("It is closed.", self.adapter.sent[0])
+    def test_her_ask_to_drop_a_blocker_names_it_and_says_why(self):
+        said = notify._render(message_for({"type": "blocker_drop_asked", "task": TASK, "project": "site",
+                                           "blocker": "o/r#5", "reason": "It is closed.", "ts": "2026-12-10T10:00:00"}),
+                              "fa", machine="m1", titles=None)
+        self.assertTrue(said.startswith("🟡"))
+        self.assertIn("پیش‌نیاز: o/r#5", said)
+        self.assertIn("It is closed.", said)
+
+    def test_her_ask_to_drop_a_blocker_waits_for_the_daily_digest(self):
+        self.store.record("blocker_drop_asked", task=TASK, project="site", blocker="o/r#5", reason="It is closed.")
+        self.assertEqual(self.adapter.sent, [])
 
     def test_a_usage_limit_says_which_how_far_and_when_work_resumes(self):
         self.slept("5-hour usage at 88%, limit 80%, resets 2026-12-10T18:00:00+01:00")
@@ -417,10 +421,11 @@ class WhatTheTextSaysTest(Base):
         self.assertEqual([b["callback_data"] for b in row], [f"d:{TASK}:#5", f"k:{TASK}:#5"])
         self.assertIn("Nothing changes without your yes.", self.adapter.sent[0])
 
-    def test_drop_and_keep_ride_under_her_ask_when_buttons_are_on(self):
-        self.store.listeners[:] = [Notifier(self.store, self.adapter, list(NOTIFY_EVENTS), "fa", buttons=True).on_event]
-        self.store.record("blocker_drop_asked", task=TASK, project="site", blocker="o/r#5", reason="r")
-        row = self.adapter.buttons[0]["inline_keyboard"][0]
+    def test_drop_and_keep_ride_under_her_ask_in_the_digest(self):
+        from kandu import digest
+        ask = {"kind": "drop_ask", "key": "k", "task": TASK, "project": "site", "blocking": False, "yes_no": True,
+               "note": "r", "blocker": "o/r#5"}
+        row = digest.markup([ask], "fa")["inline_keyboard"][0]
         self.assertEqual([b["callback_data"] for b in row], [f"d:{TASK}:#5", f"k:{TASK}:#5"])
 
 
