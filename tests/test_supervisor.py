@@ -1945,6 +1945,116 @@ class QueenPacesTest(Base):
         self.assertEqual(queen.last_report(self.store)["tokens"], 2)
 
 
+class QueenLimitLetsDecidedWorkThroughTest(Base):
+    """At the queen's daily limit no agent run starts, yet what needs no model still happens (DESIGN §5)."""
+    LIMIT = "the queen reached her daily token limit"
+
+    def setUp(self):
+        super().setUp()
+        self.config.settings.supervisor.queen_daily_token_limit = 100
+
+    def queen_at_her_limit(self):
+        self.config.settings.supervisor.queen = True
+        self.store.record("run_finished", task=None, project=None, run_id="r-0", role="queen",
+                          models={"m": {"input": 100, "output": 0}}, duration_ms=1, is_error=False)
+
+    def reviewed_and_waiting(self, auto_merge=False):
+        self.config.projects[0].auto_merge = auto_merge
+        self.github.add(1, "In review")
+        self.github.open_pr(REPO, 1, SHA1)
+        self.runner.steps = [report(SHA1, door="one-way")]
+        self.cycle()
+        self.assertEqual(self.github.merges, [])
+
+    def test_a_pr_the_user_approved_at_its_head_merges_with_no_agent_run(self):
+        self.reviewed_and_waiting()
+        self.store.record("user_approved", task=KEY, project="website", head_sha=SHA1)
+        self.queen_at_her_limit()
+        self.runner.runs.clear()
+        self.runner.commands.clear()
+        self.assertEqual(self.cycle(), self.LIMIT)
+        self.assertEqual(self.github.merges, [SHA1])
+        self.assertEqual(self.runner.runs, [])
+        self.assertIn((self.config.projects[0].deploy.command, True), self.runner.commands)
+        # the live check is an agent run: it waits, and the card says why
+        waits = self.decisions("queen_limit_waits")
+        self.assertEqual(len(waits), 1)
+        self.assertIn("live_check run waits", waits[0]["reason"])
+        self.assertIn(self.LIMIT, self.events("supervisor_slept")[-1]["reason"])
+
+    def test_a_task_that_waits_is_told_once(self):
+        self.reviewed_and_waiting()
+        self.store.record("user_approved", task=KEY, project="website", head_sha=SHA1)
+        self.queen_at_her_limit()
+        self.cycle()
+        self.cycle()
+        self.assertEqual(len(self.decisions("queen_limit_waits")), 1)
+
+    def test_a_ready_task_starts_no_worker(self):
+        self.github.add(1)
+        self.queen_at_her_limit()
+        self.assertEqual(self.cycle(), self.LIMIT)
+        self.assertEqual(self.runner.runs, [])
+        self.assertEqual(self.github.status(1), "Ready")
+
+    def test_a_pr_without_the_users_yes_gets_no_reviewer(self):
+        self.github.add(1, "In review")
+        self.github.open_pr(REPO, 1, SHA1)
+        self.queen_at_her_limit()
+        self.cycle()
+        self.assertEqual(self.runner.runs, [])
+        self.assertEqual(self.events("review_finished"), [])
+
+    def test_a_yes_to_an_older_head_merges_nothing(self):
+        self.reviewed_and_waiting()
+        self.store.record("user_approved", task=KEY, project="website", head_sha=SHA2)
+        self.queen_at_her_limit()
+        self.runner.runs.clear()
+        self.cycle()
+        self.assertEqual((self.github.merges, self.runner.runs), ([], []))
+
+    def test_a_backlog_task_gets_no_splitter(self):
+        self.github.on_add = lambda key, size: None
+        self.github.add(1, "Backlog")
+        self.queen_at_her_limit()
+        self.cycle()
+        self.assertEqual(self.runner.runs, [])
+        self.assertEqual(self.events("queen_finished"), [])
+
+    def test_a_card_of_a_closed_issue_still_closes(self):
+        self.github.add(1, "Backlog")
+        self.github.close_issue(REPO, 1)
+        self.queen_at_her_limit()
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Done")
+
+    def test_the_next_cycle_does_not_start_at_once(self):
+        self.reviewed_and_waiting()
+        self.store.record("user_approved", task=KEY, project="website", head_sha=SHA1)
+        self.queen_at_her_limit()
+        self.sup = self.new_supervisor()
+        self.sup.start_next = mock.Mock(side_effect=AssertionError("must not go on"))
+        self.sup.cycle()
+        self.assertEqual(self.events("cycle_goes_on"), [])
+
+    def test_a_stop_still_holds_everything(self):
+        self.reviewed_and_waiting()
+        self.store.record("user_approved", task=KEY, project="website", head_sha=SHA1)
+        self.queen_at_her_limit()
+        self.store.request_stop()
+        self.assertEqual(self.cycle(), supervisor.STOPPED_BY_USER)
+        self.assertEqual(self.github.merges, [])
+
+    def test_a_usage_limit_still_holds_everything(self):
+        self.reviewed_and_waiting()
+        self.store.record("user_approved", task=KEY, project="website", head_sha=SHA1)
+        self.queen_at_her_limit()
+        self.usage = Usage(70, 0)
+        self.runner.commands.clear()
+        self.assertIn("5-hour", self.cycle())
+        self.assertEqual((self.github.merges, self.runner.commands), ([], []))
+
+
 class GateTest(Base):
     def setUp(self):
         super().setUp()

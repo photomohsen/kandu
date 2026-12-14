@@ -152,6 +152,7 @@
   "status_approved": "It is approved; Kandu merges it in its next cycle.",
   "status_merge_pending": "The merge waits for this to pass by itself: {detail}.",
   "status_start_waits": "It waits to start: {detail}. It starts by itself once they are done.",
+  "status_queen_limit_waits": "Its next step needs an agent run ({detail}), and the {{queen}} reached {{queen_her}} daily token limit. It goes on once the day ends or the limit is raised.",
   "status_merge_waits": "The merge is held: {detail}. Kandu tries again next cycle.",
   "status_merge_held": "It cannot merge: {detail}. Fix that on the PR, then approve again.",
   "status_round_no_commit": "A round pushed nothing ({detail}). Fix the branch yourself or in a {{free_flight}}.",

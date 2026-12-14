@@ -181,6 +181,9 @@ def task_statuses(events):
                 settled(reason)
             elif decision == "start_waits":
                 say("fine", "start_waits", reason)
+            elif decision == "queen_limit_waits":
+                run = re.match(r"its (\w+) run waits", reason)  # the run's role, which the language file names
+                say("fine", "queen_limit_waits", run.group(1) if run else None)
             elif decision == "merge_waits":
                 reasons = reason.split(REASONS_APART)
                 problems = [r for r in reasons if r in MERGE_PROBLEMS]
