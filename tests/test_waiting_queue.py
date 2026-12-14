@@ -7,7 +7,7 @@ from unittest import mock
 
 import yaml
 
-from kandu import digest, split, telegram_bot, waiting
+from kandu import digest, footer, split, telegram_bot, waiting
 from kandu.config import load_config
 from kandu.github import BoardItem
 from kandu.notify import DIGEST, Message, Notifier
@@ -138,6 +138,24 @@ class GroupTest(unittest.TestCase):
         self.assertIn("and 2 more", said)  # ten named, the rest counted
         self.assertLess(len(said.splitlines()), 20)
         self.assertNotIn("\nx\n", said)  # one item's own words show only in a group of one
+
+    def test_the_digest_ends_with_one_footer(self):
+        said = digest.render(self.items(2), 1, "en", machine="m1")
+        lines = said.splitlines()
+        self.assertEqual(lines[-3], footer.RULE)
+        self.assertTrue(lines[-2].startswith("⏱ Kandu · digest · "))
+        self.assertTrue(lines[-1].startswith("💻 m1 · "))
+        self.assertEqual(said.count(footer.RULE), 1)
+        self.assertEqual(footer.with_footer(said, "digest", "x", "m1").count(footer.RULE), 1)
+
+    def test_a_long_digest_is_cut_in_its_groups_never_its_held_count_or_footer(self):
+        items = [i | {"project": f"project-{i['task']}"} for i in self.items(400, waiting.QUEEN_ASKS)]
+        said = digest.render(items, 7, "en", link="https://kandu.example/", machine="m1")
+        self.assertLessEqual(footer._units(said), footer.TELEGRAM_LIMIT)
+        self.assertIn("Messages held by the daily cap: 7", said)
+        self.assertIn("Answer the rest on the dashboard.", said)
+        self.assertIn("https://kandu.example/", said)
+        self.assertTrue(said.splitlines()[-1].startswith("💻 m1 · "))
 
     def test_groups_go_by_project_then_kind(self):
         items = self.items(2) + self.items(1, waiting.PR_YES) + self.items(1, waiting.SPLIT, "shop")

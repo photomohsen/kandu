@@ -6,16 +6,16 @@ fixed words, so ten similar items are one group. A day with nothing waiting gets
 the messages the daily cap (`notify.max_texts_per_day`) held since the last one. A yes/no item carries its two
 buttons when `notify.telegram.buttons` is on; a press goes through the dashboard's own action (telegram_bot.py).
 """
-import socket
 from datetime import datetime, timedelta
 
-from . import theme as themes, waiting
-from .notify import DIGEST, MARKS, RULE, YOUR_TURN, NotifyError, Telegram, _cut, messages
+from . import footer, theme as themes, waiting
+from .notify import DIGEST, MARKS, YOUR_TURN, NotifyError, Telegram, _cut, messages
 
 TICK_SECONDS = 60          # how often the dashboard asks whether the digest is due
 RETRY_MINUTES = 30         # a digest Telegram refused is tried again this much later, the same day
 SHOWN_TASKS = 10           # the tasks a group names; the rest are counted
 BUTTON_ROWS = 10           # the yes/no items a digest carries buttons for; the rest are answered on the dashboard
+SOURCE = "kandu/digest.py"  # the footer names it when no systemd unit runs this process
 
 
 def key_for(day):
@@ -66,33 +66,36 @@ def _names(members):
     return shown, len(tasks) - len(shown)
 
 
-def render(items, held, language, theme=themes.DEFAULT, local_dir=None, link="", machine=None, now=None):
+def _group_lines(project, kind, members, words, first_of_project):
+    lines = ["", words["line_project"].format(project or "—")] if first_of_project else []
+    lines += [f"• {words['digest_' + kind]}", words["digest_count_line"].format(count=len(members))]
+    shown, more = _names(members)
+    lines += [", ".join(shown)] if shown else []
+    lines += [words["digest_more"].format(count=more)] if more else []
+    if len(members) == 1 and members[0]["note"]:
+        lines.append(_cut(members[0]["note"]))
+    return lines + [f"➡️ {words['digest_do_' + kind]}"]
+
+
+def render(items, held, language, theme=themes.DEFAULT, local_dir=None, link="", machine=None, now=None, zone=""):
     """The digest's text: how many things wait, each group with its count, tasks and recommended answer, what the cap
-    held, one link, and the footer. An agent's or the user's own words show only for a group of one, cut short."""
+    held, one link, and the footer (footer.py). An agent's or the user's own words show only for a group of one, cut
+    short. When it would pass Telegram's length, the last groups give way to a line that sends the user to the
+    dashboard, so the held count, the link and the footer always stay."""
     words = messages(language, theme, local_dir)
-    lines = [f"{MARKS[YOUR_TURN]} {words['digest_title']}", words["digest_count"].format(count=waiting.count(items))]
-    project_shown = object()
+    head = [f"{MARKS[YOUR_TURN]} {words['digest_title']}", words["digest_count"].format(count=waiting.count(items))]
+    tail = (["", words["digest_held"].format(held=held)] if held else []) + (["", link] if link else [])
+    end = footer.footer(DIGEST, footer.source(SOURCE), machine or "", now, zone)
+    room = footer.TELEGRAM_LIMIT - footer._units(end) - 1
+    body, shown = list(head), None
     for project, kind, members in groups(items):
-        if project != project_shown:
-            lines += ["", words["line_project"].format(project) if project else RULE]
-            project_shown = project
-        lines.append(f"• {words['digest_' + kind]}")
-        lines.append(words["digest_count_line"].format(count=len(members)))
-        shown, more = _names(members)
-        if shown:
-            lines.append(", ".join(shown))
-        if more:
-            lines.append(words["digest_more"].format(count=more))
-        if len(members) == 1 and members[0]["note"]:
-            lines.append(_cut(members[0]["note"]))
-        lines.append(f"➡️ {words['digest_do_' + kind]}")
-    if held:
-        lines += ["", words["digest_held"].format(held=held)]
-    if link:
-        lines += ["", link]
-    stamp = (now or datetime.now().astimezone()).strftime("%Y-%m-%d %H:%M %Z").strip()
-    lines += [RULE, f"⏱ Kandu · {DIGEST}", f"💻 {machine or socket.gethostname()} · {stamp}"]
-    return "\n".join(lines)
+        part = _group_lines(project, kind, members, words, project != shown)
+        rest = ["", words["digest_on_dashboard"]]
+        if footer._units("\n".join(body + part + rest + tail)) > room:
+            body += rest
+            break
+        body, shown = body + part, project
+    return footer.with_footer("\n".join(body + tail), DIGEST, footer.source(SOURCE), machine or "", now, zone)
 
 
 def markup(items, language, theme=themes.DEFAULT, local_dir=None):
@@ -126,8 +129,9 @@ def tick(store, notify, read_queue, adapter=None, language="en", theme=themes.DE
             store.record("digest_skipped", day=day)
             return "skipped"
         telegram = notify.telegram
-        adapter = adapter or Telegram(telegram.bot_token_env, telegram.chat_id_env)
-        text = render(items, held, language, theme, local_dir, notify.link, notify.machine, now)
+        zone = getattr(notify, "timezone", "")
+        adapter = adapter or Telegram(telegram.bot_token_env, telegram.chat_id_env, notify.machine, zone)
+        text = render(items, held, language, theme, local_dir, notify.link, notify.machine, now, zone)
         buttons = markup(items, language, theme, local_dir) if getattr(telegram, "buttons", False) else None
         adapter.send(text, buttons) if buttons else adapter.send(text)
     except Exception as e:
