@@ -255,7 +255,7 @@ SAMPLE = {"task": TASK, "project": "site", "note": "Approve PR #53?", "blocker":
           "percent": "88", "limit": "80", "resumes": "2026-12-10T18:00:00+01:00", "next": "2026-12-10T17:00:00+01:00",
           "repo": "acme/site", "tests": "test_a", "failing": ["acme/site"], "live_down": True, "machine": "m1",
           "since": "2026-12-10 10:00", "waiting": "o/r#7", "slices": "o/r#8, o/r#9", "old": "o/r#5", "new": "o/r#9",
-          "behind": 1, "ahead": 69, "upstream": "upstream/main"}
+          "behind": 1, "ahead": 69, "upstream": "upstream/main", "loop": [TASK, "o/r#5"]}
 TEXTS = [k for k in notify.messages("en") if k not in ("stuck", "your_turn", "heads_up", "done", "for_your_info")
          and not k.startswith(("tg_", "check_", "usage_", "line_"))]
 
@@ -392,6 +392,26 @@ class WhatTheTextSaysTest(Base):
         self.checked(0)
         self.checked(2)
         self.assertEqual(len(self.adapter.sent), 3)
+
+    def test_a_blocker_loop_names_every_task_by_title_and_the_blocker_to_drop(self):
+        loop = [TASK, "o/r#5", "o/r#6"]
+        titles = {TASK: "درست کردن ورود", "o/r#5": "Fix the menu"}
+        self.store.listeners[:] = [Notifier(self.store, self.adapter, list(NOTIFY_EVENTS), "fa",
+                                            titles=titles.get).on_event]
+        self.store.record("blocker_loop_found", task=TASK, project="site", blocker="o/r#5", loop=loop)
+        said = self.adapter.sent[0]
+        self.assertTrue(said.startswith("🟡"))
+        self.assertIn(f"• درست کردن ورود · {TASK}\n• Fix the menu · o/r#5\n• o/r#6\n", said)
+        self.assertIn("پیش‌نیاز: o/r#5", said)
+        self.assertEqual(mixed_lines(said), [])
+        self.assertIn("needs_decision", said)
+
+    def test_drop_and_keep_ride_under_a_blocker_loop_when_buttons_are_on(self):
+        self.store.listeners[:] = [Notifier(self.store, self.adapter, list(NOTIFY_EVENTS), "en", buttons=True).on_event]
+        self.store.record("blocker_loop_found", task=TASK, project="site", blocker="o/r#5", loop=[TASK, "o/r#5"])
+        row = self.adapter.buttons[0]["inline_keyboard"][0]
+        self.assertEqual([b["callback_data"] for b in row], [f"d:{TASK}:#5", f"k:{TASK}:#5"])
+        self.assertIn("Nothing changes without your yes.", self.adapter.sent[0])
 
     def test_drop_and_keep_ride_under_her_ask_when_buttons_are_on(self):
         self.store.listeners[:] = [Notifier(self.store, self.adapter, list(NOTIFY_EVENTS), "fa", buttons=True).on_event]

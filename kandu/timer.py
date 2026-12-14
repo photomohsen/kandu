@@ -208,6 +208,30 @@ def start_cycle():
     return subprocess.run(["systemctl", "--user", "start", "--no-block", unit], capture_output=True).returncode == 0
 
 
+NEXT_UNIT = f"{UNIT_NAME}-next"
+NEXT_WAIT_SECONDS = 600  # how long the next cycle waits for this one to let go, before the timer takes over again
+
+
+def start_next_cycle(lock_path):
+    """Asks `systemd` for the next cycle as soon as this one has ended (DESIGN §6). Returns True if asked.
+
+    A cycle cannot start the next one directly: its own unit is still running, so a start now would be merged into
+    it and do nothing. A small unit of its own (`kandu-next`) waits until the cycle has let go of its lock and its
+    unit has stopped, then starts the unit as the dashboard does. One such unit at a time: `systemd` refuses a
+    second while the first waits. Only when the timer is on: a user who turned it off starts each cycle by hand.
+    """
+    if not timer_on():
+        return False
+    unit = f"{UNIT_NAME}.service"
+    wait = (f"flock -w {NEXT_WAIT_SECONDS} \"$0\" true || exit 0; "
+            f"i=0; while [ $i -lt {NEXT_WAIT_SECONDS} ]; do "
+            f"case \"$(systemctl --user is-active {unit})\" in active|activating|deactivating|reloading) "
+            f"sleep 1; i=$((i+1));; *) exec systemctl --user start --no-block {unit};; esac; done")
+    done = subprocess.run(["systemd-run", "--user", "--collect", "--quiet", f"--unit={NEXT_UNIT}",
+                           "sh", "-c", wait, str(lock_path)], capture_output=True)
+    return done.returncode == 0
+
+
 def main():
     parser = argparse.ArgumentParser(description="Show or install the supervisor's timer.")
     parser.add_argument("--install", action="store_true", help="write the units; starts nothing")

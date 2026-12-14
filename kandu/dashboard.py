@@ -19,7 +19,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import (add, archive, backup, base, bazras, clean, firstrun, flights, ghlimit, ghmeter, mainred, merge, queen, questions, remove, rename, review, sessions, split,
+from . import (add, archive, backup, base, bazras, clean, firstrun, flights, ghlimit, ghmeter, loops, mainred, merge, queen, questions, remove, rename, review, sessions, split,
                tasks, text, theme, timer, tries, upstream, version, waits, watchlist)
 from .config import (DEFAULT_LOCAL_DIR, INSTALL_SETTINGS, NOTIFY_EVENTS, PACE_SETTINGS, PROJECT_FIELDS, PROJECT_MODEL_ROLES, REGISTRY_SETTINGS,
                      RESTART_SETTINGS, RULE_FIELDS, COMMAND_FIELDS, PLACE_FIELDS, install_setting_values, set_install_settings, project_field_values,
@@ -396,6 +396,7 @@ class Api:
             "over_limit": {name: spent for name, spent in tokens.items() if spent["today"] >= spent["limit"]},
             "project_tokens": tokens,
             "queen": self._queen_report(),
+            "loops": self._loop_asks(),
             "flowers": marks,
             "waits_for_you": self._waits_for_you(marks),
             "bazras": {"running": self.store.read_bazras(),
@@ -732,6 +733,28 @@ class Api:
         except GitHubError:
             return asks
         return [a for a in asks if a["task"] in cards and _holds(cards[a["task"]], a["blocker"])]
+
+    def _loop_asks(self):
+        """The blocker loops whose offer waits for the user's yes, each task with its title (DESIGN §5). A loop that
+        no longer holds, because one of its blockers left an issue, is not shown.
+
+        Read from the copy, so it costs GitHub nothing. An unreadable copy shows none: a yes is checked again.
+        """
+        asks = loops.asks(queen.all_events(self.store))
+        if not asks:
+            return []
+        try:
+            cards = {f"{i.repo}#{i.number}": i for b in self._boards() for i in self.github.board_items(b)}
+        except GitHubError:
+            return []
+        return [ask | {"titles": {key: cards[key].title for key in ask["loop"]}} for ask in asks
+                if all(task in cards and _holds(cards[task], blocker) for task, blocker in loops.edges_of(ask["loop"]))]
+
+    def _drop_ask_for(self, task, blocker):
+        """Her ask to drop this blocker, or code's offer for a blocker loop, that waits for the user; or None."""
+        events = queen.all_events(self.store)
+        return next((a for a in queen.drop_asks(events) + loops.asks(events)
+                     if a["task"] == task and a["blocker"] == blocker), None)
 
     def queue(self, query):
         """Each project's columns. All pages share one read, and a failed read keeps the last good answer.
@@ -1278,16 +1301,16 @@ class Api:
         return {"children": children}
 
     def drop_blocker(self, query, owner, repo, number):
-        """The user's yes to her ask: the blocker leaves the issue's `## Blocked by` and its GitHub "blocked by"
-        relationship, wherever it is held, and its other blockers stay. Both writes are queued, as every edit is.
+        """The user's yes to her ask, or to code's offer for a blocker loop: the blocker leaves the issue's
+        `## Blocked by` and its GitHub "blocked by" relationship, wherever it is held, and its other blockers stay.
+        Both writes are queued, as every edit is.
 
-        Only an ask she made counts, and only while the issue still holds that blocker in one of the two places. The next cycle checks the
-        merge again.
+        Only an ask she made, or a loop's offer, counts, and only while the issue still holds that blocker in one of
+        the two places. The next cycle checks the merge again, and starts a task the drop freed.
         """
         task = self._split_task(owner, repo, number)
         blocker = query.get("blocker", [""])[0]
-        ask = next((a for a in queen.drop_asks(queen.all_events(self.store))
-                    if a["task"] == task and a["blocker"] == blocker), None)
+        ask = self._drop_ask_for(task, blocker)
         if ask is None:
             raise ApiError(409, f"the queen has not asked to drop {blocker or 'a blocker'} from {task}")
         item, _ = self._card(f"{owner}/{repo}", int(number))
@@ -1339,11 +1362,11 @@ class Api:
 
     def keep_blocker(self, query, owner, repo, number):
         """The user's no to her ask to drop a blocker: nothing on GitHub changes, the ask leaves the dashboard, and
-        code refuses the same ask again that day."""
+        code refuses the same ask again that day. A no to a blocker loop's offer answers it: the loop is not told
+        again until it changes."""
         task = self._split_task(owner, repo, number)
         blocker = query.get("blocker", [""])[0]
-        ask = next((a for a in queen.drop_asks(queen.all_events(self.store))
-                    if a["task"] == task and a["blocker"] == blocker), None)
+        ask = self._drop_ask_for(task, blocker)
         if ask is None:
             raise ApiError(409, f"the queen has not asked to drop {blocker or 'a blocker'} from {task}")
         self.store.record("blocker_kept", task=task, project=ask["project"], blocker=blocker)

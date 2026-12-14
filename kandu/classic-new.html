@@ -1289,10 +1289,17 @@ function renderBees(s) {
     || `<div class="muted">${t("none")}</div>`;
 }
 
+// A blocker loop: its tasks by title, each waiting for the next, and the one blocker Kandu proposes to drop.
+const loopLine = l => `${t("loop_tasks")} ${l.loop.map(k => l.titles?.[k] ? `${l.titles[k]} (${k})` : k).join(" → ")}`;
+const loopAsks = s => (s.loops || []).map(l => `<div class="ask"><div class="ask-text"><div class="ask-who">${t("kind_loop")} · ${bdi(repoOf(l.task))} ${numberOf(l.task)}</div>
+    <div dir="auto">${esc(t("loop_ask"))} ${esc(l.blocker)}</div><div dir="auto">${esc(loopLine(l))}</div></div>
+    <button class="btn small primary" data-drop="${esc(l.task)}" data-blocker="${esc(l.blocker)}">${t("drop_yes")}</button>
+    <button class="btn small" data-review="${esc(l.task)}">${t("open")}</button></div>`).join("");
+
 function renderQueen(s) {
   $("queenbox").hidden = !s.queen;
-  $("asks").hidden = !s.queen?.questions.length && !s.queen?.drops?.length;
-  if (!s.queen) return;
+  $("asks").hidden = !s.queen?.questions.length && !s.queen?.drops?.length && !s.loops?.length;
+  if (!s.queen) { $("asks").innerHTML = loopAsks(s); return; }
   const cost = [s.queen.tokens, s.queen.today, s.queen.limit].map(short).join(" / ");
   const long = s.queen.brief.length > 420;
   if (tab === "work") $("queen").innerHTML = `<div class="meta">${esc(when(s.queen.ts))} · ${t("queen_cost")}: ${esc(cost)}</div>
@@ -1303,7 +1310,8 @@ function renderQueen(s) {
     + (s.queen.drops || []).map(d => `<div class="ask"><div class="ask-text"><div class="ask-who">${t("queen_asks")} · ${bdi(repoOf(d.task))} ${numberOf(d.task)}</div>
     <div>${esc(t("drop_ask").replace("{blocker}", d.blocker))}</div><div dir="auto">${esc(d.reason)}</div></div>
     <button class="btn small primary" data-drop="${esc(d.task)}" data-blocker="${esc(d.blocker)}">${t("drop_yes")}</button>
-    <button class="btn small" data-review="${esc(d.task)}">${t("open")}</button></div>`).join("");
+    <button class="btn small" data-review="${esc(d.task)}">${t("open")}</button></div>`).join("")
+    + loopAsks(s);
 }
 
 // Each machine that does not answer: since when, and the tasks that wait for it, to be sized or worked.
@@ -2446,6 +2454,9 @@ function waitItems(s, queue) {
   for (const d of s.queen?.drops || [])
     add(d.task, "queen", t("kind_queen"), "amber", `${fillIn("drop_ask", {blocker: d.blocker})}: ${d.reason}`,
         [button(t("drop_yes"), `data-drop="${esc(d.task)}" data-blocker="${esc(d.blocker)}"`, true)]);
+  for (const l of s.loops || [])
+    add(l.task, "decision", t("kind_loop"), "amber", `${t("loop_ask")} ${l.blocker}. ${loopLine(l)}`,
+        [button(t("drop_yes"), `data-drop="${esc(l.task)}" data-blocker="${esc(l.blocker)}"`, true)]);
   for (const [task, mark] of marks) {
     if (mark.status?.state !== "stuck" || working.has(task) || !open[task] || done(task)) continue;
     const back = ["Blocked", "Needs info"].includes(open[task].column) && !open[task].by_hand;
@@ -2543,7 +2554,7 @@ function sheetView(task, s, queue, {review, info, proposal}) {
           links: {pr: review?.pr?.url || null, issue: item?.url || `https://github.com/${repo}/issues/${number}`,
                   run: worker?.run_id || steps.filter(e => e.run_id).at(-1)?.run_id || null},
           what: goal, question: (s.queen?.questions || []).find(q => q.task === task)?.question || null,
-          drop: (s.queen?.drops || []).find(d => d.task === task) || null,
+          drop: (s.queen?.drops || []).find(d => d.task === task) || (s.loops || []).find(l => l.task === task) || null,
           steps: steps.map(stepOf), wait: wait || null, language: s.language};
 }
 

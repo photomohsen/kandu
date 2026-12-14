@@ -50,7 +50,7 @@ READY_FOR_USER = ("approved", "approved_with_notes")
 STUCK, YOUR_TURN, HEADS_UP, DONE, FOR_YOUR_INFO = "stuck", "your_turn", "heads_up", "done", "for_your_info"
 MARKS = {STUCK: "🔴", YOUR_TURN: "🟡", HEADS_UP: "🟡", DONE: "🟢", FOR_YOUR_INFO: "⚪"}
 LEVELS = {"pr_ready": YOUR_TURN, "pr_held": YOUR_TURN, "split": YOUR_TURN, "flight_left_open": YOUR_TURN,
-          "queen_asks": YOUR_TURN, "drop_asked": YOUR_TURN,
+          "queen_asks": YOUR_TURN, "drop_asked": YOUR_TURN, "blocker_loop": YOUR_TURN,
           "usage_unreadable": HEADS_UP,
           "task_done": DONE, "task_replaced": DONE,
           "split_made": FOR_YOUR_INFO, "check_not_run": FOR_YOUR_INFO,
@@ -193,6 +193,11 @@ def message_for(event, queen=False):
         return Message("needs_decision", "drop_asked", key, values={
             "task": event["task"], "project": event.get("project"), "blocker": event["blocker"],
             "note": event.get("reason")})
+    if kind == "blocker_loop_found":  # recorded once per loop, so each loop is told once; Drop and Keep as hers
+        key = f"blocker_loop:{event['task']}:{event['blocker']}:{event['ts']}"
+        return Message("needs_decision", "blocker_loop", key, values={
+            "task": event["task"], "project": event.get("project"), "blocker": event["blocker"],
+            "loop": list(event["loop"])})
     if kind == "decision" and event["decision"] in READY_FOR_USER:
         return _ready_message(event)
     if kind == "decision" and event["decision"] == "over_budget":
@@ -290,6 +295,9 @@ def _render(message, language, theme=themes.DEFAULT, local_dir=None, link="", ma
         values["next"] = _clock(values.get("next")) or words["usage_resumes_unknown"]
     if message.text == "check_failed":
         values["what"] = _check_problems(values, words)
+    if message.text == "blocker_loop":  # every task of the loop by its title, each waiting for the next
+        named = [(titles(key) if titles else None, key) for key in values["loop"]]
+        values["loop"] = "\n".join(f"• {title} · {key}" if title else f"• {key}" for title, key in named)
     lines = [f"{MARKS[level]} {words[level]}"]
     if values.get("project"):
         lines.append(words["line_project"].format(values["project"]))
@@ -382,11 +390,11 @@ class Notifier:
         return False
 
     def _buttons(self, message):
-        if not self.buttons or message.text not in ("pr_ready", "drop_asked"):
+        if not self.buttons or message.text not in ("pr_ready", "drop_asked", "blocker_loop"):
             return None
         from .telegram_bot import approve_markup, drop_markup  # here, as telegram_bot reads this module's words
         task = message.values["task"]
-        if message.text == "drop_asked":
+        if message.text in ("drop_asked", "blocker_loop"):
             return drop_markup(task, message.values["blocker"], self.language, self.theme, self.local_dir)
         reviewed = self.store.last_event("review_finished", task=task)  # the head the yes is asked for
         return approve_markup(task, reviewed and reviewed.get("head_sha"), self.language, self.theme,

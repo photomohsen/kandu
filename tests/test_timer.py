@@ -53,6 +53,51 @@ class TimerTest(unittest.TestCase):
                 self.assertIs(timer.timer_on(), expected)
                 self.assertIn("kandu.timer", run.call_args.args[0])
 
+    def test_the_next_cycle_is_asked_for_only_while_the_timer_is_on(self):
+        with mock.patch.object(timer, "timer_on", return_value=False), mock.patch.object(timer.subprocess, "run") as run:
+            self.assertIs(timer.start_next_cycle("/state/supervisor.lock"), False)
+        run.assert_not_called()
+
+    def next_cycle_command(self, lock):
+        with mock.patch.object(timer, "timer_on", return_value=True), mock.patch.object(timer.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0)
+            self.assertIs(timer.start_next_cycle(lock), True)
+        return run.call_args.args[0]
+
+    def test_the_next_cycle_waits_in_one_unit_of_its_own(self):
+        command = self.next_cycle_command("/state/supervisor.lock")
+        self.assertEqual(command[:2], ["systemd-run", "--user"])
+        self.assertIn("--unit=kandu-next", command)  # systemd refuses a second while the first waits
+        self.assertEqual(command[-1], "/state/supervisor.lock")
+
+    @unittest.skipUnless(shutil.which("flock") and shutil.which("sh"), "needs flock and sh")
+    def test_the_next_cycle_starts_only_once_the_cycle_let_go_of_its_lock_and_its_unit(self):
+        import fcntl
+        import os
+        import subprocess
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            lock, said, states = tmp / "supervisor.lock", tmp / "said", tmp / "states"
+            states.write_text("activating\ninactive\n")
+            fake = tmp / "bin"
+            fake.mkdir()
+            (fake / "systemctl").write_text(  # is-active answers from `states`, one line a call, then the last one
+                f'#!/bin/sh\nif [ "$2" = is-active ]; then head -n1 "{states}"; '
+                f'[ "$(wc -l < "{states}")" -gt 1 ] && sed -i 1d "{states}"; exit 0; fi\necho "$@" >> "{said}"\n')
+            (fake / "systemctl").chmod(0o755)
+            command = self.next_cycle_command(str(lock))
+            script = command[command.index("sh"):]
+            env = os.environ | {"PATH": f"{fake}:{os.environ['PATH']}"}
+            with open(lock, "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                waiter = subprocess.Popen(script, env=env)
+                time.sleep(0.5)
+                self.assertFalse(said.exists())  # the cycle still holds the lock: nothing starts
+            waiter.wait(timeout=10)
+            self.assertEqual(said.read_text(), "--user start --no-block kandu.service\n")
+            self.assertEqual(states.read_text(), "inactive\n")  # it waited while the unit was still activating
+
     def test_restart_re_arms_the_timer_and_restarts_the_dashboard_from_outside(self):
         with mock.patch.object(timer, "install") as install, mock.patch.object(timer.subprocess, "run") as run:
             timer.restart(self.config)

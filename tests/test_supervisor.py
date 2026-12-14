@@ -4409,6 +4409,216 @@ class DryRunTest(Base):
         self.assertEqual(self.sup.dry_run(), ["would sleep: nothing ready"])
 
 
+class BackToBackTest(Base):
+    """A cycle whose time ran out while work waits starts the next one at once, unless a limit holds it (DESIGN §6)."""
+
+    def setUp(self):
+        super().setUp()
+        self.config.projects[0].max_parallel_workers = 1
+        self.github.add(1)
+        self.github.add(2)  # still `Ready` when the time runs out
+        self.asked = []
+        self.answer = True
+
+    def new_supervisor(self):
+        sup = super().new_supervisor()
+        sup.start_next = lambda: self.asked.append(True) or self.answer
+        return sup
+
+    def time_runs_out(self, meanwhile=lambda: None):
+        """Task 1's worker opens its PR; the time runs out before its review, so task 2 never starts."""
+        def worker():
+            self.github.open_pr(REPO, 1, SHA1)
+            return PR_OPENED
+
+        def late(*args):
+            self.clock[0] = NOW + timedelta(minutes=self.config.settings.supervisor.max_cycle_minutes + 1)
+            meanwhile()
+            return "/review"
+        self.runner.prepare_review = late
+        self.runner.steps = [worker]
+
+    def spend(self, tokens, project="website", role="worker"):
+        self.store.record("run_finished", task=f"{REPO}#9", project=project, run_id="r-0", role=role,
+                          models={"m": {"input": tokens, "output": 0}}, duration_ms=1, is_error=False)
+
+    def test_time_up_while_a_ready_task_can_start_starts_the_next_cycle_at_once(self):
+        self.time_runs_out()
+        self.assertEqual(self.cycle(), supervisor.TIME_UP)
+        self.assertEqual(self.asked, [True])
+        went_on = self.events("cycle_goes_on")
+        self.assertEqual([(e["reason"], e["waiting"]) for e in went_on], [(supervisor.TIME_UP, [KEY, f"{REPO}#2"])])
+        current = self.store.read_current()
+        self.assertEqual(current["last_reason"], supervisor.GOES_ON)
+        self.assertEqual(current["next_wake"], self.clock[0].isoformat(timespec="seconds"))  # now, not in an hour
+        self.assertEqual(self.events("supervisor_slept")[-1]["reason"], supervisor.TIME_UP)  # its notice stays quiet
+        self.assertEqual(self.github.status(2), "Ready")
+
+    def test_nothing_ready_starts_no_next_cycle(self):
+        self.github.items.clear()
+        self.assertEqual(self.cycle(), "nothing ready")
+        self.assertEqual((self.asked, self.events("cycle_goes_on")), ([], []))
+        self.assertEqual(self.store.read_current()["next_wake"], "2026-10-30T13:00:00+00:00")
+
+    def test_work_that_ran_out_in_time_starts_no_next_cycle(self):
+        self.runner.steps = [GAVE_UP, GAVE_UP]
+        self.assertEqual(self.cycle(), "tasks ran out")
+        self.assertEqual(self.asked, [])
+
+    def test_a_usage_limit_holds_the_next_cycle_and_the_dashboard_says_so(self):
+        self.time_runs_out(lambda: setattr(self, "usage", Usage(99, 0)))
+        self.assertEqual(self.cycle(), supervisor.TIME_UP)
+        self.assertEqual(self.asked, [])
+        self.assertIn("5-hour usage at 99%", self.store.read_current()["last_reason"])
+        self.assertEqual(self.store.read_current()["next_wake"], "2026-10-30T13:00:00+00:00")
+
+    def test_unknown_usage_holds_the_next_cycle(self):
+        def broken():
+            raise UsageError("no answer")
+        self.time_runs_out(lambda: setattr(self.sup, "usage_reader", broken))
+        self.cycle()
+        self.assertEqual(self.asked, [])
+
+    def test_the_projects_daily_token_limit_holds_the_next_cycle(self):
+        self.config.projects[0].daily_token_limit = 100
+        self.time_runs_out(lambda: self.spend(100))
+        self.assertEqual(self.cycle(), supervisor.TIME_UP)
+        self.assertEqual(self.asked, [])
+
+    def test_the_queens_daily_limit_holds_the_next_cycle(self):
+        self.config.settings.supervisor.queen_daily_token_limit = 100
+        self.time_runs_out()
+        self.cycle()
+        self.config.settings.supervisor.queen = True  # what holds the next cycle is checked as the cycle ends
+        self.spend(100, project=None, role="queen")
+        self.assertEqual(self.sup._next_at_once(supervisor.TIME_UP), ([], "the queen reached her daily token limit"))
+
+    def test_a_stop_holds_the_next_cycle(self):
+        self.time_runs_out(lambda: self.store.request_stop())
+        self.assertEqual(self.cycle(), supervisor.STOPPED_BY_USER)
+        self.assertEqual(self.asked, [])
+
+    def test_a_machine_that_stopped_answering_holds_its_work(self):
+        self.time_runs_out(lambda: self.sup.seen.__setitem__("server", False))
+        self.assertEqual(self.cycle(), supervisor.TIME_UP)
+        self.assertEqual(self.asked, [])
+
+    def test_a_cycle_that_started_nothing_starts_no_other(self):
+        refresh = self.github.refresh
+
+        def slow_refresh(config, max_age=0):  # the time runs out before any agent starts
+            self.clock[0] = NOW + timedelta(minutes=self.config.settings.supervisor.max_cycle_minutes + 1)
+            return refresh(config)
+        self.github.refresh = slow_refresh
+        self.assertEqual(self.cycle(), supervisor.TIME_UP)
+        self.assertEqual((self.runner.runs, self.asked), ([], []))
+
+    def test_when_the_next_cycle_cannot_be_asked_for_the_timer_wakes_it(self):
+        self.answer = False
+        self.time_runs_out()
+        self.cycle()
+        self.assertEqual(self.asked, [True])
+        self.assertEqual(self.events("cycle_goes_on"), [])
+        self.assertEqual(self.store.read_current()["last_reason"], supervisor.TIME_UP)
+
+    def test_the_next_cycle_takes_up_the_work_left(self):
+        self.time_runs_out()
+        self.cycle()
+        self.clock[0] = NOW + timedelta(hours=1)
+        self.runner.prepare_review = lambda *args: "/review"
+        self.runner.steps = [report(SHA1), GAVE_UP]
+        self.assertEqual(self.cycle(), "tasks ran out")
+        self.assertEqual(len(self.runner.runs), 3)
+        self.assertEqual(self.asked, [True])  # only the first cycle asked: the second ended with its work done
+
+    def test_the_cycle_asks_for_the_next_while_it_still_holds_the_lock(self):
+        self.time_runs_out()
+        held = []
+
+        def start_next():
+            with open(self.store.root / "supervisor.lock", "w") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    held.append(False)
+                except BlockingIOError:
+                    held.append(True)
+            return True
+        self.sup.start_next = start_next
+        with contextlib.redirect_stdout(io.StringIO()):
+            supervisor._locked_cycle(self.sup)
+        self.assertEqual(held, [True])  # so the next cycle can only begin once this one let go
+
+
+class BlockerLoopTest(Base):
+    """Tasks that wait for each other are found, told once, and freed only by the user's yes (DESIGN §5)."""
+
+    def found(self):
+        return [(e["task"], e["blocker"], e["loop"]) for e in self.events("blocker_loop_found")]
+
+    def blocked(self, number, *blockers):
+        self.github.add(number, body="## Blocked by\n" + "\n".join(f"#{n}" for n in blockers) + "\n")
+
+    def test_two_tasks_blocked_by_each_other_are_found_once(self):
+        self.blocked(1, 2)
+        self.blocked(2, 1)
+        self.cycle()
+        self.cycle()
+        self.assertEqual(self.found(), [(KEY, f"{REPO}#2", [KEY, f"{REPO}#2"])])
+        self.assertEqual(self.runner.runs, [])
+
+    def test_a_ring_of_three_is_found(self):
+        self.blocked(1, 2)
+        self.blocked(2, 3)
+        self.blocked(3, 1)
+        self.cycle()
+        self.assertEqual(self.found(), [(KEY, f"{REPO}#2", [KEY, f"{REPO}#2", f"{REPO}#3"])])
+
+    def test_a_chain_is_no_loop(self):
+        self.blocked(1, 2)
+        self.blocked(2, 3)
+        self.github.add(3, "Backlog")
+        self.cycle()
+        self.assertEqual(self.found(), [])
+
+    def test_a_loop_through_a_github_relationship_is_found(self):
+        self.blocked(1, 2)
+        self.github.add(2, body="## Goal\nx\n", blocked_by=[{"repo": REPO.upper(), "number": 1}])
+        self.cycle()
+        self.assertEqual(self.found(), [(KEY, f"{REPO}#2", [KEY, f"{REPO}#2"])])
+
+    def test_a_changed_loop_is_told_again(self):
+        self.blocked(1, 2)
+        self.blocked(2, 1)
+        self.cycle()
+        self.blocked(3, 1)
+        self.github.edit_issue(REPO, 2, "Task 2", "## Blocked by\n#3\n")  # 3 joins the ring
+        self.cycle()
+        self.cycle()
+        self.assertEqual(self.found(), [(KEY, f"{REPO}#2", [KEY, f"{REPO}#2"]),
+                                        (KEY, f"{REPO}#2", [KEY, f"{REPO}#2", f"{REPO}#3"])])
+
+    def test_without_the_users_yes_no_blocker_is_removed(self):
+        self.blocked(1, 2)
+        self.blocked(2, 1)
+        bodies = [i.body for i in self.github.items]
+        for _ in range(3):
+            self.cycle()
+        self.assertEqual([i.body for i in self.github.items], bodies)
+        self.assertEqual(self.events("blocker_dropped"), [])
+
+    def test_a_drop_frees_the_task_and_the_next_cycle_starts_it(self):
+        self.blocked(1, 2)
+        self.blocked(2, 1)
+        self.cycle()
+        self.github.edit_issue(REPO, 1, "Task 1", queen.without_blocker(self.github.items[0].body, REPO, f"{REPO}#2"))
+        self.store.record("blocker_dropped", task=KEY, project="website", blocker=f"{REPO}#2")
+        self.runner.steps = [GAVE_UP]
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), 1)
+        self.assertEqual(self.github.status(1), "Blocked")  # it ran: the worker gave up, as this test's step says
+        self.assertEqual(len(self.found()), 1)
+
+
 class LockTest(Base):
     def test_a_second_cycle_does_nothing(self):
         self.store.root.mkdir(parents=True)

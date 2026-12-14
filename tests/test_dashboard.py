@@ -1661,6 +1661,74 @@ class DropAskTest(Base):
         self.assertEqual(self.store.last_event("drop_blockers_changed")["enabled"], True)
 
 
+class LoopAskTest(Base):
+    """Code's offer to open a blocker loop, and the user's yes to it (issue #186)."""
+
+    def setUp(self):
+        super().setUp()
+        self.cards = {}
+        self.card(1, "Ours", "## Goal\nx\n\n## Blocked by\n#2\n#3\n", [(REPO, 2)])
+        self.card(2, "Theirs", "## Blocked by\n#1\n")
+        self.github.board_items.side_effect = lambda board: list(self.cards.values())
+        self.github.edit_issue.side_effect = lambda repo, number, title, body: self.card(
+            number, title, body, [(b["repo"], b["number"]) for b in self.cards[number].blocked_by])
+        self.github.board_version.return_value = 1
+        self.api.start_cycle = lambda: True
+
+    def card(self, number, title, body, blocked_by=()):
+        self.cards[number] = BoardItem(REPO, number, title, "u", "Ready", ["agent"], body,
+                                       blocked_by=[{"repo": r, "number": n} for r, n in blocked_by])
+
+    def found(self):
+        self.store.record("blocker_loop_found", task=f"{REPO}#1", project="website", blocker=f"{REPO}#2",
+                          loop=[f"{REPO}#1", f"{REPO}#2"])
+
+    def loops(self):
+        return self.get("/api/v1/state")[1]["loops"]
+
+    def say_yes(self):
+        return dispatch(self.api, "POST", f"/api/v1/drop-blockers/{REPO}/1?blocker={REPO}%232", TOKEN)
+
+    def test_the_offer_shows_every_task_of_the_loop_by_title(self):
+        self.found()
+        [ask] = self.loops()
+        self.assertEqual((ask["task"], ask["blocker"], ask["loop"]), (f"{REPO}#1", f"{REPO}#2", [f"{REPO}#1", f"{REPO}#2"]))
+        self.assertEqual(ask["titles"], {f"{REPO}#1": "Ours", f"{REPO}#2": "Theirs"})
+        self.github.edit_issue.assert_not_called()
+
+    def test_the_users_yes_drops_it_from_the_section_and_the_relationship_as_her_drop_does(self):
+        self.found()
+        status, body = self.say_yes()
+        self.assertEqual((status, body), (200, {"task": f"{REPO}#1", "dropped": f"{REPO}#2", "cycle_started": True}))
+        self.assertEqual(self.cards[1].body, "## Goal\nx\n\n## Blocked by\n#3\n\n")
+        self.github.remove_blocked_by.assert_called_once_with(REPO, 1, REPO, 2)
+        self.assertEqual(self.store.last_event("blocker_dropped")["blocker"], f"{REPO}#2")
+        self.assertEqual(self.loops(), [])
+
+    def test_no_yes_without_an_offer(self):
+        self.assertEqual(self.say_yes()[0], 409)
+        self.github.edit_issue.assert_not_called()
+        self.github.remove_blocked_by.assert_not_called()
+
+    def test_a_loop_opened_elsewhere_no_longer_shows(self):
+        self.found()
+        self.card(2, "Theirs", "## Blocked by\nnone\n")
+        self.assertEqual(self.loops(), [])
+
+    def test_keep_answers_the_offer_and_changes_nothing(self):
+        self.found()
+        status, _ = dispatch(self.api, "POST", f"/api/v1/keep-blockers/{REPO}/1?blocker={REPO}%232", TOKEN)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.loops(), [])
+        self.github.edit_issue.assert_not_called()
+
+    def test_drop_from_telegram_takes_the_same_path(self):
+        self.found()
+        self.api._drop_from_telegram(f"{REPO}#1", f"{REPO}#2")
+        self.github.remove_blocked_by.assert_called_once_with(REPO, 1, REPO, 2)
+        self.assertEqual(self.store.last_event("blocker_dropped")["task"], f"{REPO}#1")
+
+
 class CleanMergedTest(Base):
     def test_it_is_on_by_default_and_one_switch_turns_it_off(self):
         self.assertTrue(self.get("/api/v1/state")[1]["clean_merged"])

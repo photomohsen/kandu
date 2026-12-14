@@ -23,6 +23,7 @@ TASK_FIELDS = ("task", "project")
 EVENT_FIELDS = {
     "supervisor_woke": (),
     "supervisor_slept": ("reason", "next_wake"),
+    "cycle_goes_on": ("reason", "waiting"),  # the cycle's time ran out while work waits: the next one starts at once
     "task_picked": TASK_FIELDS,
     "phase_changed": TASK_FIELDS + ("phase",),
     "decision": TASK_FIELDS + ("decision", "reason"),
@@ -50,6 +51,7 @@ EVENT_FIELDS = {
     "blocker_drop_asked": TASK_FIELDS + ("blocker", "reason"),
     "blocker_dropped": TASK_FIELDS + ("blocker",),
     "blocker_kept": TASK_FIELDS + ("blocker",),  # the user said no to her ask: she asks no more that day
+    "blocker_loop_found": TASK_FIELDS + ("blocker", "loop"),  # tasks that wait for each other; the offer: task's blocker
     "split_declined": TASK_FIELDS,
     "task_held": TASK_FIELDS + ("areas", "reason"),
     "hold_released": TASK_FIELDS,
