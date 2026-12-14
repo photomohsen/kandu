@@ -768,6 +768,7 @@
   "crashed": "A Kandu cycle crashed. The details are in its service log.",
   "queen_trouble": "The {{queen}} could not finish {{queen_her}} look. The details are on the dashboard.",
   "usage_limit": "Kandu reached the {which} usage limit and starts no new work for now.",
+  "queen_limit": "No task starts in any project: the {{queen}} reached {{queen_her}} daily token limit.\nSince: {since}\nWork starts again when the day ends, or once the limit is raised: supervisor.queen_daily_token_limit",
   "project_limit": "This project reached its daily token limit.",
   "claude_login": "Kandu cannot read Claude's usage, so the login may have stopped working. No agent starts.",
   "task_failed": "This task stopped on an error. The details are on the dashboard.",

@@ -99,8 +99,14 @@ def _sleep_message(event):
         return Message("failure", "cycle_trouble", "sleep:trouble", True)
     if reason.startswith(QUIET_SLEEPS) or reason == STOPPED_BY_USER:
         return None
+    if reason.startswith(LIMIT_SLEEPS[2]):
+        # It holds every project until the day ends: an outage, told once a day, with the time it began.
+        return Message("usage_limit", "queen_limit", f"sleep:queen_limit:{event['ts'][:10]}",
+                       values={"since": _clock(event["ts"])})
     if reason.startswith(LIMIT_SLEEPS):
-        return Message("usage_limit", "usage_limit", "sleep:limit", True, values=_usage_values(reason))
+        # Each limit has its own key, so one told before cannot hide another that follows it.
+        values = _usage_values(reason)
+        return Message("usage_limit", "usage_limit", f"sleep:limit:{values['which']}", True, values=values)
     if reason.startswith(USAGE_UNKNOWN) and USAGE_UNREADABLE in reason:
         return Message("claude_login", "usage_unreadable", "sleep:login", True,
                        values={"next": event.get("next_wake")})

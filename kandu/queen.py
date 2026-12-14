@@ -12,9 +12,12 @@ cannot merge, deploy or pass a lock: the merge gate still decides.
 
 The loop guard is in code: each of her steps on one task has a limit. A step
 past it stops the task in `Blocked` and tells the user, and she takes no step on
-that task again until the user has acted on it.
+that task again until the user has acted on it. A task she asked the user
+about is not hers to judge again until something new happens on it.
 """
+import json
 import re
+from datetime import datetime, timedelta
 
 from .github import BLOCKED_BY, HTML_COMMENT, ISSUE_REFERENCE, blockers_in
 
@@ -30,6 +33,10 @@ NEEDS_A_LOOK = RETRYABLE + ("deploy_failed", "live_check_failed", "pr_closed")
 MOVED_ON = ("user_approved", "queen_approved", "task_picked", "task_finished", "user_resumed")
 USER_ACTED = ("task_picked", "user_approved", "question_answered", "user_resumed")  # after a loop stop, only the user moves it
 APPROVALS = ("user_approved", "queen_approved")
+# Something new on a task even when it repeats an event the task already had.
+NEWS_ON_A_TASK = MOVED_ON + USER_ACTED + ("review_finished", "worker_pushed", "queen_step_done", "run_finished",
+                                          "priority_raised", "loop_stopped", "blocker_dropped", "blocker_kept")
+OWN_BOOKKEEPING = ("queen_refused",)  # her own record of a look: nothing new on the task
 COULD_NOT_FINISH = "The queen could not finish this look"
 PROMPT_EVENTS = ("task_finished", "decision", "project_checked", "review_finished", "deployed", "run_finished",
                  "queen_step_done")
@@ -111,6 +118,44 @@ def worth_a_look(before, news, backlog, today, paused_repos=(), by_hand=(), spli
     seen = [key for key in looks[-1]["backlog"] if key.partition("#")[0] not in paused_repos] if looks else []
     return (any(e["type"] == "task_finished" for e in news) or not looks
             or sorted(seen) != sorted(backlog) or not looks[-1]["ts"].startswith(today))
+
+
+def _shape(event):
+    return json.dumps({k: v for k, v in event.items() if k not in ("v", "ts", "run_id")}, sort_keys=True, default=str)
+
+
+def _new_on(event, shapes):
+    """True when the event is something new on its task. `shapes` holds the shapes of the task's earlier events."""
+    if event["type"] in OWN_BOOKKEEPING:
+        return False
+    return event["type"] in NEWS_ON_A_TASK or _shape(event) not in shapes
+
+
+def open_asks(events):
+    """Her newest question on each task that nothing new has happened on since she asked it: {task: her event}.
+
+    Her own bookkeeping is nothing new, nor is an event that repeats one the task already had, such as a merge that
+    waits each cycle for the same reason.
+    """
+    asks, shapes = {}, {}
+    for event in events:
+        task = event.get("task")
+        if not task:
+            continue
+        if event["type"] == "queen_decided" and event["action"] == "ask_user":
+            asks[task] = event
+        elif task in asks and _new_on(event, shapes.get(task, ())):
+            del asks[task]
+        shapes.setdefault(task, set()).add(_shape(event))
+    return asks
+
+
+def asked(events, today):
+    """The tasks she asked the user about today with nothing new on them since: she does not judge them again.
+
+    An ask from an earlier day is hers to judge once more, since a comment on the issue leaves no event.
+    """
+    return {task: e for task, e in open_asks(events).items() if e.get("ts", today).startswith(today)}
 
 
 def stopped_tasks(news, waiting):
@@ -344,19 +389,55 @@ def why_no_rework(pr, merged):
     return None
 
 
-def last_report(store):
-    """Her newest brief and the questions from that look that still wait, or None.
+def _look_start(events, finished):
+    """When the look that ended in `finished` was given its board: the start of her run, or its end if unknown.
 
-    A task the user or a cycle moved on since she asked has no question left.
+    Events carry whole seconds, so an event in the second her run started counts as given to her.
     """
+    run = next((e for e in events if e["type"] == "run_finished" and e.get("run_id") == finished["run_id"]), None)
+    if run is None or not isinstance(run.get("duration_ms"), int):
+        return datetime.fromisoformat(finished["ts"])
+    start = datetime.fromisoformat(run["ts"]) - timedelta(milliseconds=run["duration_ms"])
+    return start.replace(microsecond=0) + timedelta(seconds=1 if start.microsecond else 0)
+
+
+def standing_questions(events):
+    """Her questions that still wait for the user, oldest first: her newest ask on each task.
+
+    One stands until the user or a cycle moves the task on, she takes another step on it, or a look of hers that was
+    given something new on the task judged it again. A look that was not given the task, since nothing new happened
+    on it, leaves the question standing.
+    """
+    asks, reopened, shapes = {}, {}, {}
+    for event in events:
+        task = event.get("task")
+        if event["type"] == "queen_finished":
+            start = _look_start(events, event)
+            for key in [key for key, when in reopened.items() if when <= start]:
+                asks.pop(key, None)
+                del reopened[key]
+            continue
+        if not task:
+            continue
+        if event["type"] == "queen_decided" and event["action"] == "ask_user":
+            asks[task] = event
+            reopened.pop(task, None)
+        elif task in asks and (event["type"] in MOVED_ON + USER_ACTED or event["type"] == "queen_decided"):
+            del asks[task]
+            reopened.pop(task, None)
+        elif task in asks and task not in reopened and _new_on(event, shapes.get(task, ())):
+            reopened[task] = datetime.fromisoformat(event["ts"])
+        shapes.setdefault(task, set()).add(_shape(event))
+    return sorted(asks.values(), key=lambda e: e["ts"])
+
+
+def last_report(store):
+    """Her newest brief and her questions that still wait for the user (`standing_questions`), or None."""
     events = all_events(store)
     looks = [i for i, e in enumerate(events) if e["type"] == "queen_finished"]
     if not looks:
         return None
-    start = looks[-2] + 1 if len(looks) > 1 else 0
-    moved_on = {e["task"] for e in events[looks[-1]:] if e["type"] in MOVED_ON}
-    questions = [{"task": e["task"], "question": e["note"]} for e in events[start:looks[-1]]
-                 if e["type"] == "queen_decided" and e["action"] == "ask_user" and e["task"] not in moved_on]
+    questions = [{"task": e["task"], "question": e["note"]} for e in standing_questions(events)]
     run_id = events[looks[-1]]["run_id"]
     run = next((e for e in events if e["type"] == "run_finished" and e["run_id"] == run_id), None)
     usage = run["models"].values() if run else ()

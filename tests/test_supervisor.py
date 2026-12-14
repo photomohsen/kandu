@@ -1362,6 +1362,84 @@ class QueenTest(Base):
         self.assertEqual(queen.last_report(self.store)["questions"],
                          [{"task": f"{REPO}#1", "question": "Which reading of the task is right?"}])
 
+    def asked_once(self):
+        """Task 1 stops, she asks the user about it, and the question stands."""
+        ask = {"task": KEY, "action": "ask_user", "note": "Which reading of the task is right?"}
+        self.runner.steps = [GAVE_UP, self.reply(ask)]
+        self.cycle()
+        return ask
+
+    def projects_seen(self):
+        prompt = self.runner.runs[-1].prompt
+        return json.loads(prompt.split("## Projects\n```json\n", 1)[1].split("\n```", 1)[0])
+
+    def test_a_task_she_asked_about_is_not_given_to_her_again_while_nothing_new_happens_on_it(self):
+        self.asked_once()
+        self.store.record("wake_requested")  # news elsewhere wakes her
+        self.runner.steps = [self.reply()]
+        self.cycle()
+        self.assertEqual(len(self.events("queen_finished")), 2)
+        website = next(p for p in self.projects_seen() if p["project"] == "website")
+        self.assertNotIn(KEY, [w["task"] for w in website["waiting"]])
+        self.assertEqual([(a["task"], a["question"]) for a in website["asked"]],
+                         [(KEY, "Which reading of the task is right?")])
+        self.assertNotIn(f"### {KEY}\n", self.runner.runs[-1].prompt)
+        self.assertEqual(queen.last_report(self.store)["questions"],  # skipped, not judged: the question stands
+                         [{"task": KEY, "question": "Which reading of the task is right?"}])
+
+    def test_a_wake_with_only_an_asked_task_and_nothing_new_on_it_does_not_run_her(self):
+        self.asked_once()
+        runs = len(self.runner.runs)
+        self.store.record("decision", task=KEY, project="website", decision="failed", reason="No fixture.")
+        self.store.record("decision", task=KEY, project="website", decision="failed", reason="No fixture.")
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), runs)
+        self.assertEqual(len(self.events("queen_finished")), 1)
+
+    def test_code_refuses_a_second_ask_while_nothing_new_happened_on_the_task(self):
+        ask = self.asked_once()
+        refused, _ = self.sup._carry_out([ask], queen.all_events(self.store))
+        self.assertEqual(refused, [f"ask_user of {KEY}: she already asked the user today, and nothing new happened "
+                                   f"on it since"])
+        self.assertEqual(len([e for e in self.events("queen_decided") if e["action"] == "ask_user"]), 1)
+
+    def test_something_new_on_an_asked_task_gives_it_back_to_her(self):
+        self.asked_once()
+        for kind, fields in (("question_answered", {"head_sha": SHA1, "question": "q", "answer": "a"}),
+                             ("user_resumed", {"to": "Ready"})):
+            with self.subTest(event=kind):
+                self.store.record(kind, task=KEY, project="website", **fields)
+                self.assertNotIn(KEY, queen.asked(queen.all_events(self.store), self.store.today()))
+        self.store.record("wake_requested")
+        self.runner.steps = [self.reply()]
+        self.cycle()
+        website = next(p for p in self.projects_seen() if p["project"] == "website")
+        self.assertEqual(website["asked"], [])
+
+    def test_a_new_reason_on_an_asked_task_hands_it_to_her_and_her_look_without_a_new_ask_ends_the_question(self):
+        self.asked_once()
+        self.store.record("decision", task=KEY, project="website", decision="failed", reason="A new reason.")
+        self.store.record("wake_requested")
+        self.assertEqual(len(queen.last_report(self.store)["questions"]), 1)  # it stands until she judges again
+        self.runner.steps = [self.reply()]
+        self.cycle()
+        website = next(p for p in self.projects_seen() if p["project"] == "website")
+        self.assertIn(KEY, [w["task"] for w in website["waiting"]])
+        self.assertEqual(website["asked"], [])
+        self.assertIn(f"### {KEY}\n", self.runner.runs[-1].prompt)
+        self.assertEqual(queen.last_report(self.store)["questions"], [])
+
+    def test_a_question_stands_until_the_user_or_a_cycle_moves_the_task_on(self):
+        self.asked_once()
+        self.store.record("task_picked", task=KEY, project="website")
+        self.assertEqual(queen.last_report(self.store)["questions"], [])
+
+    def test_an_ask_from_an_earlier_day_is_hers_to_judge_again(self):
+        self.asked_once()
+        events = queen.all_events(self.store)
+        self.assertIn(KEY, queen.asked(events, self.store.today()))
+        self.assertNotIn(KEY, queen.asked(events, "2999-01-01"))
+
     def test_over_a_limit_she_waits_for_a_later_cycle(self):
         def spend():
             self.usage = Usage(70, 0)

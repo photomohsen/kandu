@@ -2037,12 +2037,15 @@ class Supervisor:
                 if item.status == NEEDS_SPLIT and (key := f"{item.repo}#{item.number}") in pending
                 and self.store.project_setting(project, "split_approval") == "queen"]
 
-    def _project_view(self, items, backlog, events=(), by_hand=(), splits=()):
+    def _project_view(self, items, backlog, events=(), by_hand=(), splits=(), asked=None):
         """What she sees of every project: fields, not task bodies, so a long Backlog stays cheap.
 
         `by_hand` holds the open by-hand tasks: hers to name, never to act on. `splits` holds the split proposals
-        she may accept, each named by the version she reads.
+        she may accept, each named by the version she reads. `asked` holds her open asks with nothing new since
+        (`queen.asked`): such a waiting task moves from `waiting` to `asked`, with her question, so she sees it is
+        still open but does not judge it again.
         """
+        asked = asked or {}
         today = self.store.today()
         board = {f"{item.repo}#{item.number}": (project, item) for project, item in items}
         view = []
@@ -2050,6 +2053,7 @@ class Supervisor:
             if self._is_paused(project):
                 continue
             ours = [item for owner, item in items if owner is project]
+            waiting = self._waiting(ours, events)
             view.append({
                 "project": project.name, "rules": project.queen_rules,
                 "queen_answers_one_way": self.store.project_setting(project, "queen_answers_one_way"),
@@ -2059,7 +2063,9 @@ class Supervisor:
                 "at_work": sum(1 for item in ours if _at_work(item, events, self.github, self._last_of,
                                                               project.one_task_until_merged)),
                 "first_in_line": self._first_in_line(project, board, backlog),
-                "waiting": self._waiting(ours, events),
+                "waiting": [w for w in waiting if w["task"] not in asked],
+                "asked": [w | {"question": asked[w["task"]]["note"], "asked_at": asked[w["task"]]["ts"]}
+                          for w in waiting if w["task"] in asked],
                 "backlog": [{"task": f"{item.repo}#{item.number}", "title": item.title, "priority": item.priority,
                              "kind": item.kind, "size": item.size, "deadline": item.deadline}
                             for owner, item in backlog if owner is project],
@@ -2092,12 +2098,15 @@ class Supervisor:
         paused = [p for p in self.config.projects if self._is_paused(p)]
         news = [e for e in news if e.get("project") not in {p.name for p in paused}]
         hidden = {repo for p in paused for repo in p.repos}
+        events = before + news
+        # A task she asked the user about, with nothing new on it since, is not hers to judge again: no reason to wake.
+        asked = queen.asked(events, self.store.today())
+        news = [e for e in news if e.get("task") not in asked]
         if not queen.worth_a_look(before, news, keys, self.store.today(), hidden, hand_keys, split_keys):
             return False
         if self._gate() is not None or self._queen_limit() is not None:
             return False
-        events = before + news
-        view = self._project_view(items, backlog, events, by_hand, splits)
+        view = self._project_view(items, backlog, events, by_hand, splits, asked)
         tasks = sorted({e["task"] for e in news if e.get("task")} | {w["task"] for p in view for w in p["waiting"]})
         steps = {task: done for task, done in queen.steps_on(events, tasks).items() if done}
         stopped = queen.stopped_tasks(news, [w["task"] for p in view for w in p["waiting"]])
@@ -2195,6 +2204,8 @@ class Supervisor:
                 continue
             project, item = items[task]
             why = self._why_not_while_retrying(events, task, decision)
+            if why is None and action == "ask_user" and task in queen.asked(events, today):
+                why = "she already asked the user today, and nothing new happened on it since"
             if why is not None:
                 refused.append(f"{action} of {task}: {why}")
                 continue
@@ -2249,8 +2260,7 @@ class Supervisor:
                     refused.append(f"approve of {task}: {why}")
                     self._approve_refused(project, item, task, decision["head_sha"], why, events)
                     continue
-            self.store.record("queen_decided", task=task, project=project.name, action=action, note=note)
-            events.append({"type": "queen_decided", "task": task, "action": action, "note": note})
+            events.append(self.store.record("queen_decided", task=task, project=project.name, action=action, note=note))
         return refused, released
 
     def _why_not_while_retrying(self, events, task, decision):

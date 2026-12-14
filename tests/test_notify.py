@@ -343,6 +343,24 @@ class WhatTheTextSaysTest(Base):
         self.assertIn("کار دوباره شروع می‌شود: ", said)
         self.assertIn(notify._clock("2026-12-10T18:00:00+01:00"), said)
 
+    def test_the_queens_daily_limit_is_told_once_a_day_as_an_outage_with_its_start(self):
+        reason = "the queen reached her daily token limit"
+        self.slept(reason)
+        self.slept("nothing ready")  # even a cycle between that clears it does not tell it twice the same day
+        self.slept(reason)
+        self.assertEqual(len(self.adapter.sent), 1)
+        said = self.adapter.sent[0]
+        self.assertTrue(said.startswith("🔴"))
+        self.assertIn("در هیچ پروژه‌ای تسکی شروع نمی‌شود", said)
+        start = next(e for e in self.store.events(self.store.today()) if e["type"] == "supervisor_slept")
+        self.assertIn(f"از ساعت: {notify._clock(start['ts'])}", said)
+        self.assertIn("supervisor.queen_daily_token_limit", said)
+
+    def test_the_queens_limit_is_told_even_right_after_another_limit(self):
+        self.slept("5-hour usage at 88%, limit 80%, resets 2026-12-10T18:00:00+01:00")
+        self.slept("the queen reached her daily token limit")
+        self.assertEqual(len(self.adapter.sent), 2)
+
     def test_a_usage_page_kandu_could_not_read_is_not_told_as_a_login_failure(self):
         self.store.record("supervisor_slept", reason="usage unknown, not starting: usage text has an unknown shape",
                           next_wake="2026-12-10T02:31:56+01:00")
