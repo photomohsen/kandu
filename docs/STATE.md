@@ -78,7 +78,7 @@ state/
 | `question_answered` | `task`, `project`, `head_sha`, `question`, `answer` |
 | `notification_sent` | `kind`, `key` |
 | `notification_failed` | `kind`, `key`, `reason` |
-| `notification_held` | `kind`, `key`, `text`: the day's `notify.max_texts_per_day` was reached, so this message was not sent; the next digest counts it (`text` names the message, never its words) |
+| `notification_held` | `kind`, `key`, `message`: the day's `notify.max_texts_per_day` was reached, so this message was not sent; the next digest counts it (`message` names the message, never its words) |
 | `digest_skipped` | `day`: nothing waited for the user at `notify.digest_at`, so no digest went that day. A digest that went is a `notification_sent` of kind `digest`, key `digest:<day>` |
 | `project_paused` | `project` |
 | `project_resumed` | `project` |

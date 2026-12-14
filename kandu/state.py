@@ -103,7 +103,7 @@ EVENT_FIELDS = {
     "backup_changed": ("enabled", "at", "destination", "keep"),
     "notification_sent": ("kind", "key", "text"),
     "notification_failed": ("kind", "key", "reason"),
-    "notification_held": ("kind", "key", "text"),  # past `notify.max_texts_per_day`: it waits for the next digest
+    "notification_held": ("kind", "key", "message"),  # past `notify.max_texts_per_day`: it waits for the next digest
     "digest_skipped": ("day",),  # nothing waited at the digest's hour, so no digest went that day
     "copy_not_read": ("detail",),
     "cleaned": TASK_FIELDS + ("what", "target"),

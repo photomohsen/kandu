@@ -44,7 +44,7 @@ def held_since_last(store):
             if event["type"] == "notification_held" and event["key"] is None:
                 once += 1
             elif event["type"] == "notification_held":
-                held.add((event["kind"], event["key"], event["text"]))
+                held.add((event["kind"], event["key"], event["message"]))
     return len(held) + once
 
 

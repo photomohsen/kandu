@@ -421,7 +421,7 @@ class Notifier:
                 if message.key is not None and self._told(message):
                     return
                 if self.cap and self._sent_today() >= self.cap:  # it waits for the next digest, which counts it
-                    self.store.record("notification_held", kind=message.kind, key=message.key, text=message.text)
+                    self.store.record("notification_held", kind=message.kind, key=message.key, message=message.text)
                     return
                 markup = self._buttons(message)
                 text = _render(message, self.language, self.theme, self.local_dir, self.link, self.machine,

@@ -979,6 +979,8 @@
   "woken_for_end": "کاری در گیت‌هاب تمام شد و چرخه زودتر شروع شد",
   "notification_sent": "اعلان فرستاده شد",
   "notification_failed": "اعلان فرستاده نشد",
+  "notification_held": "اعلان تا خلاصه‌ی روزانه نگه داشته شد",
+  "digest_skipped": "امروز چیزی منتظر نبود و خلاصه‌ای نرفت",
   "project_resumed": "پروژه ادامه یافت",
   "project_setting_changed": "تنظیم پروژه تغییر کرد",
   "project_field_changed": "تنظیم پروژه در پیکربندی تغییر کرد",
