@@ -14,6 +14,7 @@ import types
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Union, get_args, get_origin, get_type_hints
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
@@ -116,6 +117,7 @@ class Notify:
     language: str | None = None    # the language of notifications only; without it, top-level `language`
     link: str = ""                 # the dashboard's address as the phone reaches it; empty: texts link to GitHub
     machine: str = ""              # the machine named in each text's footer; empty: this machine's host name
+    timezone: str = ""             # the zone of the footer's time, an IANA name such as Europe/Berlin; empty: this machine's
 
 
 @dataclass
@@ -407,6 +409,14 @@ def _check_language(code, where, problems):
                         f"Choose one of {', '.join(text.languages())}")
 
 
+def _known_zone(name):
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        return False
+    return True
+
+
 def _check_positive(value, where, problems):
     if value < 1:
         problems.append(f"{where}: must be at least 1, got {value}")
@@ -460,6 +470,8 @@ def _check_settings(s, problems):
         _check_one_of(event, NOTIFY_EVENTS, "notify.events", problems)
     if s.notify.language is not None:
         _check_language(s.notify.language, "notify.language", problems)
+    if s.notify.timezone and not _known_zone(s.notify.timezone):
+        problems.append(f"notify.timezone: {s.notify.timezone!r} is not a time zone, such as Europe/Berlin")
 
     for name in ("wake_every_minutes", "max_cycle_minutes", "max_parallel_workers", "max_parallel_sizers",
                  "queen_max_retries", "queen_daily_token_limit", "unreachable_alert_hours"):

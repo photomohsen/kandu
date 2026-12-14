@@ -22,7 +22,7 @@ class NotifyTest(unittest.TestCase):
                       notify._render(down, "en"))
         back = notify.message_for({"type": "machine_up", "machine": "laptop", "since": SINCE, "told": True})
         self.assertIn("reachable again", notify._render(back, "en"))
-        self.assertTrue(notify._render(back, "en").startswith(notify.MARKS[notify.FOR_YOUR_INFO]))
+        self.assertTrue(notify._render(back, "en").startswith("For your information\n"))  # news carries no icon
         self.assertIsNone(notify.message_for({"type": "machine_up", "machine": "laptop", "since": SINCE, "told": False}))
         self.assertIn("machine_unreachable", NOTIFY_EVENTS)
         self.assertIn("ماشین: laptop", notify._render(down, "fa"))

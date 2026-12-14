@@ -1,7 +1,7 @@
 import json
 import re
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -181,7 +181,7 @@ class NotifierTest(Base):
         self.store.record("decision", task=TASK, project="site", decision="approved", reason="")
         self.finished("merged")
         firsts = [text.splitlines()[0] for text in self.adapter.sent]
-        self.assertEqual([line[0] for line in firsts], ["🔴", "🟡", "🟢"])
+        self.assertEqual([line[0] for line in firsts], ["🔴", "🟡", "✅"])
         self.assertIn("ادغام شد و تمام شد", self.adapter.sent[2])
 
     def test_a_question_the_queen_asks_again_the_same_day_is_not_sent_again(self):
@@ -250,7 +250,7 @@ class NotifierTest(Base):
 
 LATIN = re.compile(r"[A-Za-z]")
 PERSIAN = re.compile("[\u0600-\u06ff]")
-NOW = datetime(2026, 12, 10, 16, 35)
+NOW = datetime(2026, 12, 10, 15, 35, tzinfo=timezone.utc)
 SAMPLE = {"task": TASK, "project": "site", "note": "Approve PR #53?", "blocker": "o/r#5", "which": "session",
           "percent": "88", "limit": "80", "resumes": "2026-12-10T18:00:00+01:00", "next": "2026-12-10T17:00:00+01:00",
           "repo": "acme/site", "tests": "test_a", "failing": ["acme/site"], "live_down": True, "machine": "m1",
@@ -272,6 +272,7 @@ class LayoutTest(unittest.TestCase):
 
     def render(self, key, language, link=""):
         return notify._render(Message("failure", key, values=dict(SAMPLE)), language, machine="m1", now=NOW, link=link,
+                              zone="Europe/Berlin",
                               titles=lambda task: "Fix the login page")
 
     def test_every_message_in_both_languages_has_its_mark_its_task_one_link_and_the_footer(self):
@@ -279,10 +280,13 @@ class LayoutTest(unittest.TestCase):
             for key in TEXTS:
                 said = self.render(key, language)
                 lines = said.splitlines()
-                self.assertEqual(lines[0][0], notify.MARKS[notify.LEVELS.get(key, notify.STUCK)], key)
+                mark = notify.MARKS[notify.LEVELS.get(key, notify.STUCK)]
+                self.assertTrue(lines[0].startswith(mark or lines[0][0]), key)
+                self.assertNotIn(lines[0][0], "⚪🟢", key)  # only the fixed icons
                 self.assertIn(f"Fix the login page · {TASK}", said, key)
                 self.assertLessEqual(sum(line.startswith("https://") for line in lines), 1, key)
-                self.assertEqual(lines[-3:], [notify.RULE, "⏱ Kandu · failure", "💻 m1 · 2026-12-10 16:35"], key)
+                self.assertEqual(lines[-3:], [notify.RULE, f"⏱ Kandu · failure · {notify.footer.source(notify.SOURCE)}",
+                                              "💻 m1 · 2026-12-10 16:35 CET"], key)
                 self.assertNotIn("{", said, key)
 
     def test_no_persian_line_holds_an_english_term_before_its_end(self):

@@ -159,6 +159,12 @@ class ConfigTest(unittest.TestCase):
         self.edit("kandu.yaml", lambda d: d["notify"].update(language="xx"))
         self.assertIn("notify.language", self.problems())
 
+    def test_the_footers_time_zone_is_a_real_zone(self):
+        self.edit("kandu.yaml", lambda d: d["notify"].update(timezone="Europe/Berlin"))
+        self.assertEqual(load_config(self.local).settings.notify.timezone, "Europe/Berlin")
+        self.edit("kandu.yaml", lambda d: d["notify"].update(timezone="Nowhere/City"))
+        self.assertIn("notify.timezone", self.problems())
+
     def test_notifications_are_every_event_unless_the_config_lists_them(self):
         self.edit("kandu.yaml", lambda d: d["notify"].pop("events"))
         self.assertEqual(load_config(self.local).settings.notify.events, list(NOTIFY_EVENTS))

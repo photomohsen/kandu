@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from . import theme as themes
+from . import footer, theme as themes
 from .notify import messages
 
 TOKEN_SHAPE = re.compile(r"\d{5,15}:[A-Za-z0-9_-]{30,60}")
@@ -31,6 +31,8 @@ KEPT_CHATS = 10              # the newest chats that wrote to the bot, offered a
 APPROVE, SURE, CANCEL = "a", "y", "n"
 DROP, KEEP = "d", "k"  # the user's answer to the queen's ask to drop a blocker: one press, final
 OFFSET_FILE = "telegram-offset"
+TEXT_METHODS = ("sendMessage", "editMessageText")  # the calls that put a text in the chat: each needs its footer
+SOURCE = "kandu/telegram_bot.py"  # the footer names it when no systemd unit runs this process
 
 
 class TelegramError(Exception):
@@ -83,7 +85,9 @@ def write_env(local_dir, values):
 
 
 def call(token, method, params=None, timeout=10):
-    """One Bot API call; returns its `result`."""
+    """One Bot API call; returns its `result`. A text it sends or edits must end with its footer (`say`)."""
+    if method in TEXT_METHODS and footer.body((params or {}).get("text", "")) == (params or {}).get("text", ""):
+        raise TelegramError(f"{method}: the text has no footer")
     body = urllib.parse.urlencode(params or {}).encode("utf-8")
     request = urllib.request.Request(f"https://api.telegram.org/bot{token}/{method}", data=body)
     try:
@@ -100,6 +104,13 @@ def call(token, method, params=None, timeout=10):
     if not answer.get("ok"):
         raise TelegramError(answer.get("description") or "Telegram refused it")
     return answer.get("result")
+
+
+def say(token, chat, text, sender, machine="", zone="", method="sendMessage", **extra):
+    """Sends a text to the chat, or edits one with `method="editMessageText"` and its `message_id`, with its footer:
+    the one way this module puts words in the chat. An edited text keeps exactly one footer."""
+    text = footer.with_footer(text, sender, footer.source(SOURCE), machine, zone=zone)
+    return call(token, method, {"chat_id": chat, "text": text, **extra})
 
 
 def _data(*parts):
@@ -177,6 +188,11 @@ class Bot:
         """The messages' words in the notification language, naming roles and things in the install's theme."""
         return _words(self._language(), self.api.theme_name(), self.api.local_dir)
 
+    def _say(self, token, chat, text, sender, **extra):
+        notify = self.api.config.settings.notify
+        return say(token, chat, text, sender, getattr(notify, "machine", ""), getattr(notify, "timezone", ""),
+                   **extra)
+
     def secrets(self):
         telegram = self._telegram()
         if telegram is None:
@@ -225,7 +241,7 @@ class Bot:
         token, chat = self.secrets()
         if not token or not chat:
             raise TelegramError("set the bot's token and the chat first")
-        call(token, "sendMessage", {"chat_id": chat, "text": self._words()["tg_test"]})
+        self._say(token, chat, self._words()["tg_test"], "telegram_test")
 
     # Taking presses.
 
@@ -331,8 +347,8 @@ class Bot:
             return "refused"
         self._answer(token, press, words["tg_approved"])
         self._markup(token, message, None)
-        call(token, "sendMessage", {"chat_id": message["chat"]["id"], "text": f"✅ {words['tg_approved']}",
-                                    "reply_to_message_id": message.get("message_id", "")})
+        self._say(token, message["chat"]["id"], f"✅ {words['tg_approved']}", "telegram_pressed",
+                  reply_to_message_id=message.get("message_id", ""))
         return "approved"
 
     def _answer_drop(self, token, press, message, words, action, task, short):
@@ -351,8 +367,8 @@ class Bot:
         said = words["tg_dropped"] if action == DROP else words["tg_kept"]
         self._answer(token, press, said[:190])
         self._markup(token, message, None)
-        call(token, "sendMessage", {"chat_id": message["chat"]["id"], "text": f"✅ {said}",
-                                    "reply_to_message_id": message.get("message_id", "")})
+        self._say(token, message["chat"]["id"], f"✅ {said}", "telegram_pressed",
+                  reply_to_message_id=message.get("message_id", ""))
         return "dropped" if action == DROP else "kept"
 
     def _answer(self, token, press, text):

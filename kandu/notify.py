@@ -8,7 +8,6 @@ In a right-to-left language every English term stands at the end of its line (do
 import json
 import os
 import re
-import socket
 import threading
 import urllib.error
 import urllib.parse
@@ -17,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import text, theme as themes, waits
+from . import footer, text, theme as themes, waits
 from .queen import COULD_NOT_FINISH
 
 TIMEOUT_SECONDS = 10
@@ -46,9 +45,10 @@ STUCK_OUTCOMES = {"blocked": "blocked", "needs_info": "needs_info", "pr_closed":
 QUEENS_OUTCOMES = ("failed", "sizing_failed", "blocked", "needs_info", "pr_closed")
 READY_FOR_USER = ("approved", "approved_with_notes")
 # The first line of every message says how soon the user must act, so a glance sorts them. Red is only for work
-# that stopped; a question, or a hitch that passes by itself, is never red.
+# that stopped; a question, or a hitch that passes by itself, is never red. The icons are a fixed set, each with one
+# meaning, so news that asks nothing of the user carries none.
 STUCK, YOUR_TURN, HEADS_UP, DONE, FOR_YOUR_INFO = "stuck", "your_turn", "heads_up", "done", "for_your_info"
-MARKS = {STUCK: "🔴", YOUR_TURN: "🟡", HEADS_UP: "🟡", DONE: "🟢", FOR_YOUR_INFO: "⚪"}
+MARKS = {STUCK: "🔴", YOUR_TURN: "🟡", HEADS_UP: "🟡", DONE: "✅", FOR_YOUR_INFO: ""}
 LEVELS = {"pr_ready": YOUR_TURN, "pr_held": YOUR_TURN, "split": YOUR_TURN, "flight_left_open": YOUR_TURN,
           "queen_asks": YOUR_TURN, "drop_asked": YOUR_TURN, "blocker_loop": YOUR_TURN,
           "usage_unreadable": HEADS_UP,
@@ -60,7 +60,8 @@ LEVELS = {"pr_ready": YOUR_TURN, "pr_held": YOUR_TURN, "split": YOUR_TURN, "flig
           "main_green": DONE}  # Everything else stops work: STUCK.
 ON_THE_DASHBOARD = (STUCK, YOUR_TURN, HEADS_UP)  # acted on there, so linked there when the install names its address
 BOARDS_DIR = Path(__file__).resolve().parent.parent / "state" / "mirror" / "boards"
-RULE = "──────────"
+RULE = footer.RULE
+SOURCE = "kandu/notify.py"  # the footer names it when no systemd unit runs this process
 
 
 def messages(language, theme=themes.DEFAULT, local_dir=None):
@@ -283,7 +284,7 @@ def _link(message, level, link):
 
 
 def _render(message, language, theme=themes.DEFAULT, local_dir=None, link="", machine=None, now=None,
-            titles=task_title):
+            titles=task_title, zone=""):
     """The text: how soon to act, the project and the task, what happened, the agent's words, what it waits on, one
     link, and the footer that says who sent it, from where and when."""
     words = messages(language, theme, local_dir)
@@ -298,7 +299,7 @@ def _render(message, language, theme=themes.DEFAULT, local_dir=None, link="", ma
     if message.text == "blocker_loop":  # every task of the loop by its title, each waiting for the next
         named = [(titles(key) if titles else None, key) for key in values["loop"]]
         values["loop"] = "\n".join(f"• {title} · {key}" if title else f"• {key}" for title, key in named)
-    lines = [f"{MARKS[level]} {words[level]}"]
+    lines = [f"{MARKS[level]} {words[level]}".strip()]
     if values.get("project"):
         lines.append(words["line_project"].format(values["project"]))
     task = values.get("task")
@@ -314,19 +315,21 @@ def _render(message, language, theme=themes.DEFAULT, local_dir=None, link="", ma
         lines += waits.lines(message.wait, language, theme=theme, local_dir=local_dir)
     url = _link(message, level, link)
     lines += [url] if url else []
-    stamp = (now or datetime.now().astimezone()).strftime("%Y-%m-%d %H:%M %Z").strip()
-    lines += [RULE, f"⏱ Kandu · {message.kind}", f"💻 {machine or socket.gethostname()} · {stamp}"]
-    return "\n".join(lines)
+    return footer.with_footer("\n".join(lines), message.kind, footer.source(SOURCE), machine, now, zone)
 
 
 class Telegram:
-    def __init__(self, bot_token_env, chat_id_env):
+    def __init__(self, bot_token_env, chat_id_env, machine="", zone=""):
         self.token_env, self.chat_env = bot_token_env, chat_id_env
+        self.machine, self.zone = machine, zone  # the footer's machine and time zone
 
     def send(self, text, buttons=None):
+        """Sends the text as it is when it ends with its footer (`_render` puts the sender's in), else with one."""
         token, chat = os.environ.get(self.token_env), os.environ.get(self.chat_env)
         if not token or not chat:
             raise NotifyError(f"{self.token_env} or {self.chat_env} is not set")
+        if footer.body(text) == text:
+            text = footer.with_footer(text, "notify", footer.source(SOURCE), self.machine, zone=self.zone)
         fields = {"chat_id": chat, "text": text} | ({"reply_markup": json.dumps(buttons)} if buttons else {})
         body = urllib.parse.urlencode(fields).encode("utf-8")
         request = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage", data=body)
@@ -354,7 +357,7 @@ def _cleared(message, event):
 class Notifier:
     def __init__(self, store, adapter, events, language, queen=False, buttons=False, theme=themes.DEFAULT,
                  local_dir=None, link="", machine="", titles=task_title,
-                 watched_repos=()):
+                 watched_repos=(), zone=""):
         self.queen = queen
         # The repos of projects watched by another system (`watched_elsewhere`): their tasks' events stay in the
         # event log, which that system reads, and the user hears nothing of them from Kandu.
@@ -362,6 +365,7 @@ class Notifier:
         self.theme, self.local_dir = theme, local_dir  # whose words name Kandu's roles and things (theme.py)
         self.buttons = buttons  # the buttons under a PR that waits for the yes and under a drop ask (telegram_bot.py)
         self.link, self.machine, self.titles = link, machine, titles  # the dashboard's address, the footer's machine
+        self.zone = zone  # the footer's time zone; empty: this machine's
         self.store = store
         self.adapter = adapter
         self.events = events
@@ -409,7 +413,7 @@ class Notifier:
                     return
                 markup = self._buttons(message)
                 text = _render(message, self.language, self.theme, self.local_dir, self.link, self.machine,
-                               titles=self.titles)
+                               titles=self.titles, zone=self.zone)
                 self.adapter.send(text, markup) if markup else self.adapter.send(text)
             except Exception as e:
                 reason = str(e) if isinstance(e, NotifyError) else type(e).__name__
@@ -425,8 +429,9 @@ def notifier_for(settings, store, local_dir=None, projects=()):
     notify = settings.notify
     if notify.adapter == "none":
         return None
-    adapter = Telegram(notify.telegram.bot_token_env, notify.telegram.chat_id_env)
+    machine, zone = getattr(notify, "machine", ""), getattr(notify, "timezone", "")
+    adapter = Telegram(notify.telegram.bot_token_env, notify.telegram.chat_id_env, machine, zone)
     return Notifier(store, adapter, notify.events, notify.language or settings.language, settings.supervisor.queen,
                     getattr(notify.telegram, "buttons", False), themes.chosen(settings.dashboard.theme, local_dir),
-                    local_dir, getattr(notify, "link", ""), getattr(notify, "machine", ""),
-                    watched_repos=[repo for p in projects if p.watched_elsewhere for repo in p.repos])
+                    local_dir, getattr(notify, "link", ""), machine,
+                    watched_repos=[repo for p in projects if p.watched_elsewhere for repo in p.repos], zone=zone)

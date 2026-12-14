@@ -19,8 +19,10 @@ from tests.words import TESTISH, add_language, languages_js
 SHIPPED = ROOT / "kandu" / "languages"
 PAGE = read(dashboard.CLASSIC_NEW_PAGE)
 PERSIAN = re.compile("[؀-ۿ]")
-FIXED = {"machine": "box", "now": __import__("datetime").datetime(2026, 12, 10, 16, 35)}
-FOOTER = "\n──────────\n⏱ Kandu · task_done\n💻 box · 2026-12-10 16:35"
+FIXED = {"machine": "box", "zone": "Europe/Berlin",
+         "now": __import__("datetime").datetime(2026, 12, 10, 15, 35, tzinfo=__import__("datetime").timezone.utc)}
+FOOTER = (f"\n──────────\n⏱ Kandu · task_done · {notify.footer.source(notify.SOURCE)}"
+          "\n💻 box · 2026-12-10 16:35 CET")
 
 
 def keys(value, where=""):
@@ -150,16 +152,16 @@ class MessagesTest(unittest.TestCase):
     def test_an_added_language_file_makes_telegram_speak_it(self):
         add_language(self)
         said = notify._render(Message("task_done", "task_done", values={"task": "acme-org/website#3"}), "xx", **FIXED)
-        self.assertEqual(said, "🟢 Doneish\nTask: acme-org/website#3\nThis task is mergedish.\n"
+        self.assertEqual(said, "✅ Doneish\nTask: acme-org/website#3\nThis task is mergedish.\n"
                                "https://github.com/acme-org/website/issues/3" + FOOTER)
         self.assertEqual(waits.lines(waits.yes(), "xx"),
                          ["Waitsish on: your yes.", "Next step: approve it on the dashboard."])
 
     def test_english_and_persian_read_as_before(self):
         message = Message("task_done", "task_done", values={"task": "acme-org/website#3"})
-        self.assertEqual(notify._render(message, "en", **FIXED), "🟢 Done\nTask: acme-org/website#3\nThis task is merged and done.\n"
+        self.assertEqual(notify._render(message, "en", **FIXED), "✅ Done\nTask: acme-org/website#3\nThis task is merged and done.\n"
                                                                  "https://github.com/acme-org/website/issues/3" + FOOTER)
-        self.assertEqual(notify._render(message, "fa", **FIXED), "🟢 انجام شد\nتسک: acme-org/website#3\nاین تسک ادغام شد و تمام شد.\n"
+        self.assertEqual(notify._render(message, "fa", **FIXED), "✅ انجام شد\nتسک: acme-org/website#3\nاین تسک ادغام شد و تمام شد.\n"
                                                                  "https://github.com/acme-org/website/issues/3" + FOOTER)
         self.assertEqual(waits.lines(waits.yes(), "fa"), ["منتظر: تأیید تو.", "قدم بعدی: در داشبورد تأییدش کن."])
 

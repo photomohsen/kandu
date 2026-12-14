@@ -815,7 +815,7 @@
   "tg_buttons_off": "Approving from Telegram is turned off on the dashboard.",
   "tg_not_yours": "This bot takes presses only from its own chat.",
   "tg_on_dashboard": "Approve this one on the dashboard.",
-  "tg_test": "Kandu here: Telegram is connected. ✓",
+  "tg_test": "✅ Kandu here: Telegram is connected.",
   "stuck": "Stuck: Kandu cannot go on without you",
   "your_turn": "Your turn: Kandu waits for you",
   "done": "Done",

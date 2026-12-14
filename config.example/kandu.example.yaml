@@ -53,6 +53,7 @@ notify:
   language: en                 # optional; the language of notifications only, en | fa. Default: top-level language
   link: https://kandu.example.com/   # optional; the dashboard as your phone reaches it. Texts you act on link here. Default: GitHub
   machine: build-box           # optional; the machine named in each text's footer. Default: this machine's host name
+  timezone: Europe/Berlin      # optional; the time zone of the footer's time, an IANA name. Default: this machine's zone
   events:                      # optional; what is important enough to send. Default: all of these
     - supervisor_stopped
     - failure

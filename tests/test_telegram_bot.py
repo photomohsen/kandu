@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from kandu import telegram_bot
+from kandu import footer, telegram_bot
 from kandu.config import load_config, set_telegram_buttons
 from kandu.dashboard import dispatch
 from kandu.github import BoardItem
@@ -32,6 +32,9 @@ class Telegram:
 
     def __call__(self, token, method, params=None, timeout=10):
         self.calls.append((token, method, dict(params or {})))
+        if method in telegram_bot.TEXT_METHODS:  # every text the bot puts in the chat ends with its one footer
+            text = (params or {})["text"]
+            assert footer.body(text) != text and text.count(footer.RULE) == 1, text
         if method in self.fails:
             raise telegram_bot.TelegramError("Telegram answered 401: Unauthorized")
         return {"getMe": {"username": "kandu_test_bot"}, "getUpdates": []}.get(method, True)
@@ -150,6 +153,10 @@ class ConnectTest(BotBase):
         self.connect(buttons=False)
         self.assertEqual(self.post("/api/v1/telegram/test")[1], {"sent": True})
         self.assertEqual(self.telegram.made("sendMessage")[0]["chat_id"], CHAT)
+        lines = self.telegram.made("sendMessage")[0]["text"].splitlines()
+        self.assertTrue(lines[0].startswith("✅"))
+        self.assertTrue(lines[-2].startswith("⏱ Kandu · telegram_test · "))
+        self.assertTrue(lines[-1].startswith("💻 "))
 
     def test_the_buttons_are_off_by_default_and_turned_on_in_the_config(self):
         self.assertFalse(self.get("/api/v1/state")[1]["notify"]["telegram"]["buttons"])
