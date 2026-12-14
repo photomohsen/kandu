@@ -31,7 +31,7 @@ ACCOUNT_BETA = "oauth-2025-04-20"
 # The last reading that worked, from either source. When both fail, a reading at most this old still counts, so one
 # bad hour of `/usage` does not stop every project; an older one does not, and Kandu stays closed.
 LAST_USAGE = Path(__file__).resolve().parent.parent / "state" / "usage-last.json"
-LAST_MAX_AGE = timedelta(hours=1)
+LAST_MAX_AGE = timedelta(hours=3)  # a refused account read (429) can last past an hour
 
 
 class UsageError(Exception):

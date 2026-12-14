@@ -143,6 +143,10 @@ class UsageTest(unittest.TestCase):
         old = json.loads(usage_module.LAST_USAGE.read_text())
         old["at"] = (datetime.now().astimezone() - timedelta(hours=2)).isoformat()
         usage_module.LAST_USAGE.write_text(json.dumps(old))
+        with mock.patch("kandu.usage.subprocess.run", return_value=half):  # a 429 can last past an hour
+            self.assertEqual(read_usage(sleep=lambda _: None, account=no_account).session, 28)
+        old["at"] = (datetime.now().astimezone() - timedelta(hours=4)).isoformat()
+        usage_module.LAST_USAGE.write_text(json.dumps(old))
         with mock.patch("kandu.usage.subprocess.run", return_value=half), self.assertRaises(UsageError):
             read_usage(sleep=lambda _: None, account=no_account)
 
