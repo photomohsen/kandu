@@ -137,6 +137,10 @@ class Flights:
                 return key
         machine = self.config.machine(project.machine)
         host = Host(machine)
+        if getattr(project, "fallback", None) is not None and not self._answers(host):
+            project = project.at(project.fallback.machine)
+            machine = self.config.machine(project.machine)
+            host = Host(machine)
         if not self._answers(host):
             raise KandubanError(f"{machine.name} did not answer: the Kanduban did not start")
         self._open(key, {"kind": "kanduban", "task": None, "project": project.name, "machine": machine.name},

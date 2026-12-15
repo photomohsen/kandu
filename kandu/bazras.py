@@ -365,6 +365,8 @@ def look(runner, project, now, logs_dir, run_id, local_dir=None, projects=()):
 
     `projects` are every registered project: what runs inside another one's path is not this project's."""
     result = Look(project.name)
+    if project.fallback is not None and not runner.reachable(project.machine):
+        project = project.at(project.fallback.machine)
     if not runner.reachable(project.machine):
         result.trouble.append(f"the machine {project.machine} could not be reached")
         return result, None

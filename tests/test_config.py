@@ -32,6 +32,29 @@ class ConfigTest(unittest.TestCase):
             load_config(self.local)
         return "\n".join(caught.exception.problems)
 
+    def fall_back(self, fallback, deploy=None):
+        def change(data):
+            data["projects"][0].update(fallback=fallback, run="in-place")
+            data["projects"][0]["deploy"].update(deploy or {})
+        self.edit("projects.yaml", change)
+
+    def test_a_fallback_machine_is_read(self):
+        self.fall_back({"machine": "laptop", "path": "~/code/website", "setup": {"command": "npm install"}},
+                       {"machine": "laptop"})
+        fallback = load_config(self.local).projects[0].fallback
+        self.assertEqual((fallback.machine, fallback.path, fallback.test, fallback.setup.command),
+                         ("laptop", "~/code/website", None, "npm install"))
+
+    def test_a_fallback_must_be_another_known_machine(self):
+        self.fall_back({"machine": "moon", "path": "~/x"})
+        self.assertIn("fallback.machine: unknown machine 'moon'", self.problems())
+        self.fall_back({"machine": "server", "path": "~/x"})
+        self.assertIn("fallback.machine: must be another machine", self.problems())
+
+    def test_a_deploy_machine_must_hold_the_project(self):
+        self.fall_back(None, {"machine": "laptop"})
+        self.assertIn("deploy.machine", self.problems())
+
     def test_with_no_permissions_every_role_may_do_everything(self):
         permissions = load_config(self.local).settings.permissions
         self.assertEqual([getattr(permissions, role) for role in ROLES], [None] * len(ROLES))

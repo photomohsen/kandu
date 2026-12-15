@@ -299,7 +299,7 @@ class DoctorTest(unittest.TestCase):
         github = mock.Mock()
         github.branch_tip.side_effect = GitHubError("gh api: down") if fails else (
             lambda repo, branch: TIP if has else None)
-        item = mock.Mock(path="~/p", repos=["o/r"], run="clone", machine="m", test="npm test", board=None,
+        item = mock.Mock(path="~/p", repos=["o/r"], run="clone", machine="m", fallback=None, test="npm test", board=None,
                          secrets_from=None, task_tokens={}, base_branch=base_branch)
         item.name = "site"
         return doctor.check_project(item, mock.Mock(hosts={"m": host}), github), github
