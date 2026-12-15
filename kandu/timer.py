@@ -193,10 +193,20 @@ def restart(config):
                     f"{UNIT_NAME}-dashboard.service"], check=True, capture_output=True)
 
 
+def _active(unit):
+    active = subprocess.run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True)
+    return active.stdout.strip() == "active"
+
+
 def timer_on():
     """Whether `systemd` will wake the supervisor by itself."""
-    active = subprocess.run(["systemctl", "--user", "is-active", f"{UNIT_NAME}.timer"], capture_output=True, text=True)
-    return active.stdout.strip() == "active"
+    return _active(f"{UNIT_NAME}.timer")
+
+
+def timers_on():
+    """Whether each of the brain's timers runs: the supervisor's wake, the copy's sync, Bazras's look, the backup."""
+    return {name: _active(f"{UNIT_NAME}{suffix}.timer")
+            for name, suffix in (("supervisor", ""), ("sync", "-sync"), ("bazras", "-bazras"), ("backup", "-backup"))}
 
 
 def start_cycle():

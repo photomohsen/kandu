@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import types
+from datetime import datetime
 from dataclasses import MISSING, dataclass, field, fields, is_dataclass, replace
 from pathlib import Path
 from typing import Union, get_args, get_origin, get_type_hints
@@ -85,6 +86,10 @@ class ClaudeLimits:
     weekly_pace: bool = False        # spread weekly_percent over the 7 days of Claude's week: day n allows n/7 of it
     week_starts: str | None = None   # "fri 20:00", this machine's time; without it the week starts 7 days before
                                      # the weekly reset `/usage` names
+    # The owner's own limit for the pace's current day, set from the dashboard: it replaces that day's n/7 step
+    # until `pace_today_until`, the step's end, then the pace goes on as before.
+    pace_today_percent: int | None = None
+    pace_today_until: str | None = None
 
 
 @dataclass
@@ -491,6 +496,10 @@ def _check_settings(s, problems):
     if s.claude.limits.week_starts is not None and not WEEK_STARTS.fullmatch(s.claude.limits.week_starts):
         problems.append(f"claude.limits.week_starts: give a day and a time such as 'fri 20:00', "
                         f"got {s.claude.limits.week_starts!r}")
+    if s.claude.limits.pace_today_percent is not None:
+        _check_percent(s.claude.limits.pace_today_percent, "claude.limits.pace_today_percent", problems)
+    if s.claude.limits.pace_today_until is not None and _iso_time(s.claude.limits.pace_today_until) is None:
+        problems.append(f"claude.limits.pace_today_until: give an ISO time, got {s.claude.limits.pace_today_until!r}")
     _check_positive(s.claude.login_warn_days, "claude.login_warn_days", problems)
     for role, model in s.claude.models.items():
         _check_one_of(role, MODEL_ROLES, "claude.models", problems)
@@ -679,6 +688,35 @@ def set_limits(session, week, local_dir=DEFAULT_LOCAL_DIR):
         text, found = re.subn(rf"^(\s+{name}:\s*)\d+", rf"\g<1>{value}", text, flags=re.MULTILINE)
         if found != 1:
             raise ConfigError([f"claude.limits.{name}: expected one such line in kandu.yaml, found {found}"])
+    _replace_file(path, text)
+
+
+def _iso_time(value):
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+def set_pace_today(percent, until, local_dir=DEFAULT_LOCAL_DIR):
+    """Sets the owner's limit for the pace's current day in `kandu.yaml`'s `claude.limits`, line by line, until
+    `until`; None for percent takes it away. The lines go right after `weekly_percent`, at its indent."""
+    if percent is not None:
+        problems = []
+        _check_percent(percent, "claude.limits.pace_today_percent", problems)
+        if _iso_time(until) is None:
+            problems.append(f"claude.limits.pace_today_until: give an ISO time, got {until!r}")
+        if problems:
+            raise ConfigError(problems)
+    path = Path(local_dir) / "kandu.yaml"
+    text = re.sub(r"^\s+pace_today_(percent|until):.*\n", "", path.read_text(encoding="utf-8"), flags=re.MULTILINE)
+    if percent is not None:
+        text, found = re.subn(r"^(\s+)(weekly_percent:.*)$",
+                              rf'\g<1>\g<2>\n\g<1>pace_today_percent: {percent}\n\g<1>pace_today_until: "{until}"',
+                              text, count=1, flags=re.MULTILINE)
+        loaded = ((yaml.safe_load(text) or {}).get("claude") or {}).get("limits") or {}
+        if found != 1 or loaded.get("pace_today_percent") != percent or loaded.get("pace_today_until") != until:
+            raise ConfigError(["claude.limits.pace_today_percent: could not be written; change it in kandu.yaml by hand"])
     _replace_file(path, text)
 
 

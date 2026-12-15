@@ -402,6 +402,64 @@ class RunnerTest(GitCase):
         self.assertEqual(len(cleaned), 1)
         self.assertIn("merge", cleaned[0])
 
+    def stage_then_change(self, worktree):
+        """Resolves the conflict, stages it, then changes the file again: `git merge --abort` refuses this."""
+        (Path(worktree) / "same.txt").write_text("resolved\n")
+        git("add", "same.txt", cwd=worktree)
+        (Path(worktree) / "same.txt").write_text("rebuilt after staging\n")
+        refused = subprocess.run(["git", "merge", "--abort"], cwd=worktree, capture_output=True, text=True)
+        self.assertNotEqual(refused.returncode, 0)
+
+    def test_a_merge_whose_abort_is_refused_is_dropped_when_every_commit_is_on_github(self):
+        worktree = self.runner.prepare_worktree(self.project(), "o/site", "kandu/1-a", "main")
+        self.conflict_in(worktree)
+        git("push", "origin", "kandu/1-a", cwd=worktree)
+        pushed = git("rev-parse", "HEAD", cwd=worktree)
+        self.start_merge(worktree)
+        self.stage_then_change(worktree)
+        cleaned = []
+        again = self.runner.prepare_worktree(self.project(), "o/site", "kandu/1-a", "main", cleaned=cleaned.append)
+        self.assertEqual(again, worktree)
+        self.assertEqual(git("branch", "--show-current", cwd=worktree), "kandu/1-a")
+        self.assertEqual(git("rev-parse", "HEAD", cwd=worktree), pushed)
+        self.assertEqual(git("status", "--porcelain", cwd=worktree), "")
+        self.assertEqual((Path(worktree) / "same.txt").read_text(), "the branch's")
+        merge_head = git("rev-parse", "--git-path", "MERGE_HEAD", cwd=worktree)
+        self.assertFalse((Path(worktree) / merge_head).exists())
+        self.assertEqual(len(cleaned), 1)
+        self.assertIn("merge", cleaned[0])
+        self.assertIn("uncommitted changes", cleaned[0])
+
+    def test_a_refused_abort_beside_unpushed_commits_still_stops_the_task(self):
+        worktree = self.runner.prepare_worktree(self.project(), "o/site", "kandu/1-a", "main")
+        self.conflict_in(worktree)  # its commit is only in this folder
+        local = git("rev-parse", "HEAD", cwd=worktree)
+        self.start_merge(worktree)
+        self.stage_then_change(worktree)
+        cleaned = []
+        with self.assertRaises(LocalWork) as stop:
+            self.runner.prepare_worktree(self.project(), "o/site", "kandu/1-a", "main", cleaned=cleaned.append)
+        self.assertIn("not on GitHub", str(stop.exception))
+        self.assertEqual(cleaned, [])
+        self.assertEqual(git("rev-parse", "HEAD", cwd=worktree), local)
+        self.assertEqual((Path(worktree) / "same.txt").read_text(), "rebuilt after staging\n")  # left as it was
+
+    def test_a_cleanup_that_fails_after_a_refused_abort_names_the_folder_and_the_operation(self):
+        worktree = self.runner.prepare_worktree(self.project(), "o/site", "kandu/1-a", "main")
+        self.conflict_in(worktree)
+        git("push", "origin", "kandu/1-a", cwd=worktree)
+        self.start_merge(worktree)
+        self.stage_then_change(worktree)
+        lock = Path(worktree) / git("rev-parse", "--git-path", "index.lock", cwd=worktree)
+        lock.write_text("")  # another git at work: every reset is refused
+        self.addCleanup(lock.unlink, missing_ok=True)
+        cleaned = []
+        with self.assertRaises(RunnerError) as stop:
+            self.runner.prepare_worktree(self.project(), "o/site", "kandu/1-a", "main", cleaned=cleaned.append)
+        self.assertIn(worktree, str(stop.exception))
+        self.assertIn("merge", str(stop.exception))
+        self.assertEqual(cleaned, [])
+
     def test_a_clean_worktree_reports_no_cleanup(self):
         self.runner.prepare_worktree(self.project(), "o/site", "kandu/1-a", "main")
         cleaned = []

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from kandu import doctor, tasks
+from kandu import doctor, intake, tasks
 from kandu.boards import missing_columns
 from kandu.config import BOARD_COLUMNS, BOARD_FIELDS, DEADLINE_FIELD, Board, Machine
 from kandu.github import GitHub, GitHubError, blockers_in
@@ -74,6 +74,20 @@ class TaskTest(unittest.TestCase):
     def test_a_task_without_the_mark_is_not_breaking(self):
         self.create()
         self.assertFalse(self.github.create_issue.call_args.kwargs.get("breaking", False))
+
+    def test_a_task_for_an_order_records_its_order(self):
+        store = StateStore(self.local / "state")
+        order = intake.add(store, "Fix the login")
+        tasks.create_task(self.config, self.github, "site", None, "T", BODY, self.local, "High", "Bug", "Small",
+                          store=store, order=order)
+        self.assertEqual(intake.ordered_tasks(store, order), ["o/r#1"])
+
+    def test_a_task_for_an_unknown_order_is_refused_before_its_issue(self):
+        store = StateStore(self.local / "state")
+        with self.assertRaisesRegex(tasks.TaskError, "no order abc123"):
+            tasks.create_task(self.config, self.github, "site", None, "T", BODY, self.local, "High", "Bug", "Small",
+                              store=store, order="abc123")
+        self.github.create_issue.assert_not_called()
 
     def test_goes_on_the_board_in_backlog(self):
         self.assertEqual(self.create(), "https://x/1")

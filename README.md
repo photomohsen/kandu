@@ -6,7 +6,7 @@
 
 New here? [Watch the demo film](https://25mordad.github.io/kandu/) (about two minutes), read [what Kandu does for you](docs/ONBOARDING.md), then follow [the guide](docs/GUIDE.md) from install to your first task done.
 
-> **Status: early development.** The main loop is built and tested with stand-ins, and has not run on a real project yet. The full specification is in [DESIGN.md](DESIGN.md), the roadmap in [TASKS.md](TASKS.md).
+> **Status: in daily use.** Kandu runs every day on real projects, on more than one install. The full specification is in [DESIGN.md](DESIGN.md), the roadmap in [TASKS.md](TASKS.md).
 
 *Kandu* is Persian for beehive: many workers, each doing its own job, an order above them, and production that never stops.
 
@@ -45,7 +45,7 @@ Working with a coding agent today still means sitting next to it: approving step
 6. **Merge and deploy:** when every merge condition holds on the exact commit that was reviewed, the supervisor merges (if auto-merge is on for that project) and deploys, directly or to a preview, per project. A change that is hard to undo always waits for you. Auto-merge starts off, until Kandu's decisions have been shown to match yours.
 7. **"Done" means seen in the live software.** After deploy the supervisor opens the live version and checks that what the issue asked for is really there. Green tests alone are not enough.
 8. **No guessing:** a vague task goes to `Needs info` and you get a question.
-8. **No hidden memory:** all state lives on the board and in issue comments. A cycle that is cut off resumes where it stopped.
+9. **No hidden memory:** all state lives on the board and in issue comments. A cycle that is cut off resumes where it stopped.
 
 ## Rhythm
 
@@ -56,6 +56,7 @@ Kandu is paced by usage, not by a fixed number of tasks:
 - If there is nothing to decide or start, or usage is over a limit, it goes back to sleep immediately, at no cost.
 - Otherwise it works until the tasks run out, about 50 minutes pass, or a usage limit is reached, whichever comes first.
 - Two limits: the 5-hour usage window and the weekly usage, both in percent. If you share a subscription with your own sessions, keep a margin (for example 70% and 60%).
+- With `weekly_pace` on, the weekly limit is spread over Claude's week: day *n* allows *n*/7 of it, so Kandu cannot spend the whole week in its first days.
 
 ## Where projects run
 
@@ -197,7 +198,7 @@ Everything personal goes into `local/`, which is gitignored: your config, projec
 ### Operating systems
 
 - **Linux:** Kandu is built and tested on Ubuntu, with `systemd` and `tmux`.
-- **Windows:** support is in progress and being tested in [#54](https://github.com/25mordad/kandu/pull/54), with Task Scheduler in place of `systemd`.
+- **Windows:** not supported yet. A first attempt with Task Scheduler in place of `systemd` ([#54](https://github.com/25mordad/kandu/pull/54)) was closed without being merged.
 - **macOS:** not tested yet. Most of Kandu should work, but the timer (`systemd`, which would need `launchd`) and sessions opened from the dashboard (`systemd-run`) will not. It needs someone with a Mac to test it. If you have one, you are welcome to try it and send a PR.
 
 ## Safety

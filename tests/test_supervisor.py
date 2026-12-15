@@ -419,66 +419,107 @@ class QueenStepsTest(Base):
         done = self.events("queen_step_done")[0]
         self.assertEqual((done["action"], done["result"], done["head_sha"]), ("rework", "pushed", SHA2))
 
-    def resolves_and_pushes(self):
-        def step():
-            self.github.prs[(REPO, 1)] |= {"headRefOid": SHA2, "mergeable": "MERGEABLE"}
-            return PR_OPENED
-        return step
-
-    def test_a_rework_on_a_pr_with_no_conflict_merges_nothing(self):
+    def test_a_rework_on_a_pr_that_does_not_conflict_merges_nothing(self):
         self.github.open_pr(REPO, 1, SHA1)
         self.sup._carry_out([self.step("rework", note="Rename the helper.")], [])
         self.runner.steps = [self.reply_none(), self.worker_pushes(SHA2), report(SHA2), self.reply_none()]
         self.cycle()
         self.assertEqual(self.runner.merged, [])
-        self.assertNotIn("Kandu began merging", self.runner.runs[1].prompt)
+        self.assertNotIn("stopped at conflicts", self.runner.runs[1].prompt)
+        self.assertNotIn("base_merged", [e["decision"] for e in self.events("decision")])
 
-    def test_a_rework_on_a_conflicting_pr_leaves_the_merge_open_and_the_worker_resolves_it_and_does_her_order(self):
-        # A worker never runs `git merge`, and an update round already stopped on this head is not run again: her
-        # rework is the only way the base comes in, so Kandu starts that merge for her.
-        self.github.open_pr(REPO, 1, SHA1)["mergeable"] = "CONFLICTING"
-        self.marked(review.update_comment(SHA1))
-        self.runner.conflicts = ["a.py"]
-        self.sup._carry_out([self.step("rework", note="Make the title check read each language's title.")], [])
-        self.runner.steps = [self.reply_none(), self.resolves_and_pushes(), report(SHA2), self.reply_none()]
+    def conflicting_rework(self):
+        pr = self.github.open_pr(REPO, 1, SHA1)
+        pr["mergeable"] = "CONFLICTING"
+        pr["comments"].append({"author": {"login": ACCOUNT}, "body": review.update_comment(SHA1)})  # it gave up
+        self.sup._carry_out([self.step("rework", note="Rename the helper.")], [])
+
+    def test_a_rework_on_a_conflicting_pr_pushes_a_clean_merge_of_the_base_first(self):
+        self.conflicting_rework()
+        self.runner.on_push = lambda: self.github.prs[(REPO, 1)].update(headRefOid=SHA2, mergeable="MERGEABLE")
+        self.runner.steps = [self.reply_none(), self.worker_pushes(SHA3), report(SHA3), self.reply_none()]
         self.cycle()
+        self.assertEqual(self.runner.steps, [])
         self.assertEqual(self.runner.merged, [("/worktree", "main")])
-        self.assertRegex(self.runner.merge_message, r"^Merge main into kandu/1-task\n\nKandu-Run: \S+$")
+        self.assertRegex(self.runner.merge_message, r"^Merge main into kandu/1-\S+\n\nKandu-Run: \S+$")
+        self.assertIn("base_merged", [e["decision"] for e in self.events("decision")])
+        worker = self.runner.runs[1]
+        self.assertIn("Rename the helper.", worker.prompt)
+        self.assertNotIn("stopped at conflicts", worker.prompt)
+        self.assertIn(SHA3, self.runner.runs[2].prompt)  # the new head reaches review
+
+    def test_a_rework_on_a_conflicting_pr_has_the_worker_resolve_the_merge_then_do_her_order(self):
+        self.conflicting_rework()
+        self.runner.conflicts = ["a.py"]
+
+        def resolves():
+            self.github.prs[(REPO, 1)] |= {"headRefOid": SHA2, "mergeable": "MERGEABLE"}
+            return '{"status": "pushed"}'
+        self.runner.steps = [self.reply_none(), resolves, report(SHA2), self.reply_none()]
+        self.cycle()
+        self.assertEqual(self.runner.steps, [])
         worker = self.runner.runs[1]
         self.assertEqual(worker.cwd, "/worktree")
-        self.assertIn("stopped at conflicts in `a.py`", worker.prompt)
-        self.assertIn("Then, in the same round, do this", worker.prompt)
-        self.assertIn("Make the title check read each language's title.", worker.prompt)
-        self.assertNotIn("Change nothing else.", worker.prompt)
-        self.assertIn(SHA2, self.runner.runs[2].prompt)
+        self.assertIn(supervisor.resolve_order("main", "kandu/1-task", ["a.py"]), worker.prompt)
+        self.assertLess(worker.prompt.index("stopped at conflicts in `a.py`"), worker.prompt.index("Rename the helper."))
+        self.assertIn(SHA2, self.runner.runs[2].prompt)  # the PR whose update round gave up reaches review
         done = self.events("queen_step_done")[0]
-        self.assertEqual((done["result"], done["head_sha"]), ("pushed", SHA2))
+        self.assertEqual((done["action"], done["result"], done["head_sha"]), ("rework", "pushed", SHA2))
 
-    def test_a_rework_on_a_pr_whose_base_merges_cleanly_pushes_the_merge_first(self):
-        self.github.open_pr(REPO, 1, SHA1)["mergeable"] = "CONFLICTING"
-        pushed = []
-        self.runner.on_push = lambda: pushed.append(True)
-        self.sup._carry_out([self.step("rework", note="Rename the helper.")], [])
-        self.runner.steps = [self.reply_none(), self.resolves_and_pushes(), report(SHA2), self.reply_none()]
+    def test_conflict_markers_left_by_a_rework_end_the_step_and_block_the_task(self):
+        self.conflicting_rework()
+        self.runner.conflicts = ["a.py", "b.py"]
+        self.runner.markers = ["b.py"]
+        self.runner.steps = [self.reply_none(), self.worker_pushes(SHA2), self.reply_none()]
         self.cycle()
-        self.assertEqual((self.runner.merged, pushed), ([("/worktree", "main")], [True]))
-        self.assertIn("base_merged", [e["decision"] for e in self.events("decision")])
-        self.assertNotIn("Kandu began merging", self.runner.runs[1].prompt)
-        self.assertIn("Rename the helper.", self.runner.runs[1].prompt)
+        self.assertEqual(self.runner.steps, [])
+        self.assertFalse(any("## This PR" in run.prompt for run in self.runner.runs))  # no review
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertIn("the queen's rework left conflict markers in `b.py`",
+                      self.github.prs[(REPO, 1)]["comments"][-1]["body"])
+        done = self.events("queen_step_done")
+        self.assertEqual([(d["action"], d["result"]) for d in done], [("rework", "conflict_markers")])
+        self.assertIsNone(queen.pending_step(queen.all_events(self.store), KEY))
 
-    def test_a_rework_that_leaves_conflict_markers_blocks_the_task(self):
-        self.github.open_pr(REPO, 1, SHA1)["mergeable"] = "CONFLICTING"
+    def test_conflict_markers_pushed_by_a_rework_cut_short_still_end_the_step_and_block_the_task(self):
+        self.conflicting_rework()
         self.runner.conflicts = ["a.py"]
         self.runner.markers = ["a.py"]
-        self.sup._carry_out([self.step("rework")], [])
-        self.runner.steps = [self.reply_none(), self.resolves_and_pushes(), self.reply_none(), self.reply_none()]
-        self.cycle()
-        self.assertEqual(self.github.status(1), "Blocked")
-        self.assertEqual(self.events("queen_step_done")[0]["result"], "markers_left")
-        self.assertEqual(len([r for r in self.runner.runs if r.schema == agents.WORKER_SCHEMA]), 1)
 
-    def marked(self, comment):
-        self.github.prs[(REPO, 1)]["comments"].append({"author": {"login": ACCOUNT}, "body": comment})
+        def pushes_then_fails():
+            self.github.prs[(REPO, 1)]["headRefOid"] = SHA2
+            raise supervisor.TaskFailed("the worker was cut short")
+        self.runner.steps = [self.reply_none(), pushes_then_fails, self.reply_none()]
+        self.cycle()
+        self.assertEqual(self.runner.steps, [])
+        self.assertFalse(any("## This PR" in run.prompt for run in self.runner.runs))  # no review
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertIn("the queen's rework left conflict markers in `a.py`",
+                      self.github.prs[(REPO, 1)]["comments"][-1]["body"])
+        done = self.events("queen_step_done")
+        self.assertEqual([(d["action"], d["result"]) for d in done], [("rework", "conflict_markers")])
+
+    def test_a_rework_whose_tries_run_out_ends_as_failed_once(self):
+        self.github.open_pr(REPO, 1, SHA1)
+        self.sup._carry_out([self.step("rework", note="Rename the helper.")], [])
+        self.runner.prepare_worktree = mock.Mock(side_effect=GitHubError("HTTP 502: Bad Gateway"))
+        for _ in range(supervisor.INTERNAL_TRIES):
+            self.runner.steps = [self.reply_none()] * 3
+            self.cycle()
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertEqual(self.runner.prepare_worktree.call_count, supervisor.INTERNAL_TRIES)
+        done = self.events("queen_step_done")
+        self.assertEqual([(d["action"], d["result"]) for d in done], [("rework", "failed")])
+        self.assertIn("HTTP 502: Bad Gateway", done[0]["summary"])
+        self.assertIsNone(queen.pending_step(queen.all_events(self.store), KEY))
+        self.assertIn("HTTP 502: Bad Gateway", self.runner.runs[-1].prompt)  # her look after the stop reads why
+        runs = len(self.runner.runs)
+        self.runner.steps = [self.reply_none()] * 3
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), runs)  # nothing new: no queen run, no worker
+        self.assertEqual(len(self.events("queen_step_done")), 1)
+        self.assertEqual(self.runner.prepare_worktree.call_count, supervisor.INTERNAL_TRIES)
+        self.assertEqual(self.github.status(1), "Blocked")
 
     def test_a_rework_needs_an_open_pr(self):
         refused, _ = self.sup._carry_out([self.step("rework")], [])
@@ -4363,6 +4404,146 @@ class ClosedCardTest(Base):
         self.assertEqual(self.github.status(1), "Done")
         self.assertEqual(self.events("task_finished")[-1]["outcome"], "merged")
         self.assertEqual(self.decisions("closed_card"), [])
+
+
+class ClosedWhileWaitingTest(Base):
+    """A task stopped for the user ends by itself once its issue is closed in the copy, and its questions go."""
+
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        adapter = SimpleNamespace(send=self.sent.append)
+        self.store.listeners.append(Notifier(self.store, adapter, ["failure", "needs_decision", "task_done"], "en").on_event)
+
+    def waiting(self, outcome, column="Blocked"):
+        self.github.add(1, column)
+        self.store.record("task_finished", task=KEY, project="website", outcome=outcome)
+        self.store.record("review_finished", criteria=None, task=KEY, project="website", run_id="r", round=1, head_sha=SHA1,
+                          findings=0, blockers=0, door="one-way", criteria_met=True,
+                          wait_for_user=["Deferred work?"], user_brief=None)
+        self.store.record("queen_decided", task=KEY, project="website", action="ask_user", note="Close it?")
+        self.store.record("queen_finished", run_id="q", brief="One asks you.", backlog=[], by_hand=[], splits=[])
+        self.assertEqual([q["task"] for q in queen.last_report(self.store)["questions"]], [KEY])
+        self.assertEqual([q["task"] for q in questions.open_questions(self.store)], [KEY])
+        self.sent.clear()
+
+    def close_issue(self):
+        self.github.open_issues.discard((REPO, 1))
+
+    def ended(self):
+        return [e for e in self.events("task_finished") if e["outcome"] == "closed_while_waiting"]
+
+    def assert_ended_quietly(self):
+        self.assertEqual(queen.last_report(self.store)["questions"], [])
+        self.assertEqual(questions.open_questions(self.store), [])
+        self.assertEqual(self.github.status(1), "Done")
+        self.assertEqual([e["task"] for e in self.ended()], [KEY])
+        self.assertIn("closed_while_waiting", queen.ENDED)
+        self.assertEqual([(e["task"], e["reason"]) for e in self.decisions("closed_while_waiting")],
+                         [(KEY, "its issue was closed while it waited")])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.github.issue_comments, [])
+        self.assertEqual(self.runner.runs, [])
+
+    def test_a_blocked_task_whose_issue_is_closed_ends_with_its_questions(self):
+        self.waiting("blocked")
+        self.close_issue()
+        self.cycle()
+        self.assert_ended_quietly()
+
+    def test_a_needs_info_task_whose_issue_is_closed_ends_with_its_questions(self):
+        self.waiting("needs_info", "Needs info")
+        self.close_issue()
+        self.cycle()
+        self.assert_ended_quietly()
+
+    def test_a_failed_task_whose_issue_is_closed_ends_with_its_questions(self):
+        self.waiting("failed")
+        self.close_issue()
+        self.cycle()
+        self.assert_ended_quietly()
+
+    def test_a_task_whose_closed_pr_is_left_ends_too(self):
+        self.waiting("blocked")
+        self.github.open_pr(REPO, 1, SHA1, state="CLOSED")
+        self.close_issue()
+        self.cycle()
+        self.assert_ended_quietly()
+
+    def test_a_second_cycle_records_nothing_new(self):
+        self.waiting("blocked")
+        self.close_issue()
+        self.cycle()
+        self.cycle()
+        self.assertEqual(len(self.ended()), 1)
+        self.assertEqual(len(self.decisions("closed_while_waiting")), 1)
+        self.assertEqual(self.sent, [])
+
+    def test_a_task_whose_card_is_already_in_done_ends_and_stays_there(self):
+        self.waiting("blocked", "Done")
+        self.close_issue()
+        self.cycle()
+        self.assert_ended_quietly()
+
+    def test_a_task_whose_own_pr_is_open_ends_as_closed_outside_kandu_and_keeps_its_card_and_pr(self):
+        self.waiting("blocked")
+        self.github.open_pr(REPO, 1, SHA1)
+        self.close_issue()
+        self.cycle()
+        self.assertEqual(self.ended(), [])  # `_record_ends_elsewhere` ends it
+        self.assertEqual(self.events("task_finished")[-1]["outcome"], "issue_closed")
+        self.assertEqual((self.github.status(1), self.github.prs[(REPO, 1)]["state"]), ("Blocked", "OPEN"))
+        self.assertEqual(questions.open_questions(self.store), [])
+
+    def test_a_task_whose_issue_is_open_is_left_as_it_is(self):
+        self.waiting("blocked")
+        self.cycle()
+        self.assertEqual(self.ended(), [])
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertEqual([q["task"] for q in questions.open_questions(self.store)], [KEY])
+
+    def test_a_task_picked_again_after_it_stopped_is_left_as_it_is(self):
+        self.waiting("blocked")
+        self.store.record("task_picked", task=KEY, project="website")
+        self.close_issue()
+        self.cycle()
+        self.assertEqual(self.ended(), [])
+        self.assertEqual(self.decisions("closed_while_waiting"), [])
+        self.assertEqual(self.github.status(1), "Blocked")
+
+    def test_a_task_the_user_resumed_after_it_stopped_is_left_as_it_is(self):
+        self.waiting("blocked")
+        self.store.record("user_resumed", task=KEY, project="website", to="Ready")
+        self.close_issue()
+        self.cycle()
+        self.assertEqual(self.ended(), [])
+        self.assertEqual(self.decisions("closed_while_waiting"), [])
+
+    def test_a_task_whose_own_pr_merged_is_not_ended_as_closed_while_waiting(self):
+        self.waiting("blocked")
+        self.github.open_pr(REPO, 1, SHA1, state="MERGED")
+        self.close_issue()
+        self.cycle()
+        self.assertEqual(self.ended(), [])
+        self.assertEqual(self.decisions("closed_while_waiting"), [])
+
+    def test_a_paused_projects_task_is_left_as_it_is(self):
+        self.waiting("blocked")
+        self.store.pause_project("website")
+        self.close_issue()
+        self.cycle()
+        self.assertEqual(self.ended(), [])
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertEqual([q["task"] for q in questions.open_questions(self.store)], [KEY])
+
+    def test_a_task_already_ended_is_not_ended_again(self):
+        self.github.add(1, "Blocked")
+        self.store.record("task_finished", task=KEY, project="website", outcome="issue_closed")
+        self.close_issue()
+        self.cycle()
+        self.assertEqual(self.ended(), [])
+        self.assertEqual(self.decisions("closed_while_waiting"), [])
+        self.assertEqual(self.github.status(1), "Blocked")
 
 
 class IssueClosedTest(Base):

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Kandu's state for an outside system, one read-only tool a subcommand, from any folder. Symlink this into your PATH.
+set -euo pipefail
+
+repo="$(dirname "$(dirname "$(readlink -f "$0")")")"
+cd "$repo"
+exec .venv/bin/python -m kandu.command "$@"

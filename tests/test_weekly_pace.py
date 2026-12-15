@@ -4,7 +4,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from kandu.config import ClaudeLimits, ConfigError, load_config, set_weekly_pace
+from kandu.config import ClaudeLimits, ConfigError, load_config, set_pace_today, set_weekly_pace
 from kandu.usage import Usage, over_limit, pace
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -45,6 +45,13 @@ class PaceTest(unittest.TestCase):
         self.assertIsNone(over_limit(Usage(0, 14, None, RESETS), limits(), at(5, 21)))
         self.assertIsNone(over_limit(Usage(0, 14, None, RESETS), limits(on=False), at(5, 13)))
 
+    def test_the_owners_limit_for_today_holds_until_the_step_ends(self):
+        own = limits()
+        own.pace_today_percent, own.pace_today_until = 60, "2026-12-07T20:00:00+01:00"
+        self.assertEqual(pace(own, RESETS, at(7, 10)).allowed, 60)          # day 3 would allow 39
+        self.assertIsNone(over_limit(Usage(0, 40, None, RESETS), own, at(7, 10)))
+        self.assertEqual(pace(own, RESETS, at(7, 20)).allowed, 51)          # day 4: the pace goes on
+
 
 class ConfigTest(unittest.TestCase):
     def setUp(self):
@@ -66,6 +73,18 @@ class ConfigTest(unittest.TestCase):
         path.write_text("\n".join(l for l in path.read_text().splitlines() if "weekly_pace:" not in l) + "\n")
         set_weekly_pace(True, self.local)
         self.assertTrue(load_config(self.local).settings.claude.limits.weekly_pace)
+
+    def test_todays_limit_is_written_read_back_and_taken_away(self):
+        set_pace_today(60, "2026-12-07T20:00:00+01:00", self.local)
+        read = load_config(self.local).settings.claude.limits
+        self.assertEqual((read.pace_today_percent, read.pace_today_until), (60, "2026-12-07T20:00:00+01:00"))
+        set_pace_today(55, "2026-12-08T20:00:00+01:00", self.local)
+        self.assertEqual(load_config(self.local).settings.claude.limits.pace_today_percent, 55)
+        set_pace_today(None, None, self.local)
+        read = load_config(self.local).settings.claude.limits
+        self.assertEqual((read.pace_today_percent, read.pace_today_until), (None, None))
+        with self.assertRaises(ConfigError):
+            set_pace_today(101, "2026-12-07T20:00:00+01:00", self.local)
 
     def test_the_weekly_limit_is_50_when_left_out(self):
         path = self.local / "kandu.yaml"

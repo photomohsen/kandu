@@ -1,12 +1,15 @@
 """Requests the user made that are not tasks yet (DESIGN §13).
 
 Didban saves a request before it refines it, so a closed session loses nothing.
-It leaves this list when its tasks exist: from there the board keeps it.
+It leaves this list when its tasks exist: from there the board keeps it. Closed, it stays an
+order by its id, and each task created for it names it (`task_ordered`), so the order can be followed.
 """
 import argparse
 import hashlib
 import sys
+from datetime import datetime, timezone
 
+from .queen import all_events
 from .state import StateStore
 
 
@@ -68,7 +71,24 @@ def save_map(store, request_id, text, project=None):
 
 def close(store, request_id):
     _open(store, request_id)
-    store.drop_request(request_id)
+    store.close_request(request_id, datetime.now(timezone.utc).isoformat(timespec="seconds"))
+
+
+def find_order(store, order_id):
+    """The order, open or closed, or None."""
+    return next((order for order in store.orders() if order["id"] == order_id), None)
+
+
+def ordered_tasks(store, order_id, events=None):
+    """The order's tasks in the order they were made: each created for it, and each slice of one of them."""
+    events = all_events(store) if events is None else events
+    found = []
+    for event in events:
+        if (event["type"] == "task_ordered" and event["order"] == order_id) or \
+                (event["type"] == "slice_created" and event["parent"] in found):
+            if event["task"] not in found:
+                found.append(event["task"])
+    return found
 
 
 def listing(store):

@@ -535,6 +535,7 @@ body.first-run > header.top, body.first-run > main { display:none; }
   <h2 data-t="limits_title"></h2><p class="muted" data-t="limits_why"></p>
   <label class="limit-field"><span data-t="session"></span><input id="limitsession" type="number" min="1" max="100" required></label>
   <label class="limit-field"><span data-t="week"></span><input id="limitweek" type="number" min="1" max="100" required></label>
+  <label class="limit-field" id="limittodayfield" hidden><span id="limittodaylabel"></span><input id="limittoday" type="number" min="1" max="100"></label>
   <div class="actions"><button class="btn primary" value="yes" data-t="save"></button><button class="btn" value="no" formnovalidate data-t="cancel"></button></div>
 </form></dialog>
 <dialog id="parallelbox" class="small"><form method="dialog" class="dialog-body">
@@ -1057,9 +1058,16 @@ function changeLimits(button) {
   const box = $("limitsbox");
   $("limitsession").value = lastState.limits.session;
   $("limitweek").value = lastState.limits.week;
+  const today = lastState.limits.pace;
+  $("limittodayfield").hidden = !today;
+  if (today) {
+    $("limittodaylabel").textContent = fillIn("limit_today", {d: num(today.day), step: pct(today.step), until: clock(today.next_step)});
+    $("limittoday").value = today.allowed;
+  }
   box.returnValue = "no";
   box.addEventListener("close", () => {
-    if (box.returnValue === "yes") act(button, `/limits?session=${$("limitsession").value}&week=${$("limitweek").value}`);
+    const own = today ? `&today=${encodeURIComponent($("limittoday").value)}` : "";
+    if (box.returnValue === "yes") act(button, `/limits?session=${$("limitsession").value}&week=${$("limitweek").value}${own}`);
   }, {once: true});
   box.showModal();
 }

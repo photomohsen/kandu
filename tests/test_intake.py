@@ -137,3 +137,44 @@ class IntakeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OrderTest(unittest.TestCase):
+    """A request is an order: it keeps its id after it is closed, and the tasks made for it point to it."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = StateStore(Path(tmp.name) / "state")
+
+    def test_a_closed_request_keeps_its_id_as_an_order(self):
+        order = intake.add(self.store, "Fix the login")
+        intake.save_map(self.store, order, "✅ By email", project="website")
+        intake.close(self.store, order)
+        self.assertEqual(self.store.requests(), [])
+        kept = intake.find_order(self.store, order)
+        self.assertEqual((kept["id"], kept["text"], kept["project"]), (order, "Fix the login", "website"))
+        self.assertTrue(kept["closed"])
+        self.assertNotIn("map", kept)
+
+    def test_closing_a_request_with_no_tasks_works_as_before(self):
+        order = intake.add(self.store, "Fix the login")
+        intake.close(self.store, order)
+        self.assertEqual(intake.listing(self.store), [])
+        self.assertEqual(intake.ordered_tasks(self.store, order), [])
+        with self.assertRaisesRegex(intake.IntakeError, f"no open request {order}"):
+            intake.close(self.store, order)
+
+    def test_the_same_words_again_open_the_request_again(self):
+        order = intake.add(self.store, "Fix the login")
+        intake.close(self.store, order)
+        self.assertEqual(intake.add(self.store, "Fix the login"), order)
+        self.assertEqual([r["id"] for r in self.store.requests()], [order])
+
+    def test_an_order_lists_its_tasks_and_their_slices(self):
+        order = intake.add(self.store, "Fix the login")
+        self.store.record("task_ordered", task="o/r#1", project="site", order=order)
+        self.store.record("task_ordered", task="o/r#2", project="site", order="other")
+        self.store.record("slice_created", task="o/r#5", project="site", parent="o/r#1")
+        intake.close(self.store, order)
+        self.assertEqual(intake.ordered_tasks(self.store, order), ["o/r#1", "o/r#5"])

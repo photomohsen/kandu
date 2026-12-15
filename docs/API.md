@@ -60,11 +60,11 @@ Reads are open on the bound address. Every `POST` needs `Authorization: Bearer <
 | POST | `/api/v1/projects/detect` | read the copy at `?machine=&path=` (and optional `repo=owner/name`) and propose a project entry; changes nothing |
 | POST | `/api/v1/projects` | add a project from the fields of a proposal, with `run` (`clone` or `in-place`) chosen by the user; clones the copy and creates the family's board when missing, then runs the doctor's checks for it |
 | POST | `/api/v1/clean-merged` | `enabled=true` or `false`: turn the cleanup after a merge on or off, in `kandu.yaml`; on is the default; answers `{"clean_merged": false}` |
-| POST | `/api/v1/weekly-pace` | turn the weekly pace on or off (`enabled=true` or `false`), written to `claude.limits.weekly_pace` in `kandu.yaml`; the next cycle uses it; logged as `weekly_pace_changed`. `/state`'s `limits.pace` gives today's step: `day`, `allowed` and `next_step`, or null when it is off or the week's start is unknown |
+| POST | `/api/v1/weekly-pace` | turn the weekly pace on or off (`enabled=true` or `false`), written to `claude.limits.weekly_pace` in `kandu.yaml`; the next cycle uses it; logged as `weekly_pace_changed`. `/state`'s `limits.pace` gives today's step: `day`, `allowed`, `next_step`, `step` (the n/7 share) and `own` (true while the owner's own limit for today holds), or null when it is off or the week's start is unknown |
 | POST | `/api/v1/reference-copy` | `enabled=true` or `false`: turn the read-only copy of a task's reference on or off, in `kandu.yaml`; off is the default; answers `{"reference_copy": true}` |
 | POST | `/api/v1/stop` | stop the supervisor; running agents are killed |
 | POST | `/api/v1/resume` | allow the next cycle to run |
-| POST | `/api/v1/limits` | set the 5-hour and weekly usage limits, as `?session=85&week=60`; the next cycle uses them |
+| POST | `/api/v1/limits` | set the 5-hour and weekly usage limits, as `?session=85&week=60`; the next cycle uses them. With the weekly pace on, `today=55` sets the owner's own limit for the pace's current day, until that day's step ends (`claude.limits.pace_today_percent` and `pace_today_until`, logged as `pace_today_changed`); an empty `today`, or the step's own share, takes it away |
 | POST | `/api/v1/parallel` | set how many workers build at once: in all as `?total=6`, and per project as `&project=website:2`, repeated; either may be left out, and the next cycle uses them |
 | POST | `/api/v1/wake` | start a cycle now, as the timer would |
 | POST | `/api/v1/restart` | apply the config: write the units again, re-arm the timer, restart the dashboard; a running cycle finishes |

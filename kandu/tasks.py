@@ -10,7 +10,7 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
-from . import sizing
+from . import intake, sizing
 from .config import BOARD_FIELDS, DEFAULT_LOCAL_DIR, DEADLINE_FIELD, ConfigError, load_config
 from .github import (BLOCKED_BY, BY_HAND_DESCRIPTION, BY_HAND_LABEL, HTML_COMMENT, ISSUE_REFERENCE, GitHubError,
                      blockers_in)
@@ -275,7 +275,8 @@ def set_fields(github, board, url, priority, kind, size, deadline):
 
 
 def create_task(config, github, project_name, repo, title, body, local_dir, priority, kind, size, deadline=None,
-                by_hand=False, tokens=False, created=None, store=None, rewritten=None, spec=None, breaking=False):
+                by_hand=False, tokens=False, created=None, store=None, rewritten=None, spec=None, breaking=False,
+                order=None):
     """Creates the issue, puts it on the board in `Backlog` and returns its URL.
 
     `created(url)` runs as soon as the issue exists, so a caller can record it before the
@@ -283,8 +284,11 @@ def create_task(config, github, project_name, repo, title, body, local_dir, prio
     was split is replaced by its last slice, logged, and passed to `rewritten(old, new)`.
     `spec` names the spec issue the task belongs to (`with_spec`); it needs `store`.
     `breaking` marks a breaking change: the issue gets the `breaking` label, and so does its PR.
+    `order` is the id of the request the task is made for, open or closed; it needs `store`, which records it.
     """
     project, repo = find_project(config, project_name, repo)
+    if order is not None and (store is None or intake.find_order(store, order) is None):
+        raise TaskError(f"no order {order}: give the id `kandu.intake add` printed")
     rewrites = []
     if store is not None:
         body, rewrites = waits_for_slices(body, repo, lambda key: last_slice(store, key))
@@ -302,6 +306,8 @@ def create_task(config, github, project_name, repo, title, body, local_dir, prio
     key = f"{repo}#{int(url.rstrip().rsplit('/', 1)[1])}"
     if spec is not None:
         store.record("spec_named", task=key, project=project.name, spec=spec)
+    if order is not None:
+        store.record("task_ordered", task=key, project=project.name, order=order)
     if rewrites:
         record_rewrites(store, key, project.name, rewrites, "defined")
         for old, new in rewrites if rewritten is not None else ():
@@ -402,6 +408,7 @@ def main():
     parser.add_argument("--spec-issue", action="store_true",
                         help="make the spec issue of a request of several tasks: no fields, no card")
     parser.add_argument("--spec", metavar="ISSUE", help="the spec issue this task belongs to, as #12 or owner/repo#12")
+    parser.add_argument("--order", metavar="ID", help="the request this task is made for, by the id kandu.intake gave")
     parser.add_argument("--priority", choices=BOARD_FIELDS["Priority"])
     parser.add_argument("--kind", choices=BOARD_FIELDS["Kind"])
     parser.add_argument("--size", choices=BOARD_FIELDS["Size"])
@@ -421,7 +428,7 @@ def main():
     if not args.place and not (args.title and args.body_file):
         parser.error("a new task needs --title and --body-file")
     if args.spec_issue:
-        given = [name for name in ("place", "spec", "priority", "kind", "size", "deadline", "by_hand", "tokens", "breaking")
+        given = [name for name in ("place", "spec", "order", "priority", "kind", "size", "deadline", "by_hand", "tokens", "breaking")
                  if getattr(args, name)]
         if given:
             print(f"tasks: a spec is not sized and is not work, so it takes no --{given[0].replace('_', '-')}",
@@ -443,7 +450,7 @@ def main():
             url = create_task(config, github, args.project, args.repo, args.title, body, args.local, args.priority,
                               args.kind, args.size, args.deadline, args.by_hand, args.tokens, created=created.append,
                               store=StateStore(), rewritten=tell_rewrite, spec=args.spec,
-                              breaking=args.breaking)
+                              breaking=args.breaking, order=args.order)
     except ConfigError as e:
         print(f"tasks: {len(e.problems)} problem(s) in config; run: python -m kandu.config", file=sys.stderr)
         return 1

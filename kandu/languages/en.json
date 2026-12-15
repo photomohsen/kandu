@@ -518,6 +518,7 @@
   "weekly_pace": "Spread the weekly limit over the week",
   "weekly_pace_hint": "On: day n of Claude's week (it starts when /usage says the weekly limit resets, or at week_starts in kandu.yaml) allows n/7 of the weekly limit, so new work holds once today's share is used. What a day leaves unused carries to the next.",
   "pace_day": "day {d} of 7",
+  "limit_today": "Today, day {d} of 7 (pace gives {step}), until {until}",
   "switch_reference_copy": "Give runs a read-only copy of a task's reference",
   "reference_copy_hint": "On: a task whose Reference names paths in another project's repo from your registry gets a read-only copy of only those paths in its run's own folder, removed when the run ends. Never from a private repo into a run on a public one.",
   "clean_merged_hint": "On: once a task's PR is merged, its folders beside the repo and its kandu/ branches, here and on GitHub, are removed. A folder with work that is not in the PR stays, and its task says why.",
