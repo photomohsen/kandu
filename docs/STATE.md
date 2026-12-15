@@ -50,6 +50,7 @@ state/
 | `loop_stopped` | `task`, `project`, `action`, `reason` |
 | `queen_refused` | `task`, `project`, `action`, `head_sha`, `reason` |
 | `task_picked` | `task`, `project` |
+| `task_placed` | + `machine`: the task's worktree was made there, on a project with a `fallback`; the task stays on that machine |
 | `phase_changed` | `task`, `project`, `phase` |
 | `decision` | `task`, `project`, `decision`, `reason` |
 | `merge_held` | `task`, `project`, `head_sha`, `blockers`: recorded after a `merge_waits` decision whose only reasons are open blockers |

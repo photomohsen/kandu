@@ -27,6 +27,7 @@ from collections import Counter
 from datetime import datetime, timezone
 
 from . import queen
+from .config import places
 from .flights import kanduban_key, task_key
 from .github import GitHubError
 from .runner import KEPT_NOT_WORKTREE, REMOVED, WOULD_REMOVE, RunnerError
@@ -153,6 +154,7 @@ class Cleaner:
             if flight_open(self.store, task):
                 self._end_quiet_flight(project, task, pr)
                 continue  # the next cycle cleans up, once the flight has ended
+            project = where(self.store, project, task)
             machine = project.machine
             if machine not in reachable:
                 reachable[machine] = self.runner.reachable(machine)
@@ -199,6 +201,19 @@ class Cleaner:
             self.store.record("clean_kept", task=task, project=project.name, what=what, target=target, reason=outcome)
 
 
+def placed(store, task):
+    """The machine the task's work started on, on a project with a fallback, or None before it started."""
+    event = store.last_event("task_placed", task=task)
+    return None if event is None else event["machine"]
+
+
+def where(store, project, task):
+    """The project on the machine that holds the task's folders."""
+    if getattr(project, "fallback", None) is None:
+        return project
+    return project.at(placed(store, task) or project.machine)
+
+
 def _epoch(iso):
     try:
         return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
@@ -221,7 +236,7 @@ class Sweeper:
     def run(self):
         rows, reachable = [], {}
         paused = self.store.paused_projects()
-        for project in self.config.projects:
+        for project in (place for p in self.config.projects for place in places(p)):
             if project.paused or project.name in paused:
                 continue
             if project.machine not in reachable:

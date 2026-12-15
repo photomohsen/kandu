@@ -700,11 +700,14 @@ class Supervisor:
         """The task's worktree, with whatever an earlier run left unfinished there cancelled and a branch that drifted
         from GitHub's settled."""
         try:
-            return self.runner.prepare_worktree(task.project, task.repo, task.branch, base,
-                                                cleaned=lambda what: self._decide(task, "worktree_cleaned", what),
-                                                settled=lambda how: self._decide(task, "worktree_settled", how))
+            directory = self.runner.prepare_worktree(task.project, task.repo, task.branch, base,
+                                                     cleaned=lambda what: self._decide(task, "worktree_cleaned", what),
+                                                     settled=lambda how: self._decide(task, "worktree_settled", how))
         except LocalWork as e:
             raise TaskFailed(str(e)) from e  # a later try would only meet the same commits again
+        if task.project.fallback is not None and clean.placed(self.store, task.key) is None:
+            self.store.record("task_placed", task=task.key, project=task.project.name, machine=task.project.machine)
+        return directory
 
     def _work(self, task, findings=None, pr=None, order=None, cwd=None):
         """Runs a worker on the task's branch. `cwd` is a worktree Kandu already prepared, such as an open merge."""
@@ -1356,8 +1359,10 @@ class Supervisor:
     def _watch_main(self):
         """A red `main` is tested again once its commit changed, so a fix that landed ends the red."""
         for project in self.config.projects:
-            if (not self.store.project_setting(project, "watch_main") or self._is_paused(project) or self._stopping()
-                    or not self._reachable(project.machine)):
+            if not self.store.project_setting(project, "watch_main") or self._is_paused(project) or self._stopping():
+                continue
+            project = self._here(project)
+            if not self._reachable(project.machine):
                 continue
             for repo in project.repos:
                 current = mainred.red(self.store, project, repo)
@@ -1591,7 +1596,7 @@ class Supervisor:
 
     def _deploy(self, task):
         """Returns False if the deploy failed."""
-        project = task.project
+        project = task.project.at(task.project.deploy.machine)
         run_id = new_run_id(self.now())
         self._phase(task, "deploy")
         with self._deploy_locks[project.name]:
@@ -1803,6 +1808,7 @@ class Supervisor:
                 continue
             if self.store.tokens_counted(today, project=project.name) >= project.daily_token_limit:
                 continue
+            project = self._here(project)
             if not self._reachable(project.machine):
                 self.waiting_on[project.machine].add(key)
                 continue
@@ -1839,6 +1845,7 @@ class Supervisor:
         for project in self.config.projects:
             if self.merged[project.name] < END_CHECK_MERGES or self._is_paused(project) or self._stopping():
                 continue
+            project = self._here(project)
             if not self._reachable(project.machine):
                 self.store.record("check_skipped", project=project.name, machine=project.machine)
                 continue
@@ -2482,7 +2489,28 @@ class Supervisor:
             self.seen[machine] = answered
         return answered
 
+    def _here(self, project):
+        """The project on its own machine, or on its fallback while that does not answer. A machine asked before in
+        this cycle is not asked again, so one that comes and goes does not split the cycle's new work."""
+        if project.fallback is None:
+            return project
+        with self._lock:
+            answered = self.seen.get(project.machine)
+        if answered is None:
+            answered = self._reachable(project.machine)
+        return project if answered else project.at(project.fallback.machine)
+
+    def _place(self, task):
+        """Where the task runs: the machine its work started on, which holds its worktree, else `_here`."""
+        if task.project.fallback is None:
+            return task.project
+        machine = clean.placed(self.store, task.key)
+        return self._here(task.project) if machine is None else task.project.at(machine)
+
     def _reachable_tasks(self, tasks):
+        """Places each task on its machine, and returns those whose machine answers."""
+        for task in tasks:
+            task.project = self._place(task)
         machines = {task.project.machine for task in tasks}
         reachable = {m for m in machines if self._reachable(m)}
         self.waiting = [t.key for t in tasks if t.project.machine not in reachable]
@@ -2568,7 +2596,7 @@ class Supervisor:
         with self._lock:
             self.finished_now = set()
         events = queen.all_events(self.store)
-        return {p.name: {t.key for t in tasks if t.project is p and (t.status in RESUMED or _held_by_blockers(events, t.key))}
+        return {p.name: {t.key for t in tasks if t.project.name == p.name and (t.status in RESUMED or _held_by_blockers(events, t.key))}
                 for p in self.config.projects if p.one_task_until_merged}
 
     def _no_place_until_merged(self, task, open_now):
@@ -2597,7 +2625,7 @@ class Supervisor:
                     if building(task):
                         if sum(1 for t in running.values() if building(t)) >= limit:
                             continue
-                        in_project = sum(1 for t in running.values() if t.project is task.project and building(t))
+                        in_project = sum(1 for t in running.values() if t.project.name == task.project.name and building(t))
                         if in_project >= task.project.max_parallel_workers:
                             continue
                         if task.status == READY and self._no_place_until_merged(task, open_now):
@@ -2771,6 +2799,8 @@ class Supervisor:
         if reason is not None:
             return [f"would sleep: {reason}"]
         tasks = self._board_tasks()
+        for task in tasks:
+            task.project = self._place(task)
         return [f"{t.key} [{t.status}] on {t.project.machine}: reachable={self.runner.reachable(t.project.machine)}"
                 for t in tasks] or ["would sleep: nothing ready"]
 

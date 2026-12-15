@@ -25,6 +25,7 @@ EVENT_FIELDS = {
     "supervisor_slept": ("reason", "next_wake"),
     "cycle_goes_on": ("reason", "waiting"),  # the cycle's time ran out while work waits: the next one starts at once
     "task_picked": TASK_FIELDS,
+    "task_placed": TASK_FIELDS + ("machine",),  # work started there, on a project with a fallback: the task stays there
     "phase_changed": TASK_FIELDS + ("phase",),
     "decision": TASK_FIELDS + ("decision", "reason"),
     "merge_held": TASK_FIELDS + ("head_sha", "blockers"),

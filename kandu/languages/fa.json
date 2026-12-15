@@ -866,6 +866,7 @@
   "supervisor_woke": "ناظر بیدار شد",
   "supervisor_slept": "ناظر خوابید",
   "task_picked": "تسک برداشته شد",
+  "task_placed": "دستگاه این تسک انتخاب شد",
   "phase_changed": "تغییر مرحله",
   "decision": "تصمیم",
   "merge_held": "ادغام منتظر تسک‌های مانع ماند",

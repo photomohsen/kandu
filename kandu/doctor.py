@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import base, theme
 from .boards import missing_columns, missing_fields
-from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
+from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config, places
 from .dashboard import TOKEN_ENV
 from .github import GitHubError
 from .install import DASHBOARD_UNIT, VENV_PYTHON, linger
@@ -137,7 +137,8 @@ def check_board(project, github, live=False, now=time.time):
     return level, text + ("; run kandu.sync or --live" if old and not missing else "")
 
 
-def check_project(project, runner, github, live=False):
+def check_place(project, runner):
+    """The project's copy, test tool and tokens on one machine that holds it."""
     results = []
     host = runner.hosts[project.machine]
     test_tool = project.test.split()[0]
@@ -157,6 +158,11 @@ def check_project(project, runner, github, live=False):
             results.append((OK if found else FAIL, f"{project.name}: token {name}"))
     except RunnerError:
         results.append((WARN, f"{project.name}: machine {project.machine} did not answer"))
+    return results
+
+
+def check_project(project, runner, github, live=False):
+    results = [result for place in places(project) for result in check_place(place, runner)]
     if project.base_branch:
         try:
             gone = base.missing_repos(github, project)

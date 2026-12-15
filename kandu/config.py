@@ -211,6 +211,7 @@ class Deploy:
     mode: str
     command: str
     live_url: str = ""             # empty: nothing can check the live software, for example behind a login
+    machine: str = ""              # where the command runs, the project's machine or its fallback; empty: where the task ran
 
 
 @dataclass
@@ -218,6 +219,17 @@ class Setup:
     """What a fresh checkout needs before the project's `test` runs there, such as `npm ci` (DESIGN §4)."""
     command: str
     inputs: list[str] = field(default_factory=list)  # files whose change runs it again; none: each new head
+
+
+@dataclass
+class Fallback:
+    """A second machine that holds the project: new tasks run there while the project's own does not answer
+    (DESIGN §4). What it does not name is the project's own."""
+    machine: str
+    path: str
+    test: str | None = None
+    setup: Setup | None = None
+    secrets_from: str | None = None
 
 
 @dataclass
@@ -255,6 +267,7 @@ class Project:
     run_local: str | None = None
     setup: Setup | None = None       # run before Kandu runs `test` in a checkout of its own, when that needs it
     deploy: Deploy | None = None
+    fallback: Fallback | None = None   # a second machine for new tasks while `machine` does not answer
     inspect: Inspect | None = None   # Bazras's daily look; without it, or with it off, Bazras leaves the project alone
     secrets_from: str | None = None
     task_tokens: dict[str, str] = field(default_factory=dict)  # token name -> what it is for
@@ -280,6 +293,25 @@ class Project:
     watched_elsewhere: bool = False  # another system reads the event log for this project: no chat message about its
                                      # tasks; every event is still logged, and messages about Kandu itself still go
     archived: bool = False           # kept in the registry, out of every run, sync and look; `kandu.archive` sets it
+
+    def at(self, machine):
+        """The project as it is on `machine`, its own or its fallback's; any other name leaves it as it is. The
+        place it leaves becomes the fallback, so it goes there and back."""
+        there = self.fallback
+        if there is None or machine != there.machine:
+            return self
+        return replace(self, machine=there.machine, path=there.path, test=there.test or self.test,
+                       setup=there.setup or self.setup, secrets_from=there.secrets_from or self.secrets_from,
+                       fallback=Fallback(self.machine, self.path, self.test, self.setup, self.secrets_from))
+
+    def places(self):
+        """The project on each machine that holds it, its own first."""
+        return [self] if self.fallback is None else [self, self.at(self.fallback.machine)]
+
+
+def places(project):
+    """`project` on each machine that holds it, its own first."""
+    return [project] if getattr(project, "fallback", None) is None else project.places()
 
 
 @dataclass
@@ -551,6 +583,18 @@ def _check_projects(projects, s, problems):
             problems.append(f"{where}.base_branch: not a branch name: {p.base_branch!r}")
         if p.machine not in machines:
             problems.append(f"{where}.machine: unknown machine {p.machine!r}")
+        if p.fallback is not None:
+            if p.fallback.machine not in machines:
+                problems.append(f"{where}.fallback.machine: unknown machine {p.fallback.machine!r}")
+            elif p.fallback.machine == p.machine:
+                problems.append(f"{where}.fallback.machine: must be another machine than the project's own")
+            if p.run == "clone":
+                problems.append(f"{where}.fallback: needs run: in-place, with a copy on each machine")
+            if not p.fallback.path.strip():
+                problems.append(f"{where}.fallback.path: must not be empty")
+        if p.deploy is not None and p.deploy.machine not in ("", *(place.machine for place in p.places())):
+            problems.append(f"{where}.deploy.machine: must be the project's machine or its fallback's, "
+                            f"got {p.deploy.machine!r}")
         if p.run == "clone" and p.machine != s.brain.machine:
             problems.append(f"{where}.machine: run: clone must be on the brain's machine {s.brain.machine!r}")
         if p.run == "clone" and not _is_inside(p.path, s.brain.work_dir):

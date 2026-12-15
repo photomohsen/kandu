@@ -27,7 +27,12 @@ projects:
     #   "Bash(/path/to/venv/bin/python /path/to/kandu/kandu/look.py *)"
     # and say so in repo_rules, so the worker knows it may.
     run_local: npm run dev
+    # fallback:                        # optional, with run: in-place: a second machine with a copy. New tasks run there
+    #   machine: laptop                # while `machine` does not answer; a task that started stays where it is
+    #   path: ~/code/website
+    #   test: npm test                 # optional, like setup and secrets_from: only what differs there
     deploy:
+      # machine: server                # optional: always deploy from this one of the two machines
       mode: direct                     # direct | preview
       command: npx wrangler deploy
       live_url: https://www.example.com

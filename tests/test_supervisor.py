@@ -15,8 +15,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from kandu import agents, dashboard, merge, notify, queen, questions, review, split, supervisor, tasks
-from kandu.config import Rules, load_config
+from kandu import agents, clean, dashboard, merge, notify, queen, questions, review, split, supervisor, tasks
+from kandu.config import Deploy, Fallback, Rules, load_config
 from kandu.flights import Flights, task_key
 from kandu.notify import Notifier
 from kandu.github import BoardItem, GitHubError, is_breaking
@@ -4913,6 +4913,112 @@ class FreeFlightCycleTest(Base):
         self.assertEqual(self.sync_and_cycle(), [])
         self.assertIsNotNone(self.store.flight(key))
         self.assertEqual((self.killed, self.sent), ([], []))
+
+
+class FallbackTest(Base):
+    """A project's second machine (`fallback`): new tasks run there while its own machine does not answer."""
+
+    def setUp(self):
+        super().setUp()
+        self.where = []
+
+        def prepare(project, repo, branch, base, cleaned=None, settled=None):
+            self.where.append((project.machine, project.path, project.test))
+            return "/worktree"
+        self.runner.prepare_worktree = prepare
+        self.give(Fallback(machine="server", path="~/second/website", test="npm run test:server"))
+
+    def give(self, fallback, **changes):
+        projects = self.config.projects
+        i = next(i for i, p in enumerate(projects) if p.name == "website")
+        projects[i] = self.website = replace(projects[i], run="in-place", machine="laptop", path="~/first/website",
+                                             fallback=fallback, **changes)
+
+    def start(self):
+        """One cycle whose worker's reply cannot be read, so the task has started and is not done."""
+        self.runner.steps = ["not a reply"] * 6
+        self.cycle()
+
+    def test_a_task_runs_on_the_projects_own_machine_when_it_answers(self):
+        self.github.add(1)
+        self.start()
+        self.assertEqual(set(self.where), {("laptop", "~/first/website", self.website.test)})
+        self.assertEqual([e["machine"] for e in self.events("task_placed")], ["laptop"])
+
+    def test_a_new_task_runs_on_the_fallback_when_it_does_not(self):
+        self.github.add(1)
+        self.runner.down.add("laptop")
+        self.start()
+        self.assertEqual(set(self.where), {("server", "~/second/website", "npm run test:server")})
+        self.assertEqual([e["machine"] for e in self.events("task_placed")], ["server"])
+        self.assertEqual(self.store.read_current()["waiting_for_machine"], [])
+
+    def test_a_task_that_started_stays_on_its_machine(self):
+        self.github.add(1, status="In progress")
+        self.store.record("task_placed", task=KEY, project="website", machine="laptop")
+        self.runner.down.add("laptop")
+        self.assertEqual(self.cycle(), "waiting for a machine")
+        self.assertEqual(self.store.read_current()["waiting_for_machine"], [KEY])
+        self.assertEqual(self.where, [])
+
+    def test_a_task_that_started_on_the_fallback_stays_there_when_the_machine_is_back(self):
+        self.github.add(1, status="In progress")
+        self.store.record("task_placed", task=KEY, project="website", machine="server")
+        self.start()
+        self.assertEqual({machine for machine, _, _ in self.where}, {"server"})
+
+    def test_a_task_whose_worktree_was_never_made_is_not_placed(self):
+        self.github.add(1)
+        self.runner.prepare_worktree = mock.Mock(side_effect=Unreachable("laptop did not answer over SSH"))
+        self.cycle()
+        self.assertEqual(self.events("task_placed"), [])  # the next cycle may take the fallback
+
+    def test_a_project_without_a_fallback_waits_as_before(self):
+        self.give(None)
+        self.github.add(1)
+        self.runner.down.add("laptop")
+        self.assertEqual(self.cycle(), "waiting for a machine")
+
+    def test_an_unsized_task_is_sized_on_the_fallback(self):
+        self.github.on_add = lambda *a: None
+        self.github.add(1, status="Backlog")
+        self.runner.down.add("laptop")
+        asked = []
+        self.runner.prepare_review = lambda project, *a: asked.append(project.machine) or "/review"
+        self.runner.steps = ["not a report"] * 6
+        self.cycle()
+        self.assertEqual(set(asked), {"server"})
+
+    def test_a_deploy_runs_on_its_own_machine_wherever_the_task_ran(self):
+        self.give(self.website.fallback, deploy=Deploy("direct", "./deploy.sh", machine="server"))
+        self.github.add(1, status="In review")
+        sup, ran = self.new_supervisor(), []
+        self.runner.run_command = lambda project, *a, **k: ran.append((project.machine, project.path)) or 0
+        task = next(t for t in sup._board_tasks() if t.key == KEY)
+        for placed in (self.website, self.website.at("server")):
+            task.project = placed
+            sup.workers[task.key] = {}
+            self.assertTrue(sup._deploy(task))
+        self.assertEqual(ran, [("server", "~/second/website")] * 2)
+
+    def test_a_merged_task_is_cleaned_where_it_ran(self):
+        self.store.record("task_placed", task=KEY, project="website", machine="server")
+        self.assertEqual(clean.where(self.store, self.website, KEY).machine, "server")
+        self.assertEqual(clean.where(self.store, self.website, f"{REPO}#2").machine, "laptop")
+
+    def test_the_sweep_looks_on_both_machines(self):
+        seen = []
+        self.runner.kandu_folders = lambda project, repo: seen.append(project.machine) or []
+        clean.Sweeper(replace(self.config, projects=[self.website]), self.store, self.github, self.runner).run()
+        self.assertEqual(seen, ["laptop", "server"])
+
+    def test_at_goes_there_and_back(self):
+        there = self.website.at("server")
+        self.assertEqual((there.machine, there.path, there.test), ("server", "~/second/website", "npm run test:server"))
+        self.assertEqual(there.setup, self.website.setup)  # what the fallback does not name is the project's own
+        back = there.at("laptop")
+        self.assertEqual((back.machine, back.path, back.test, back.setup),
+                         ("laptop", "~/first/website", self.website.test, self.website.setup))
 
 
 if __name__ == "__main__":
