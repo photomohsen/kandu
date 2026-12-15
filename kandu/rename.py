@@ -177,7 +177,7 @@ def _rename(old, new, store, local_dir, now):
         moved = {new if k == old else k: v for k, v in chosen.items() if k != new}  # in its place
         steps.do(lambda: store.write_project_settings(moved), lambda: store.write_project_settings(chosen))
 
-        for request in store.requests():
+        for request in store.orders():  # a closed order keeps its project too
             if request.get("project") == old:
                 steps.do(lambda r=request: store.write_request(r | {"project": new}),
                          lambda r=request: store.write_request(r))

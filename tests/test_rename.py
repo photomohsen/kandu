@@ -40,6 +40,7 @@ class Base(unittest.TestCase):
         self.store.set_project_setting("internal-tool", "split_approval", "user")
         self.store.write_request({"id": "r1", "project": "website", "text": "a dark theme"})
         self.store.write_request({"id": "r2", "project": "internal-tool", "text": "faster"})
+        self.store.write_request({"id": "r3", "project": "website", "text": "a logo", "closed": "2026-11-01T10:00:00+00:00"})
         self.run_finished("website", "acme-org/website#12", self.earlier)
 
     def keep(self, where, text):
@@ -196,6 +197,8 @@ class RenamedTest(Base):
         self.assertEqual(self.store.project_settings(), {"site": {"split_approval": "queen"},
                                                          "internal-tool": {"split_approval": "user"}})
         self.assertEqual({r["id"]: r["project"] for r in self.store.requests()}, {"r1": "site", "r2": "internal-tool"})
+        self.assertEqual({r["id"]: r["project"] for r in self.store.orders()},
+                         {"r1": "site", "r2": "internal-tool", "r3": "site"})
 
     def test_a_project_that_was_not_paused_is_not_paused_after(self):
         self.store.resume_project("website")

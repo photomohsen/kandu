@@ -238,7 +238,15 @@ def pace(limits, week_resets, now=None):
     if start is None:
         return None
     day = min(7, int((now - start) / timedelta(days=1)) + 1)
-    return Pace(day, round(limits.weekly_percent * day / 7), (start + timedelta(days=day)).isoformat(timespec="seconds"))
+    allowed, next_step = round(limits.weekly_percent * day / 7), start + timedelta(days=day)
+    if limits.pace_today_percent is not None and limits.pace_today_until:
+        try:
+            until = datetime.fromisoformat(str(limits.pace_today_until))
+        except ValueError:
+            until = None
+        if until is not None and now < until:  # the owner's own limit, set until this step ends
+            allowed = limits.pace_today_percent
+    return Pace(day, allowed, next_step.isoformat(timespec="seconds"))
 
 
 def _resets(when):

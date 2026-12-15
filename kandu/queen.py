@@ -22,7 +22,8 @@ from datetime import datetime, timedelta
 from .github import BLOCKED_BY, HTML_COMMENT, ISSUE_REFERENCE, blockers_in
 
 # A task that ended asks nothing. The rest can come back, as the queen or the user sends the task on.
-ENDED = ("merged", "replaced", "pr_closed", "issue_closed", "stopped_by_user", "deploy_failed", "live_check_failed")
+ENDED = ("merged", "replaced", "pr_closed", "issue_closed", "stopped_by_user", "deploy_failed", "live_check_failed",
+         "closed_while_waiting")
 RETRYABLE = ("failed", "blocked", "needs_info", "sizing_failed")
 LIMITED = ("retry", "rework", "verify", "new_task", "block_on")  # each one this often per task
 SENT_ON = ("rework", "verify")  # code carries these out when it next drives the task
@@ -225,6 +226,15 @@ def pending_step(events, task):
         if event["type"] == "queen_decided" and event["action"] in SENT_ON:
             return event
     return None
+
+
+def fail_pending_step(store, events, task, project, error):
+    """Closes her pending step on a task whose tries ran out as `failed`, with the error, so no cycle takes it again
+    and her next look reads why. Does nothing when no step is pending."""
+    step = pending_step(events, task)
+    if step is not None:
+        store.record("queen_step_done", task=task, project=project, action=step["action"], decided=step["ts"],
+                     result="failed", summary=error, head_sha=None, run_id=None)
 
 
 def with_blocker(body, repo, key):

@@ -44,6 +44,8 @@ RESUMED = (IN_PROGRESS, IN_REVIEW)
 MERGEABLE = ("approved", "approved_with_notes")
 END_CHECK_MERGES = 2  # This many merges in a project in one cycle earn a check of the whole project.
 LANDING_FAILED = ("deploy_failed", "live_check_failed")
+CLOSED_WHILE_WAITING = "closed_while_waiting"
+WAITING_OUTCOMES = ("blocked", "needs_info", "failed")  # a task stopped on these waits for the user
 READ_ROLES = {"splitter": READ_TOOLS}  # roles that only read and answer; every other task role does the work
 BROKEN_REPLY = (agents.ReplyError, review.ReportError, split.ReportError)
 BASE_MOVED = "Base branch was modified"  # another merge landed first; GitHub asks to try once more
@@ -65,6 +67,16 @@ ROOT = Path(__file__).resolve().parent.parent
 PR_TEST_OUTPUT_LINES = 40  # the tail of the test run a `pr_test_output` section holds
 UNREAD_PR_BODY = ("The worker pushed this branch, but Kandu could not read its last message, so this description "
                   "is Kandu's. The review reads the code.")
+
+
+def resolve_order(base, branch, conflicts):
+    """What a worker does with a merge of the base that Kandu left open: the update round and the queen's rework
+    both send this."""
+    files = ", ".join(f"`{path}`" for path in conflicts)
+    return (f"Kandu began merging `{base}` into your branch and stopped at conflicts in {files}. "
+            "Resolve each conflict so that the changes of both sides stay, `git add` those files, "
+            f"and finish the merge with `git commit`, with the message `Merge {base} into {branch}` and your "
+            "`Kandu-Run:` line. Run the tests and push. Do not start another merge or a rebase.")
 
 
 @dataclass
@@ -412,6 +424,44 @@ class Supervisor:
             task = _task(project, item)
             self._decide(task, "closed_card", "its issue is closed")
             self._move(task, DONE)
+
+    def _end_closed_waiting(self):
+        """A task that stopped and waits for the user ends by itself once its issue is closed in Kandu's copy.
+
+        Its last outcome is `blocked`, `needs_info` or `failed`, and nothing picked it up since. It ends as
+        `closed_while_waiting`, with a decision that says why, so its questions go; its card, if on a board and not
+        in `Done`, moves there. The user is not told and the issue gets no comment. A task whose own PR is open or
+        merged is not ended here: `_record_ends_elsewhere` records its end, or it lands (`_merged_elsewhere`)."""
+        waiting = {}
+        for event in queen.all_events(self.store):
+            if event["type"] == "task_finished":
+                waiting[event["task"]] = event
+            elif event["type"] in ("task_picked", "user_resumed"):
+                waiting.pop(event.get("task"), None)
+        projects = {project.name: project for project in self.config.projects}
+        paused = self.store.paused_projects()
+        cards = {f"{item.repo}#{item.number}": (project, item) for project, item in self._board_items()}
+        for key, finished in waiting.items():
+            project = projects.get(finished["project"])
+            if finished["outcome"] not in WAITING_OUTCOMES or project is None or project.name in paused:
+                continue
+            repo, number = key.rsplit("#", 1)
+            try:
+                if self.github.issue_closure(repo, int(number)) is None:
+                    continue
+                pr = self.github.find_pr(repo, int(number))
+            except GitHubError:
+                continue  # read again on the next cycle
+            if pr is not None and pr["state"] in ("OPEN", "MERGED"):
+                continue
+            if key in cards and cards[key][1].status != DONE:
+                task = _task(*cards[key])
+                self._decide(task, CLOSED_WHILE_WAITING, "its issue was closed while it waited")
+                self._finish(task, DONE, CLOSED_WHILE_WAITING)
+                continue
+            self.store.record("decision", task=key, project=project.name, decision=CLOSED_WHILE_WAITING,
+                              reason="its issue was closed while it waited")
+            self.store.record("task_finished", task=key, project=project.name, outcome=CLOSED_WHILE_WAITING)
 
     def _tell_stuck_cards(self):
         """A `Ready` card whose issue is closed is never driven: the user hears of it once, with why. One whose PR
@@ -1068,23 +1118,14 @@ class Supervisor:
         if pending is not None and task.key in pending["tasks"] and self.store.project_setting(task.project, "watch_main"):
             self.store.record("main_updated", project=task.project.name, repo=task.repo, commit=pending["commit"],
                               task=task.key)  # once: a conflict the round leaves is not tried again for this green
-        base = self._base(task.project, task.repo)
-        run_id = new_run_id(self.now())
-        cwd = self._worktree(task, base)
-        message = f"Merge {base} into {task.branch}\n\nKandu-Run: {run_id}"
-        merged, conflicts = self.runner.merge_base(task.project, task.repo, cwd, task.branch, base, message,
-                                                   kept=lambda note: self._decide(task, "unpushed_kept", note))
+        cwd, base, run_id, merged, conflicts = self._merge_base(task)
         if not conflicts:
             self._pick(task)
             self._phase(task, "update")
-            self.runner.push_branch(task.project, cwd, task.branch)
-            self._decide(task, "base_merged", f"{base} merged into the PR with no conflict, run {run_id}")
-            if self._head_after_push(task, pr) == pr["headRefOid"]:
-                # Nothing new to push, yet GitHub sees a conflict: marked, so this head is not tried again.
-                self.github.comment_pr(task.repo, pr["number"], review.update_comment(pr["headRefOid"]))
+            self._push_clean_merge(task, pr, cwd, base, run_id)
             return True
         conflict = {"n": 0, "blocker": True, "path": "", "line": None,
-                    "body": self._resolve_order(task, base, conflicts)}
+                    "body": f"{resolve_order(base, task.branch, conflicts)} Change nothing else."}
         try:
             reply = self._round(task, pr, "update", [conflict], cwd=cwd, mark=review.update_comment)
         except BaseException:
@@ -1103,18 +1144,24 @@ class Supervisor:
             return False
         return True
 
-    @staticmethod
-    def _resolve_order(task, base, conflicts, then=None):
-        """What a worker does with a merge of `base` Kandu left open at `conflicts`. With `then`, the queen's order,
-        it does that order too, in the same round; without it, it changes nothing else."""
-        files = ", ".join(f"`{path}`" for path in conflicts)
-        order = (f"Kandu began merging `{base}` into your branch and stopped at conflicts in {files}. Resolve each "
-                 "conflict so that the changes of both sides stay, `git add` those files, and finish the merge with "
-                 f"`git commit`, with the message `Merge {base} into {task.branch}` and your `Kandu-Run:` line. Do "
-                 "not start another merge or a rebase.")
-        if then is None:
-            return order + " Run the tests and push. Change nothing else."
-        return order + f" Then, in the same round, do this, run the tests and push:\n\n{then}"
+    def _merge_base(self, task):
+        """Kandu merges the project's base branch into the task's pushed branch, in its worktree.
+        Returns the worktree, the base's name, the merge's run, the base commit merged and the files in conflict."""
+        base = self._base(task.project, task.repo)
+        cwd = self._worktree(task, base)
+        run_id = new_run_id(self.now())
+        message = f"Merge {base} into {task.branch}\n\nKandu-Run: {run_id}"
+        merged, conflicts = self.runner.merge_base(task.project, task.repo, cwd, task.branch, base, message,
+                                                   kept=lambda note: self._decide(task, "unpushed_kept", note))
+        return cwd, base, run_id, merged, conflicts
+
+    def _push_clean_merge(self, task, pr, cwd, base, run_id):
+        """Pushes a merge of the base that stopped at no conflict, with no agent."""
+        self.runner.push_branch(task.project, cwd, task.branch)
+        self._decide(task, "base_merged", f"{base} merged into the PR with no conflict, run {run_id}")
+        if self._head_after_push(task, pr) == pr["headRefOid"]:
+            # Nothing new to push, yet GitHub sees a conflict: marked, so this head is not tried again.
+            self.github.comment_pr(task.repo, pr["number"], review.update_comment(pr["headRefOid"]))
 
     def _update_waits(self, task, pr):
         """A conflicting PR gets no update round while a blocking task is open: it cannot merge before that task,
@@ -1149,14 +1196,14 @@ class Supervisor:
             self._merge_held(task, pr, reasons, None)
         return bool(reasons)
 
-    def _merge_left_markers(self, task, pr, cwd, conflicts):
+    def _merge_left_markers(self, task, pr, cwd, conflicts, by="the update round"):
         """Blocks the task if the pushed branch still holds a conflict marker in a file the merge stopped at."""
         left = self.runner.conflict_markers(task.project, task.repo, cwd, task.branch, conflicts)
         if not left:
             return False
         names = ", ".join(f"`{path}`" for path in left)
-        self.github.comment_pr(task.repo, pr["number"], f"Kandu stopped here: the update round left conflict "
-                                                        f"markers in {names}.")
+        self.github.comment_pr(task.repo, pr["number"], f"Kandu stopped here: {by} left conflict markers in "
+                                                        f"{names}.")
         self._finish(task, BLOCKED, "blocked")
         return True
 
@@ -1168,11 +1215,8 @@ class Supervisor:
 
     def _rework(self, task, pr, step):
         """A fresh worker on the PR's branch does what she asks. The new head is then reviewed as usual.
-
-        A PR that conflicts with its base gets the base merged in first, as an update round would: a worker never
-        runs `git merge`, so her order could not bring the base in, and an update round that already stopped on
-        this head is not run again. A clean merge Kandu pushes; one with conflicts is left open, and the worker
-        resolves it and does her order in the same round. Returns False if the task stopped here."""
+        A PR that conflicts with its base gets the base merged first, as an update round does. Returns False if the
+        task stopped here."""
         if pr is None or pr["state"] != "OPEN":
             self._step_done(task, step, result="no_open_pr")
             return True
@@ -1182,33 +1226,34 @@ class Supervisor:
         self._move(task, IN_PROGRESS)
         self._phase(task, "queen's rework")
         order, cwd, conflicts = step["note"], None, []
-        base = self._base(task.project, task.repo)
-        if pr.get("mergeable") == "CONFLICTING" and not merge.base_waits(pr, base):  # never into another branch
-            cwd = self._worktree(task, base)
-            message = f"Merge {base} into {task.branch}\n\nKandu-Run: {new_run_id(self.now())}"
-            _, conflicts = self.runner.merge_base(task.project, task.repo, cwd, task.branch, base, message,
-                                                  kept=lambda note: self._decide(task, "unpushed_kept", note))
-            if conflicts:
-                order = self._resolve_order(task, base, conflicts, then=order)
+        waits = merge.base_waits(pr, self._base(task.project, task.repo))  # never into another branch
+        if pr.get("mergeable") == "CONFLICTING" and not waits:
+            cwd, base, run_id, _, conflicts = self._merge_base(task)
+            if not conflicts:
+                self._push_clean_merge(task, pr, cwd, base, run_id)
             else:
-                self.runner.push_branch(task.project, cwd, task.branch)
-                self._decide(task, "base_merged", f"{base} merged into the PR with no conflict, before her rework")
+                order = (f"{resolve_order(base, task.branch, conflicts)}\n\n"
+                         f"Once the merge is pushed, do what the queen asks:\n{order}")
         try:
             self._edit_pr_body(task, pr, self._work(task, pr=pr["number"], order=order, cwd=cwd))
         except agents.ReplyError:
             pass  # judged by its commits, as a fix round is
         except BaseException:
             # Even a round cut short may have pushed: markers must not reach a review.
-            if conflicts and self._merge_left_markers(task, pr, cwd, conflicts):
-                self._step_done(task, step, result="markers_left")
+            if conflicts and self._rework_left_markers(task, pr, step, cwd, conflicts):
                 return False
             raise
-        if conflicts and self._merge_left_markers(task, pr, cwd, conflicts):
-            self._step_done(task, step, result="markers_left")
+        if conflicts and self._rework_left_markers(task, pr, step, cwd, conflicts):
             return False
         self._reread(lambda: self.github.refresh_pr(task.repo, pr["number"]))
         after = self.github.pr(task.repo, pr["number"])["headRefOid"]
         self._step_done(task, step, result="pushed" if after != head else "no_commit", head_sha=after)
+        return True
+
+    def _rework_left_markers(self, task, pr, step, cwd, conflicts):
+        if not self._merge_left_markers(task, pr, cwd, conflicts, by="the queen's rework"):
+            return False
+        self._step_done(task, step, result="conflict_markers")
         return True
 
     def _verify(self, task, pr, step):
@@ -2042,6 +2087,7 @@ class Supervisor:
             self._decide(task, "internal_error", details)  # a drop is no try, so it never uses up the last one
             return
         self._decide(task, "failed", details)
+        queen.fail_pending_step(self.store, queen.all_events(self.store), task.key, task.project.name, details)
         try:
             self.github.comment_issue(task.repo, task.number, FAILURE_COMMENT)
             self._finish(task, BLOCKED, "stopped_by_user" if isinstance(error, StoppedByUser) else "failed")
@@ -2692,6 +2738,7 @@ class Supervisor:
                 self._close_groups()
                 self._close_specs()
                 self._close_closed_cards()
+                self._end_closed_waiting()
                 if self.queen_held is None:
                     self._size_backlog()
                 self._watch_main()

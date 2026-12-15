@@ -654,12 +654,31 @@ class ControlTest(Base):
 
     def test_limits_change_in_the_config_and_keep_its_comments(self):
         status, body = self.set_limits("?session=85&week=40")
-        self.assertEqual((status, body), (200, {"limits": {"session": 85, "week": 40}}))
+        self.assertEqual((status, body), (200, {"limits": {"session": 85, "week": 40, "pace": None}}))
         limits = load_config(self.root / "local").settings.claude.limits
         self.assertEqual((limits.session_5h_percent, limits.weekly_percent), (85, 40))
         self.assertIn("# stop when weekly usage", (self.root / "local" / "kandu.yaml").read_text(encoding="utf-8"))
         self.assertEqual(self.get("/api/v1/state")[1]["limits"], {"session": 85, "week": 40, "weekly_pace": False, "pace": None})
         self.assertEqual(self.store.last_event("limits_changed")["week"], 40)
+
+    def test_todays_own_limit_replaces_the_paces_step_until_it_ends(self):
+        self.api.local_dir = self.root / "local"
+        self.assertEqual(self.post("/api/v1/weekly-pace?enabled=true")[0], 200)
+        resets = (datetime.now().astimezone() + timedelta(days=4, hours=1)).isoformat(timespec="seconds")
+        self.store.write_current({"usage": {"session": 1, "week": 40, "week_resets": resets}})
+        status, body = self.set_limits("?session=70&week=90&today=60")
+        self.assertEqual(status, 200)
+        self.assertEqual((body["limits"]["pace"]["allowed"], body["limits"]["pace"]["step"]), (60, 39))
+        self.assertTrue(body["limits"]["pace"]["own"])
+        limits = load_config(self.root / "local").settings.claude.limits
+        self.assertEqual((limits.pace_today_percent, limits.pace_today_until), (60, body["limits"]["pace"]["next_step"]))
+        status, body = self.set_limits("?session=70&week=90&today=")
+        self.assertEqual(status, 200, body)
+        self.assertEqual((status, body["limits"]["pace"]["allowed"], body["limits"]["pace"]["own"]), (200, 39, False))
+        self.assertIsNone(load_config(self.root / "local").settings.claude.limits.pace_today_percent)
+
+    def test_todays_own_limit_needs_the_pace(self):
+        self.assertEqual(self.set_limits("?session=70&week=90&today=60")[0], 400)
 
     def test_a_wrong_limit_changes_nothing(self):
         before = (self.root / "local" / "kandu.yaml").read_text(encoding="utf-8")

@@ -275,8 +275,10 @@ class Runner:
     def prepare_worktree(self, project, repo, branch, base, cleaned=None, settled=None):
         """Returns the worker's worktree on `branch`, reusing it if an earlier run left one.
 
-        A merge, rebase or cherry-pick an earlier run left unfinished there is cancelled first (dropped, with its
-        uncommitted changes, when git refuses to cancel it), and `cleaned` is called with what was cancelled. A reused worktree behind the pushed branch is fast-forwarded; one ahead
+        A merge, rebase or cherry-pick an earlier run left unfinished there is cancelled first, and `cleaned` is
+        called with what was cancelled. One git refuses to cancel, with every commit on GitHub, is dropped and the
+        folder reset to the task's branch, its uncommitted changes lost; if that fails too `RunnerError` names the
+        folder and the operation. A reused worktree behind the pushed branch is fast-forwarded; one ahead
         keeps its commits. One whose branch has drifted from the pushed one is settled, and `settled` is called
         with how (see `_settle`). If the folder holds commits that are not on GitHub beside an unfinished
         operation, or a drift cannot be settled safely, it is left as it is and `LocalWork` is raised.
@@ -371,15 +373,18 @@ class Runner:
             if cleaned is not None:
                 cleaned(f"cancelled a {operation} an earlier run left unfinished in the task's folder")
             return
-        # `--abort` refuses a folder where a file it must reset changed after it was staged, such as a built file
-        # a worker rebuilt after resolving a conflict. Every commit here is on GitHub, so only work that was never
-        # committed or reviewed is lost: the operation is dropped and the folder reset to the task's branch.
-        host.check(["git", operation, "--quit"], cwd=directory)
-        host.check(["git", "checkout", "--force", branch], cwd=directory)
-        host.check(["git", "reset", "--hard"], cwd=directory)
+        # git refused to cancel it, such as a staged file changed again after its conflict was resolved. Every
+        # commit is on GitHub, so only uncommitted changes are dropped: the operation, then the folder's state.
+        for command in (["git", operation, "--quit"], ["git", "checkout", "--force", branch],
+                        ["git", "reset", "--hard", f"refs/heads/{branch}"]):
+            result = host._answered(host.run(command, cwd=directory))
+            if result.returncode != 0:
+                raise RunnerError(f"git refused to cancel the {operation} an earlier run left unfinished in the "
+                                  f"task's folder {directory} on {host.name}, and dropping it failed too at "
+                                  f"`{' '.join(command)}`: {result.stderr.strip()}")
         if cleaned is not None:
-            cleaned(f"dropped a {operation} an earlier run left unfinished in the task's folder, and its uncommitted "
-                    f"changes: git refused to cancel it, and every commit there is on GitHub")
+            cleaned(f"dropped a {operation} an earlier run left unfinished in the task's folder, which git refused to "
+                    f"cancel, and put the folder back on {branch}: its uncommitted changes were dropped")
 
     def merge_base(self, project, repo, directory, branch, base, message, kept=None):
         """Merges `origin/<base>` into the pushed `branch`, in Kandu's code, so no worker runs `git merge`.

@@ -16,6 +16,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -24,7 +25,7 @@ from . import (add, archive, backup, base, bazras, clean, digest, firstrun, flig
 from .config import (DEFAULT_LOCAL_DIR, INSTALL_SETTINGS, NOTIFY_EVENTS, PACE_SETTINGS, PROJECT_FIELDS, PROJECT_MODEL_ROLES, REGISTRY_SETTINGS,
                      RESTART_SETTINGS, RULE_FIELDS, COMMAND_FIELDS, PLACE_FIELDS, install_setting_values, set_install_settings, project_field_values,
                      resume_in_config, set_project_fields, set_first_run, FIRST_RUN_LIMITS,
-                     TECHNICAL_DEBT, ConfigError, Inspect, MODEL, load_config, set_project_model, set_backup, set_clean_merged, set_drop_blockers, set_weekly_pace, set_reference_copy, set_run_tmp, set_inspect, add_to_watch_list, set_limits, set_pace,
+                     TECHNICAL_DEBT, ConfigError, Inspect, MODEL, load_config, set_project_model, set_backup, set_clean_merged, set_drop_blockers, set_weekly_pace, set_pace_today, set_reference_copy, set_run_tmp, set_inspect, add_to_watch_list, set_limits, set_pace,
                      set_notify_events, set_parallel, set_project_values, set_show_requests,
                      set_telegram_buttons)
 from .github import AGENT_LABEL, GitHubError, reachable_owners, task_blockers
@@ -1537,8 +1538,12 @@ class Api:
 
     def _weekly_pace(self):
         """Today's step of the weekly pace, from the week's reset the last cycle read; None when it is off or unknown."""
-        today = pace_now(self.config.settings.claude.limits, (self.store.read_current().get("usage") or {}).get("week_resets"))
-        return today and {"day": today.day, "allowed": today.allowed, "next_step": today.next_step}
+        limits = self.config.settings.claude.limits
+        week_resets = (self.store.read_current().get("usage") or {}).get("week_resets")
+        today = pace_now(limits, week_resets)
+        step = pace_now(replace(limits, pace_today_percent=None), week_resets)
+        return today and {"day": today.day, "allowed": today.allowed, "next_step": today.next_step,
+                          "step": step.allowed, "own": today.allowed != step.allowed}
 
     def change_weekly_pace(self, query):
         """Turns the weekly pace on or off, through the config. The next cycle uses it."""
@@ -1748,7 +1753,31 @@ class Api:
         limits = self.config.settings.claude.limits
         limits.session_5h_percent, limits.weekly_percent = session, week
         self.store.record("limits_changed", session=session, week=week)
-        return {"limits": {"session": session, "week": week}}
+        if "today" in query:
+            self._change_pace_today(query["today"][0])
+        return {"limits": {"session": session, "week": week, "pace": self._weekly_pace()}}
+
+    def _change_pace_today(self, value):
+        """The owner's own limit for the pace's current day, until the day's step ends; empty, or the step's own
+        n/7 value, takes it away."""
+        limits = self.config.settings.claude.limits
+        step = pace_now(replace(limits, pace_today_percent=None),
+                        (self.store.read_current().get("usage") or {}).get("week_resets"))
+        if step is None:
+            raise ApiError(400, "the weekly pace is off or the week's start is not known yet")
+        try:
+            percent = int(value) if value.strip() else None
+        except ValueError:
+            raise ApiError(400, "give today's limit as a whole percent") from None
+        if percent == step.allowed:
+            percent = None
+        try:
+            set_pace_today(percent, step.next_step if percent is not None else None, self.local_dir)
+        except ConfigError as e:
+            raise ApiError(400, e.problems[0]) from None
+        limits.pace_today_percent = percent
+        limits.pace_today_until = step.next_step if percent is not None else None
+        self.store.record("pace_today_changed", percent=percent, until=limits.pace_today_until)
 
     def _parallel(self):
         ordered = sorted(self.config.projects, key=lambda p: p.priority)
@@ -2154,7 +2183,7 @@ ROUTES = [
 ]
 
 # Routes whose empty values count: an empty install setting takes its line out of kandu.yaml.
-KEEPS_BLANK = (Api.change_install_settings,)
+KEEPS_BLANK = (Api.change_install_settings, Api.change_limits)
 
 
 # What `python -m kandu.release` prints (DESIGN §12): the dashboard reads its words, and never imports it.

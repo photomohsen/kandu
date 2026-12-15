@@ -7,7 +7,7 @@ state/
   current.json            what is happening now
   bazras.json             the project Bazras is looking at, only while it looks
   events/2026-10-30.jsonl what happened that day, one JSON event per line
-  requests/<id>.json      what the user asked for, until it is tasks
+  requests/<id>.json      what the user asked for; closed, it stays as an order, with `closed` and no map
   didban/<session>.json   what one Didban session spent and did
   flights/<key>.json      a session opened from the dashboard: its link, with its tmux socket and prompt beside it
   flown/<session>.json    what one free flight, Zanbourdar or Kanduban session spent and did, after it ended
@@ -118,6 +118,7 @@ state/
 | `group_closed` | `task`, `project` |
 | `spec_created` | `task`, `project`: `task` is the spec issue |
 | `spec_named` | `task`, `project`, `spec`: the task was created as part of this spec |
+| `task_ordered` | `task`, `project`, `order`: the task was created for this order, a request by its id |
 | `spec_closed` | `task`, `project`: the last task that names the spec closed, so the spec did too |
 | `deployed` | `task`, `project`, `run_id` |
 | `project_checked` | `project`, `passed`, `detail` |

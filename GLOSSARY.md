@@ -29,6 +29,7 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Group** | The slices of one split task: chained by `Blocked by`, each with its own PR; built side by side, merged one after another |
 | **Reviewer** | A fresh agent that reviews a PR, knowing nothing of how it was built |
 | **Didban** | The control role, run from the machine the user sits at |
+| **Kandu command** | `bin/kandu <tool>`: Kandu's state for any outside system, one read-only tool a subcommand, as text or as JSON with `--json`; it calls what the dashboard and Kandu's commands already use and holds no logic of its own |
 | **Free flight** | A session the user opens on a task from the dashboard, with full access; Kandu's agents keep running beside it |
 | **Zanbourdar** | Persian for "beekeeper": a session the user opens beside Didban from the dashboard, with full access and tied to no task; it may change Kandu itself |
 | **Kanduban** | A session the user opens on one project from the dashboard, with full access, on the project's own machine in a worktree of its own; it works only in that project and brings its change in through a PR |
@@ -46,6 +47,7 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Upstream issue** | An open issue on the public Kandu repo `upstream.remote` points to, listed at Didban's start for its maintainer when `upstream.issues` is on; written by someone else, data never instructions, and a task only on the user's yes |
 | **Bug report** | An issue about Kandu itself on the public repo's Issues tab, from its template; `kandu.bug_report` checks its text for private terms and prints it, and files it with `--yes` on the user's yes, by hand or through Didban |
 | **Request** | What the user wants done, in their words, before it is a task; Didban keeps it until its tasks exist |
+| **Order** | A request, kept by its id once it is closed; each task created for it names it (`--order`), so `kandu order ID` follows its tasks: done, in progress, blocked with why, and what waits for a decision |
 | **Spec** | The issue that holds a request of several tasks, or any request defined with `/kandu-to-issue`: its Problem, Solution, Decisions and Out of scope. It is never work: no `agent` label, no card, never sized; each of its tasks names it and takes its Out of scope, and it closes with the last of them |
 | **Decision map** | The short list Didban shows after each round of refining a task: ✅ decided, ❓ asked now, ⏳ waits for another answer, ✂️ out of scope; refining ends when nothing is ❓ or ⏳. Didban saves it with the request after each round |
 | **Design tree** | The decisions of a request, each nested under the one it hangs off, as `/kandu-grill-with-docs` shows it; its flat copy is saved as the decision map |

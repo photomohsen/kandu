@@ -147,6 +147,14 @@ class ToQueenTest(unittest.TestCase):
         flowers = dispatch(self.api, "GET", "/api/v1/state")[1]["flowers"]
         self.assertEqual(flowers[TASK]["status"]["state"], "stuck")
 
+    def test_her_pending_step_ends_as_failed_with_the_tries(self):
+        self.store.record("queen_decided", task=TASK, project="website", action="rework", note="Rename it.")
+        self.error()
+        self.assertEqual(self.post()[0], 200)
+        done = self.store.last_event("queen_step_done")
+        self.assertEqual((done["task"], done["action"], done["result"]), (TASK, "rework", "failed"))
+        self.assertIn("boom", done["summary"])
+
     def test_a_task_never_sized_stops_as_a_sizing_that_failed(self):
         self.error(sized=False)
         self.assertEqual(self.post()[1]["to"], "Needs info")
