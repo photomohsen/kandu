@@ -2,9 +2,11 @@
 
 The dashboard's own clock sends it at `notify.digest_at`, once a day, read from the same waiting queue the dashboard
 shows (waiting.py). Items are grouped by project, then by kind, and each group carries Kandu's recommended answer in
-fixed words, so ten similar items are one group. A day with nothing waiting gets no digest. The digest also counts
-the messages the daily cap (`notify.max_texts_per_day`) held since the last one. A yes/no item carries its two
-buttons when `notify.telegram.buttons` is on; a press goes through the dashboard's own action (telegram_bot.py).
+fixed words, so ten similar items are one group. A day with nothing waiting gets no digest. While Kandu is stopped, the
+stop is the first line every day, also when nothing else waits, until the user resumes Kandu or keeps it stopped; a
+stop they keep and each paused project are one line in a digest that goes anyway. The digest also counts the messages
+the daily cap (`notify.max_texts_per_day`) held since the last one. A yes/no item carries its two buttons
+when `notify.telegram.buttons` is on; a press goes through the dashboard's own action (telegram_bot.py).
 """
 from datetime import datetime, timedelta
 
@@ -77,18 +79,39 @@ def _group_lines(project, kind, members, words, first_of_project):
     return lines + [f"➡️ {words['digest_do_' + kind]}"]
 
 
+def _holds(items, words, zone):
+    """What the digest says of work that is held: the lines of a stop that waits for an answer, which open it, and the
+    one line of a stop the user keeps and of each paused project, which only ride along."""
+    opening, along = [], []
+    for item in items:
+        if item["kind"] == waiting.PROJECT_PAUSED:
+            along.append(f"• {words['digest_project_paused'].format(project=item['project'])}")
+        elif item["kind"] == waiting.KANDU_STOPPED:
+            since = footer.stamp(datetime.fromisoformat(item["since"]), zone)
+            if item["kept"]:
+                along.append(f"• {words['digest_stop_kept'].format(since=since)}")
+                continue
+            tasks = "—" if item["tasks"] is None else item["tasks"]  # the copy could not be read
+            opening = [f"{MARKS[YOUR_TURN]} {words['digest_kandu_stopped'].format(since=since, tasks=tasks)}",
+                       f"➡️ {words['digest_do_kandu_stopped']}", ""]
+    return opening, along
+
+
 def render(items, held, language, theme=themes.DEFAULT, local_dir=None, link="", machine=None, now=None, zone=""):
-    """The digest's text: how many things wait, each group with its count, tasks and recommended answer, what the cap
-    held, one link, and the footer (footer.py). An agent's or the user's own words show only for a group of one, cut
-    short. When it would pass Telegram's length, the last groups give way to a line that sends the user to the
-    dashboard, so the held count, the link and the footer always stay."""
+    """The digest's text: a stop that waits for an answer, how many things wait, each group with its count, tasks and
+    recommended answer, a kept stop and the paused projects, what the cap held, one link, and the footer (footer.py).
+    An agent's or the user's own words show only for a group of one, cut short. When it would pass Telegram's length,
+    the last groups give way to a line that sends the user to the dashboard, so the rest always stays."""
     words = messages(language, theme, local_dir)
-    head = [f"{MARKS[YOUR_TURN]} {words['digest_title']}", words["digest_count"].format(count=waiting.count(items))]
-    tail = (["", words["digest_held"].format(held=held)] if held else []) + (["", link] if link else [])
+    opening, along = _holds(items, words, zone)
+    head = opening + [f"{MARKS[YOUR_TURN]} {words['digest_title']}",
+                      words["digest_count"].format(count=waiting.count(items))]
+    tail = ((["", *along] if along else []) + (["", words["digest_held"].format(held=held)] if held else [])
+            + (["", link] if link else []))
     end = footer.footer(DIGEST, footer.source(SOURCE), machine or "", now, zone)
     room = footer.TELEGRAM_LIMIT - footer._units(end) - 1
     body, shown = list(head), None
-    for project, kind, members in groups(items):
+    for project, kind, members in groups([item for item in items if item["kind"] in waiting.KINDS]):
         part = _group_lines(project, kind, members, words, project != shown)
         rest = ["", words["digest_on_dashboard"]]
         if footer._units("\n".join(body + part + rest + tail)) > room:
@@ -125,7 +148,7 @@ def tick(store, notify, read_queue, adapter=None, language="en", theme=themes.DE
     day = now.date().isoformat()
     try:
         items, held = read_queue(), held_since_last(store)
-        if not items and not held:
+        if all(waiting.quiet(item) for item in items) and not held:
             store.record("digest_skipped", day=day)
             return "skipped"
         telegram = notify.telegram

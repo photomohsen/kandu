@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import SPLIT_APPROVALS
@@ -108,6 +108,7 @@ EVENT_FIELDS = {
     "notification_failed": ("kind", "key", "reason"),
     "notification_held": ("kind", "key", "message"),  # past `notify.max_texts_per_day`: it waits for the next digest
     "digest_skipped": ("day",),  # nothing waited at the digest's hour, so no digest went that day
+    "stop_kept": ("since",),  # the owner keeps the stop that began then: no digest goes only to show it
     "copy_not_read": ("detail",),
     "cleaned": TASK_FIELDS + ("what", "target"),
     "clean_kept": TASK_FIELDS + ("what", "target", "reason"),
@@ -452,8 +453,30 @@ class StateStore:
                    for kind in TOKEN_KINDS if kind != "cache_read")
 
     def request_stop(self):
+        """Stops Kandu. A stop that already stands keeps its own start, the file's time."""
         self._make_dirs()
-        self.stop_file.touch(mode=0o600)
+        if not self.stop_file.exists():
+            self.stop_file.touch(mode=0o600)
+
+    def stopped_since(self):
+        """When the standing stop began: the time of its file, in UTC. None while Kandu is not stopped."""
+        try:
+            return datetime.fromtimestamp(self.stop_file.stat().st_mtime, timezone.utc)
+        except FileNotFoundError:
+            return None
+
+    def keep_stopped(self):
+        """Records that the owner keeps the standing stop, and leaves it in place. False when there is no stop."""
+        since = self.stopped_since()
+        if since is None:
+            return False
+        if not self.stop_kept(since):
+            self.record("stop_kept", since=since.isoformat())
+        return True
+
+    def stop_kept(self, since):
+        """True when the owner chose to keep the stop that began then: an earlier stop's choice never covers it."""
+        return self.last_event("stop_kept", since=since.isoformat()) is not None
 
     def bees_at_work(self):
         """How many runs are at work now: the tasks a cycle that is awake drives, its queen run, and Bazras."""

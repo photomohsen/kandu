@@ -12,7 +12,7 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Multi-user project** | A project whose board several people share, each with a Kandu of their own (`multi_user`); an install works only the tasks assigned to its own GitHub account |
 | **Waiting queue** | Everything that waits on the user's decision, in one list the dashboard and the daily digest both read; an item leaves it once answered |
 | **Blocking item** | An item of the waiting queue that work cannot go on without: a PR held only by the user's yes, the queen's question, a task stopped for a person. It is told at once |
-| **Daily digest** | One Telegram message a day at `notify.digest_at` with everything else that waits, grouped by project and kind, each group with Kandu's recommended answer; none on a day with nothing waiting |
+| **Daily digest** | One Telegram message a day at `notify.digest_at` with everything else that waits, grouped by project and kind, each group with Kandu's recommended answer; a standing stop is its first line; none on a day with nothing waiting |
 | **Daily cap** | `notify.max_texts_per_day`: the most messages a day besides the digest; past it they are held, and the next digest says how many |
 | **Watched elsewhere** | A project's setting, off by default (`watched_elsewhere`): another system reads Kandu's event log for it, so Kandu sends no chat message about its tasks; every event is still logged |
 | **Project model** | The model one role runs on for one project (`models` in its entry); a role it does not name runs on the global `claude.models`, and the queen's is global only |
@@ -79,6 +79,8 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Blast radius** | What a merge can break if it is wrong |
 | **Cycle** | One wake of the supervisor, from waking to sleep |
 | **Stopping** | Kandu after Stop while runs still finish their step: nothing new starts, and once the last run ends it is stopped |
+| **Standing stop** | A stop that has not been resumed. It makes a daily digest every day until the user presses Resume or Keep stopped; only Resume lifts it |
+| **Keep stopped** | The user's answer to a standing stop: it stays, and is one line in a digest that goes anyway (`stop_kept`) |
 | **Live check** | Seeing the result in the deployed software, not only in tests |
 | **Check** | A read-only run the queen sends to find one thing out about a task; the run is the checker |
 | **Drop ask** | The question to the user to drop one blocker from a task's `Blocked by`, with the reason; only the user's yes on the dashboard takes it out of the issue. The queen asks it, and so does code, once, about a blocker that can never be done: a PR closed without a merge, or a number that is no issue and no PR. Only the queen's own asks are off until the user turns them on |

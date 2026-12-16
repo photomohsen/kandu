@@ -83,6 +83,15 @@ const wake = {handler};
         self.assertIn('const working = s.supervisor === "awake" && !s.stop_requested;', state)
         self.assertIn('$("wakelabel").textContent = t(working ? "stop_queen" : "wake_queen");', state)
 
+    def test_keep_stopped_stands_beside_resume_while_a_stop_stands(self):
+        self.assertRegex(PAGE, r'<button id="resume"[^\n]*</button>\n\s*<button id="keepstopped"[^\n]* hidden>')
+        self.assertIn('$("resume").hidden = $("keepstopped").hidden = !s.stop_requested;', function(PAGE, "refreshState"))
+        handler = PAGE.split('$("keepstopped").onclick = ')[1].split("\n};\n")[0]
+        self.assertIn('await act(e.currentTarget, "/stop/keep")', handler)
+        for language in ("en", "fa"):
+            for key in ("keep_stopped", "hint_keep_stopped", "stop_kept_done"):
+                self.assertTrue(TEXT[language][key])
+
     @unittest.skipUnless(NODE, "needs node to run the page's script")
     def test_a_usage_chip_shows_its_use_its_bar_and_its_limit_after_the_bar(self):
         seen = run_js(js(line(PAGE, "const esc = "), function(PAGE, "schip"),

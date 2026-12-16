@@ -62,6 +62,7 @@ DONE = "Done"
 SENT_BACK_FROM = ("Blocked", "Needs info")  # the columns the user can send a task back to work from
 DONE_KEEP_DAYS = 5  # A finished task stays in the hive this long, so the recent work stays in sight.
 QUEUE_COLUMNS = (DONE, "Backlog", "Ready", "In progress", "In review", "Needs info", "Needs split", "Blocked", TECHNICAL_DEBT)
+WORKED_COLUMNS = ("Ready", "In progress", "In review")  # where Kandu starts or drives a task, so a stop holds it
 TOOL_DETAIL_KEYS = ("file_path", "path", "pattern", "command")
 MAX_DETAIL = 200
 CARD_KEYS = ("title", "url", "status", "labels", "priority", "kind", "size", "deadline", "closed_at", "item_id")
@@ -397,10 +398,12 @@ class Api:
         limits = self.config.settings.claude.limits
         marks = self._open_marks(self._read_log()[0])
         waiting_now = self.waiting(marks)
+        stopped_since = self.store.stopped_since()
         tokens = self._project_tokens()
         return self.store.read_current() | {
             "timer_on": self.timer_on(),
-            "stop_requested": self.store.stop_file.exists(),
+            "stop_requested": stopped_since is not None,
+            "stop_kept": stopped_since is not None and self.store.stop_kept(stopped_since),
             "stopping": self.store.stopping(),  # bees still finishing their step after a stop
             "paused_projects": sorted(self._paused()),
             "paused_in_config": sorted(p.name for p in self.config.projects if p.paused),
@@ -646,7 +649,21 @@ class Api:
             review_questions=[q for q in questions.open_questions(self.store, events) if is_open(q["task"])],
             splits=[s | {"fingerprint": split.fingerprint(s)} for s in split.pending(self.store) if is_open(s["task"])],
             drop_asks=self._drop_asks(), by_hand=by_hand,
-            requests=self.store.requests())
+            requests=self.store.requests(), stop=self._standing_stop(by_repo), paused=self._paused())
+
+    def _standing_stop(self, by_repo):
+        """The stop that stands: since when, whether the owner keeps it, and the open agent tasks Kandu would work on,
+        outside a paused project; None for the tasks when the copy cannot be read. None while Kandu is not stopped."""
+        since = self.store.stopped_since()
+        if since is None:
+            return None
+        active = set(by_repo.values()) - self._paused()
+        try:
+            tasks = [f"{i.repo}#{i.number}" for b in self._boards() for i in self.github.board_items(b)
+                     if i.status in WORKED_COLUMNS and not i.by_hand and not i.closed_at and by_repo.get(i.repo) in active]
+        except GitHubError:
+            tasks = None
+        return {"since": since.isoformat(), "kept": self.store.stop_kept(since), "tasks": tasks}
 
     def digest_tick(self, now=None):
         """The dashboard's own clock: sends the daily digest of the waiting queue at `notify.digest_at` (digest.py).
@@ -1588,6 +1605,12 @@ class Api:
         self.store.request_stop()
         return {"stop_requested": True}
 
+    def keep_stopped(self, query):
+        """The owner's answer to the digest's standing stop: it stays, and no digest goes only to show it."""
+        if not self.store.keep_stopped():
+            raise ApiError(409, "Kandu is not stopped")
+        return {"stop_requested": True, "stop_kept": True}
+
     def resume(self, query):
         self.store.stop_file.unlink(missing_ok=True)
         return {"stop_requested": False}
@@ -2162,6 +2185,7 @@ ROUTES = [
     ("POST", "/drop-blockers/{owner}/{repo}/{number}", Api.drop_blocker),
     ("POST", "/keep-blockers/{owner}/{repo}/{number}", Api.keep_blocker),
     ("POST", "/stop", Api.stop),
+    ("POST", "/stop/keep", Api.keep_stopped),
     ("POST", "/resume", Api.resume),
     ("POST", "/limits", Api.change_limits),
     ("POST", "/parallel", Api.change_parallel),

@@ -1101,6 +1101,7 @@ class ControlTest(Base):
         self.assertEqual(self.post("/api/v1/splits/other/repo/1/approve")[0], 404)
 
     def test_while_stopping_the_state_counts_the_bees_still_at_work_then_none(self):
+        self.github.board_items.return_value = []
         self.store.write_current({"supervisor": "awake", "workers": [{"task": "acme-org/website#1"}], "queen_run": "r-q"})
         self.store.write_bazras({"project": "website"})
         self.assertEqual(self.get("/api/v1/state")[1]["stopping"], 0)  # not stopped

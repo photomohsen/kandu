@@ -1,6 +1,7 @@
 """One waiting-on-you queue (DESIGN §8): blocking items at once, the rest in a daily digest, a daily cap, and yes/no
 buttons that go through the dashboard's own actions."""
 import json
+import os
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -9,9 +10,10 @@ import yaml
 
 from kandu import digest, footer, split, telegram_bot, waiting
 from kandu.config import load_config
-from kandu.github import BoardItem
+from kandu.github import BoardItem, GitHubError
 from kandu.notify import DIGEST, Message, Notifier
-from tests.test_dashboard import Base, REPO, ROOT
+from tests.test_dashboard import Base, REPO, ROOT, TOKEN, dispatch
+from tests.test_notify import FixedClock, mixed_lines
 from tests.test_telegram_bot import BOT_TOKEN, CHAT, BotBase
 
 TASK = f"{REPO}#1"
@@ -285,6 +287,149 @@ class AnsweredTest(QueueBase):
         self.store.write_request({"id": "abc123", "text": "Add a footer", "project": "website",
                                   "map": {"decided": ["Blue"], "asked": [], "later": [], "out": []}})
         self.assertEqual(self.kinds(), [])
+
+
+class StandingStopTest(QueueBase):
+    """A stop is told every day until the owner resumes or keeps it; a paused project only rides along (#202)."""
+    def setUp(self):
+        super().setUp()
+        self.cards = self.cards[:3]
+        self.config.settings.notify.timezone = "UTC"
+        self.clock = type("Clock", (FixedClock,), {})
+        patched = mock.patch("kandu.state.datetime", self.clock)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def post(self, path, token=TOKEN):
+        return dispatch(self.api, "POST", f"/api/v1{path}", token)
+
+    def stop(self, day, hour=20):
+        """An empty stop file, as Kandu has always made it, at that time."""
+        self.store.request_stop()
+        at = datetime(2026, 12, day, hour, tzinfo=timezone.utc).timestamp()
+        os.utime(self.store.stop_file, (at, at))
+
+    def digest_on(self, day):
+        self.clock.at = datetime(2026, 12, day, 12, tzinfo=timezone.utc)
+        return self.api.digest_tick(self.clock.at)
+
+    def first_line(self):
+        return self.adapter.sent[-1].splitlines()[0]
+
+    def test_a_stop_alone_makes_a_digest_every_day_and_no_other_text(self):
+        self.stop(9)
+        self.assertEqual(self.store.stop_file.read_bytes(), b"")
+        for day in (10, 11, 12):
+            self.assertEqual(self.digest_on(day), "sent")
+            self.assertIsNone(self.digest_on(day))  # once a day
+            self.assertEqual(self.first_line(), "🟡 Kandu is stopped since 2026-12-09 20:00 UTC. Tasks that wait: 3")
+        self.assertEqual(len(self.adapter.sent), 3)
+        self.assertTrue(self.store.stop_file.exists())  # only Resume lifts it
+
+    def test_the_tasks_that_wait_are_those_kandu_would_work_on(self):
+        def card(number, column, labels=("agent",), closed_at=""):
+            return BoardItem(REPO, number, "t", "u", column, list(labels), "", closed_at=closed_at)
+        self.cards = [card(1, "Ready"), card(2, "In progress"), card(3, "In review"), card(4, "Backlog"),
+                      card(5, "Done"), card(6, "Ready", labels=()), card(7, "Ready", closed_at="2026-12-01T00:00:00Z"),
+                      card(8, "Blocked"), card(9, "In review")]
+        self.queen_asks(9)  # it waits for the owner's answer, not for the resume
+        self.stop(9)
+        self.digest_on(10)
+        self.assertTrue(self.first_line().endswith("Tasks that wait: 3"))
+        self.store.pause_project("website")  # now they wait for the project's own resume
+        self.digest_on(11)
+        self.assertTrue(self.first_line().endswith("Tasks that wait: 0"))
+
+    def test_an_unreadable_copy_does_not_hide_the_stop(self):
+        self.stop(9)
+        self.github.board_items.side_effect = GitHubError("no copy")
+        self.assertEqual(self.digest_on(10), "sent")
+        self.assertTrue(self.first_line().endswith("Tasks that wait: —"))
+
+    def test_keep_stopped_is_recorded_and_leaves_the_stop(self):
+        self.stop(9)
+        before = self.store.stop_file.stat().st_mtime_ns
+        self.assertFalse(self.get("/api/v1/state")[1]["stop_kept"])
+        self.assertEqual(self.post("/stop/keep", "wrong")[0], 403)
+        self.assertIsNone(self.store.last_event("stop_kept"))
+        self.assertEqual(self.post("/stop/keep"), (200, {"stop_requested": True, "stop_kept": True}))
+        self.assertEqual(self.store.last_event("stop_kept")["since"], "2026-12-09T20:00:00+00:00")
+        self.assertEqual(self.store.stop_file.stat().st_mtime_ns, before)
+        state = self.get("/api/v1/state")[1]
+        self.assertEqual((state["stop_requested"], state["stop_kept"]), (True, True))
+
+    def test_with_no_stop_there_is_nothing_to_keep(self):
+        self.assertEqual(self.post("/stop/keep")[0], 409)
+        self.assertIsNone(self.store.last_event("stop_kept"))
+
+    def test_a_kept_stop_is_one_line_in_a_digest_that_goes_anyway(self):
+        self.stop(9)
+        self.assertEqual(self.digest_on(10), "sent")
+        self.post("/stop/keep")
+        self.assertEqual(self.digest_on(11), "skipped")
+        self.ask_split(1)
+        self.assertEqual(self.digest_on(12), "sent")
+        said = self.adapter.sent[-1]
+        self.assertIn("A split proposal waits for you", said)
+        self.assertIn("Things that wait: 1", said)
+        self.assertEqual([line for line in said.splitlines() if "stopped" in line],
+                         ["• Kandu is still stopped, as you chose. Since: 2026-12-09 20:00 UTC"])
+        self.assertEqual(len(self.adapter.sent), 2)
+
+    def test_a_new_stop_after_a_resume_is_shown_daily_again(self):
+        self.stop(9)
+        self.post("/stop/keep")
+        self.assertEqual(self.digest_on(10), "skipped")
+        self.post("/resume")
+        self.assertEqual(self.digest_on(11), "skipped")
+        self.assertEqual(self.api.waiting(), [])
+        self.stop(11)
+        for day in (12, 13):
+            self.assertEqual(self.digest_on(day), "sent")
+            self.assertIn("since 2026-12-11 20:00 UTC", self.first_line())
+
+    def test_a_second_press_of_stop_keeps_the_first_start(self):
+        self.stop(9)
+        self.post("/stop")
+        self.digest_on(10)
+        self.assertIn("since 2026-12-09 20:00 UTC", self.first_line())
+
+    def test_a_paused_project_is_one_line_and_never_makes_a_digest(self):
+        self.store.pause_project("website")
+        in_config = next(p for p in self.config.projects if p.name != "website")
+        in_config.paused = True
+        self.assertEqual(self.digest_on(10), "skipped")
+        self.ask_split(1)
+        self.assertEqual(self.digest_on(11), "sent")
+        said = self.adapter.sent[-1].splitlines()
+        for name in ("website", in_config.name):
+            self.assertEqual(said.count(f"• Paused project: {name}"), 1)
+        self.assertEqual(len(self.adapter.sent), 1)
+
+    def test_the_waiting_list_names_the_stop_first_and_the_paused_projects(self):
+        self.ask_split(1)
+        self.store.pause_project("website")
+        self.stop(9)
+        answer = self.get("/api/v1/waiting")[1]
+        self.assertEqual([i["kind"] for i in answer["items"]], ["kandu_stopped", "split", "project_paused"])
+        self.assertFalse(any(i["blocking"] for i in answer["items"]))  # none is told at once
+        self.assertEqual(answer["count"], 2)  # the stop waits for an answer, the pause does not
+        self.post("/stop/keep")
+        self.assertEqual(self.get("/api/v1/waiting")[1]["count"], 1)
+
+    def test_persian_lines_keep_english_terms_at_their_end(self):
+        self.config.settings.notify.language = "fa"
+        self.ask_split(1)
+        self.store.pause_project("website")
+        self.stop(9)
+        self.digest_on(10)
+        self.post("/stop/keep")
+        self.digest_on(11)
+        self.assertEqual(len(self.adapter.sent), 2)
+        for said in self.adapter.sent:
+            self.assertIn("2026-12-09 20:00 UTC", said)
+            self.assertNotIn("Kandu is", said)
+            self.assertEqual(mixed_lines(footer.body(said)), [])
 
 
 class SameQueueTest(QueueBase):

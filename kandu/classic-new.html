@@ -216,7 +216,7 @@ dialog::backdrop { background:#0000006b; backdrop-filter:blur(2px); }
 .paused * { animation-play-state:paused !important; }
 /* Calm, this browser's choice: nothing moves, as with reduced motion. */
 [data-calm="on"] *, [data-calm="on"] *::before, [data-calm="on"] *::after { animation:none !important; transition:none !important; }
-#calm[aria-pressed="true"] { box-shadow:inset 0 0 0 2px currentColor; }
+#calm[aria-pressed="true"], #keepstopped[aria-pressed="true"] { box-shadow:inset 0 0 0 2px currentColor; }
 
 .merge-mark { font-weight:500; font-size:13px; }
 .merge-dot.auto { fill:#2f8a4e; color:#2f8a4e; } .merge-dot.waits { fill:#e8590c; color:#e8590c; } .merge-dot.frozen { fill:#3d8fb8; color:#3d8fb8; }
@@ -467,6 +467,7 @@ body.first-run > header.top, body.first-run > main { display:none; }
     <span class="spacer"></span>
     <button id="stop" class="btn danger icon" data-hint="hint_stop" data-t-attr="aria-label" data-t="stop">■</button>
     <button id="resume" class="btn primary icon" data-hint="hint_resume" data-t-attr="aria-label" data-t="resume" hidden>▶</button>
+    <button id="keepstopped" class="btn" data-hint="hint_keep_stopped" data-t="keep_stopped" hidden></button>
     <button id="reload" class="btn plain" data-hint="hint_reload"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16M5.5 8h1.5M11.5 8h1.5M11.5 11.5h1.5M17.5 8h1.5"/></svg><span class="lbl" data-t="read_board"></span></button>
     <button id="wake" class="btn plain" data-mode="wake"><span id="wakelabel" class="lbl" data-t="wake_queen"></span></button>
     <button id="restart" class="btn plain" data-hint="hint_restart"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 4v4.5h4.5"/></svg><span class="lbl" data-t="restart_kandu"></span></button>
@@ -1432,7 +1433,8 @@ async function refreshState() {
   $("wake").title = t(working ? "hint_stop_queen" : "hint_wake");
   $("telegram").hidden = !s.notify;
   $("stop").hidden = s.stop_requested;
-  $("resume").hidden = !s.stop_requested;
+  $("resume").hidden = $("keepstopped").hidden = !s.stop_requested;
+  $("keepstopped").setAttribute("aria-pressed", Boolean(s.stop_kept));
   $("machines").innerHTML = unreachableMachines(s);
   $("machines").hidden = !(s.unreachable_machines || []).length;
   const marked = Object.keys(s.over_limit || {}).sort().join();
@@ -2877,6 +2879,9 @@ $("upgraderead").onclick = async e => {
 };
 $("stop").onclick = e => act(e.currentTarget, "/stop");
 $("resume").onclick = e => act(e.currentTarget, "/resume");
+$("keepstopped").onclick = async e => {
+  if (await act(e.currentTarget, "/stop/keep")) toast(t("stop_kept_done"));
+};
 $("restart").onclick = e => act(e.currentTarget, "/restart");
 $("releasenow").onclick = e => cutRelease(e.currentTarget);
 $("telegram").onclick = openTelegram;

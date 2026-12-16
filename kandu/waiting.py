@@ -23,6 +23,9 @@ BY_HAND = "by_hand"            # a task without the agent label: the user's to d
 REQUEST = "request"            # a request in Didban's intake list whose decision map has open questions
 KINDS = (PR_YES, QUEEN_ASKS, NEEDS_INFO, STOPPED, SPLIT, DROP_ASK, REVIEW_QUESTION, PR_HELD, DECISION, BY_HAND,
          REQUEST)
+# What holds work, named beside what waits and never told at once: each is one line of the digest, not a group.
+KANDU_STOPPED = "kandu_stopped"    # the standing stop of all of Kandu: it waits for Resume or Keep stopped
+PROJECT_PAUSED = "project_paused"  # a project on pause: it asks nothing
 BLOCKING = (PR_YES, QUEEN_ASKS, NEEDS_INFO, STOPPED)
 YES_NO = (SPLIT, DROP_ASK)  # answered by one press of yes or no, through the dashboard's own action
 # Why a stopped task waits for a person, as task_statuses words it. With the queen on, she looks at a task stopped
@@ -54,12 +57,15 @@ def _from_mark(task, mark, queen_on):
 
 
 def queue(marks, project_of, queen_on=False, queen_questions=(), review_questions=(), splits=(), drop_asks=(),
-          by_hand=(), requests=()):
-    """Everything that waits on the user, sorted by project, then kind, then task.
+          by_hand=(), requests=(), stop=None, paused=()):
+    """Everything that waits on the user, sorted by project, then kind, then task, after the standing stop and
+    before the paused projects.
 
     Each input is already the open part: `marks` are the flowers of open tasks (dashboard._open_marks), the
     questions and asks are on open tasks. `project_of(task)` names a task's project. A task the queen asks about
-    is her question, not also a bare decision.
+    is her question, not also a bare decision. `stop` is the standing stop, or None: `since`, whether the owner keeps
+    it (`kept`) and `tasks`, those Kandu would work on, or None when they cannot be read. `paused` names the paused
+    projects.
     """
     items = []
     asked = {q["task"] for q in queen_questions}
@@ -79,10 +85,21 @@ def queue(marks, project_of, queen_on=False, queen_questions=(), review_question
     items += [_item(REQUEST, None, r.get("project"), r["id"], r.get("text"), request=r["id"]) for r in requests
               if (r.get("map") or {}).get("asked")]
     unique = {item["key"]: item for item in items}
-    return sorted(unique.values(), key=lambda i: (i["project"] or "", KINDS.index(i["kind"]), i["task"] or "",
-                                                  i["key"]))
+    found = sorted(unique.values(), key=lambda i: (i["project"] or "", KINDS.index(i["kind"]), i["task"] or "",
+                                                   i["key"]))
+    if stop is not None:
+        answers = {item["task"] for item in found}  # these wait for the user's answer, not for the resume
+        tasks = None if stop["tasks"] is None else len(set(stop["tasks"]) - answers)
+        found.insert(0, _item(KANDU_STOPPED, None, None, stop["since"], since=stop["since"], kept=stop["kept"],
+                              tasks=tasks))
+    return found + [_item(PROJECT_PAUSED, None, name, name) for name in sorted(paused)]
+
+
+def quiet(item):
+    """True for an item that asks nothing: a paused project, or a stop the owner keeps. It never makes a digest."""
+    return item["kind"] == PROJECT_PAUSED or (item["kind"] == KANDU_STOPPED and item["kept"])
 
 
 def count(items):
-    """How many tasks and requests wait for the user: a task with several items counts once."""
-    return len({item["task"] or item["key"] for item in items})
+    """How many things wait for the user: a task with several items counts once, and a quiet item not at all."""
+    return len({item["task"] or item["key"] for item in items if not quiet(item)})

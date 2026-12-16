@@ -214,7 +214,7 @@ Your approval holds for one commit. If a new commit lands, the review and your y
 - **Something urgent:** tell Didban "this goes next". It sets `High`, and the queen starts it before any other waiting task in that project.
 - **An idea for later:** tell Didban to park it. It goes to `Technical debt`, which no agent reads, and grows as a weed in the meadow so the column stays small.
 - **Pause a project:** the switch on its patch in the meadow, or "pause this project for a week" in Didban. Nothing touches it until you resume it.
-- **Stop everything:** **Stop** on the dashboard. The running step finishes, nothing after it starts. **Resume** continues.
+- **Stop everything:** **Stop** on the dashboard. The running step finishes, nothing after it starts. **Resume** continues, and nothing else does. While Kandu is stopped, the daily digest opens with it every day: since when, and how many tasks wait. If you mean it to stay stopped, press **Keep stopped** beside Resume: it is then one line in a digest that goes anyway. A paused project is such a line too.
 - **Change the limits:** **change** beside the usage bars. The next cycle uses the new values.
 - **Change anything else:** `/kandu-config`, by conversation.
 - **Take the wheel yourself:** **Open a free flight** on any task. It opens a Claude Code session on the brain with full access, told where the task's worktree and logs are. The hive keeps running beside it.
