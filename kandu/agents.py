@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import reference, sizing
 from .config import BOARD_FIELDS, DEFAULT_LOCAL_DIR
-from .review import CODE_FENCE
+from .review import CODE_FENCE, Contradiction
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 # The one command an agent runs to read an issue or a PR: it prints it from Kandu's copy (DESIGN §3), from any folder.
@@ -81,7 +81,12 @@ class ReplyError(Exception):
 
 
 def reask_prompt(error):
-    """Goes to the same session: the work is done, only its last message could not be read."""
+    """Goes to the same session: the work is done, only its last message could not be read or contradicts itself."""
+    if isinstance(error, Contradiction):
+        return (f"Your last message contradicts itself: {error}. Do not redo the review. The verdict is yours: name "
+                "the blocker, or correct the criterion's result, whichever is true. A blocker counts only when its "
+                "`criterion` is the number of a criterion that is not met, or its `path` is a file of this PR. "
+                "Reply now with only the whole JSON object that your instructions ask for.")
     return (f"Kandu could not read your last message: {error}. Do not redo or change any work. "
             "Reply now with only the JSON object that the \"Last message\" part of your instructions asks for.")
 

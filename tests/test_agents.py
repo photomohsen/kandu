@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kandu import agents
+from kandu import agents, review
 from kandu.config import Deploy, Project, Rules, Setup
 
 GH_READS = ("gh issue view", "gh pr view", "gh pr diff")
@@ -406,6 +406,12 @@ class WorkerReplyAfterSummaryTest(unittest.TestCase):
         prompt = agents.reask_prompt(agents.ReplyError("worker reply is not JSON"))
         self.assertIn("worker reply is not JSON", prompt)
         self.assertIn("Do not redo", prompt)
+
+    def test_the_reask_of_a_contradicting_review_leaves_the_verdict_to_the_reviewer(self):
+        prompt = agents.reask_prompt(review.Contradiction("a criterion is not met, but no blocker says so"))
+        for part in ("a criterion is not met, but no blocker says so", "Do not redo", "The verdict is yours",
+                     "name the blocker", "correct the criterion's result"):
+            self.assertIn(part, prompt)
 
     def test_text_with_no_json_line_is_still_refused(self):
         with self.assertRaises(agents.ReplyError):

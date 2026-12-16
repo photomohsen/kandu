@@ -2722,6 +2722,62 @@ class FirstRunTest(Base):
         self.assertEqual(self.runner.runs[2].schema, review.REPORT_SCHEMA)
         self.assertEqual(len(self.events("review_finished")), 1)
 
+    def contradicting(self, findings=()):
+        """A reviewer's reply that says a criterion is not met. With no blocker in `findings`, it contradicts itself."""
+        text = json.dumps(json.loads(report(SHA1, findings)) | {"criteria": [{"criterion": "c", "result": "not_met"}]})
+        return AgentResult(text=text, models={}, duration_ms=1, is_error=False, session_id="s-3")
+
+    def test_a_review_that_contradicts_itself_is_asked_again_in_the_same_session(self):
+        self.runner.steps = [self.worker_makes_pr(), self.contradicting(), report(SHA1)]
+        self.cycle()
+        first, again = self.runner.runs[1:]
+        self.assertEqual((again.resume, again.cwd, again.schema), ("s-3", first.cwd, review.REPORT_SCHEMA))
+        self.assertIn("a criterion is not met, but no blocker says so", again.prompt)
+        self.assertEqual([e["criteria_met"] for e in self.events("review_finished")], [True])
+        self.assertEqual(len(self.decisions("reply_reasked")), 1)
+        self.assertEqual(self.decisions("internal_error"), [])
+        self.assertEqual(self.github.status(1), "In review")
+
+    def test_a_corrected_review_may_keep_the_criterion_unmet_and_name_the_blocker(self):
+        self.runner.steps = [self.worker_makes_pr(), self.contradicting(), self.contradicting([BLOCKER]), GAVE_UP]
+        self.cycle()
+        finished = self.events("review_finished")
+        self.assertEqual([(e["criteria_met"], e["blockers"]) for e in finished], [(False, 1)])
+        self.assertEqual(len(self.decisions("reply_reasked")), 1)
+        self.assertEqual(self.decisions("internal_error"), [])
+
+    def test_a_blocker_outside_the_pr_does_not_settle_the_contradiction(self):
+        outside = BLOCKER | {"path": "not-in-this-pr.py"}
+        self.runner.steps = [self.worker_makes_pr(), self.contradicting([outside]), self.contradicting([BLOCKER]),
+                             GAVE_UP]
+        self.cycle()
+        self.assertEqual(len(self.decisions("reply_reasked")), 1)
+        self.assertEqual([e["blockers"] for e in self.events("review_finished")], [1])
+        self.assertEqual(self.decisions("findings_dropped"), [])  # the first reply's, which does not count
+
+    def test_a_review_that_contradicts_itself_twice_is_not_asked_a_third_time(self):
+        self.runner.steps = [self.worker_makes_pr(), self.contradicting(), self.contradicting(), report(SHA1)]
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), 3)
+        self.assertEqual(len(self.decisions("reply_reasked")), 1)
+        self.assertEqual(len(self.decisions("internal_error")), 1)
+        self.assertIn("no blocker says so", self.decisions("internal_error")[0]["reason"])
+        self.assertEqual(self.events("review_finished"), [])  # code makes up no verdict
+        self.assertEqual(self.github.prs[(REPO, 1)]["comments"], [])
+
+    def test_a_review_with_the_wrong_number_of_criteria_results_is_asked_again(self):
+        self.github.items[0].body = "## Acceptance criteria\n- [ ] It stops\n- [ ] It says why\n"
+        both = [{"criterion": "It stops", "result": "met"}, {"criterion": "It says why", "result": "met"}]
+        one = AgentResult(text=report(SHA1), models={}, duration_ms=1, is_error=False, session_id="s-4")
+        self.runner.steps = [self.worker_makes_pr(), one, json.dumps(json.loads(report(SHA1)) | {"criteria": both})]
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), 3)
+        self.assertEqual(self.runner.runs[2].resume, "s-4")
+        self.assertIn("every acceptance criterion of the issue needs exactly one result", self.runner.runs[2].prompt)
+        self.assertEqual(len(self.decisions("reply_reasked")), 1)
+        self.assertEqual([e["criteria_met"] for e in self.events("review_finished")], [True])
+        self.assertEqual(self.decisions("internal_error"), [])
+
     def test_a_claimed_pr_that_does_not_exist_is_blocked(self):
         self.runner.steps = [PR_OPENED]
         self.cycle()

@@ -960,7 +960,9 @@ class Supervisor:
         def read(text):
             report = review.parse_report(text)
             stale[:] = review.validate_report(report, to_fix, second=bool(to_fix))
-            return report
+            dropped = (review.carry_over(report, reviews[-1], to_fix) if to_fix else
+                       review.hold_to_scope(report, criteria, [f["path"] for f in pr["files"]]))
+            return report, dropped
         with self._reference(task) as (folder, copied):
             if to_fix:
                 prompt = agents.second_review_prompt(task.repo, task.number, pr["number"], head, language, to_fix,
@@ -977,9 +979,7 @@ class Supervisor:
             tools = agents.reviewer_tools(task.project, self._rules("reviewer"), self._remote(task.project), folder)
             result = self._agent(task, "reviewer", cwd, prompt, tools, run_id, schema=review.REPORT_SCHEMA)
             try:
-                report = self._reply(task, "reviewer", cwd, tools, result, read, schema=review.REPORT_SCHEMA)
-                dropped = (review.carry_over(report, reviews[-1], to_fix) if to_fix else
-                           review.hold_to_scope(report, criteria, [f["path"] for f in pr["files"]]))
+                report, dropped = self._reply(task, "reviewer", cwd, tools, result, read, schema=review.REPORT_SCHEMA)
             except review.ReportError as e:
                 raise KanduTrouble(f"reviewer run {run_id}: {e}") from e
         if report["head_sha"] != head:
