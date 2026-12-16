@@ -1193,7 +1193,7 @@ class Supervisor:
         """Pushes a merge of the base that stopped at no conflict, with no agent."""
         self.runner.push_branch(task.project, cwd, task.branch)
         self._decide(task, "base_merged", f"{base} merged into the PR with no conflict, run {run_id}")
-        if self._head_after_push(task, pr) == pr["headRefOid"]:
+        if self._head_after_push(task, pr) == pr["headRefOid"] and pr.get("mergeable") == "CONFLICTING":
             # Nothing new to push, yet GitHub sees a conflict: marked, so this head is not tried again.
             self.github.comment_pr(task.repo, pr["number"], review.update_comment(pr["headRefOid"]))
 
@@ -1249,8 +1249,8 @@ class Supervisor:
 
     def _rework(self, task, pr, step):
         """A fresh worker on the PR's branch does what she asks. The new head is then reviewed as usual.
-        A PR that conflicts with its base gets the base merged first, as an update round does. Returns False if the
-        task stopped here."""
+        A PR that conflicts with its base, or whose order says `bring_base`, gets the base merged first, as an update
+        round does: no worker may run `git merge`. Returns False if the task stopped here."""
         if pr is None or pr["state"] != "OPEN":
             self._step_done(task, step, result="no_open_pr")
             return True
@@ -1261,10 +1261,11 @@ class Supervisor:
         self._phase(task, "queen's rework")
         order, cwd, conflicts = step["note"], None, []
         waits = merge.base_waits(pr, self._base(task.project, task.repo))  # never into another branch
-        if pr.get("mergeable") == "CONFLICTING" and not waits:
+        if (pr.get("mergeable") == "CONFLICTING" or step.get("bring_base")) and not waits:
             cwd, base, run_id, _, conflicts = self._merge_base(task)
             if not conflicts:
                 self._push_clean_merge(task, pr, cwd, base, run_id)
+                order = f"Kandu has already merged `{base}` into this branch and pushed it: merge nothing.\n\n{order}"
             else:
                 order = (f"{resolve_order(base, task.branch, conflicts)}\n\n"
                          f"Once the merge is pushed, do what the queen asks:\n{order}")
@@ -2400,7 +2401,9 @@ class Supervisor:
                     refused.append(f"approve of {task}: {why}")
                     self._approve_refused(project, item, task, decision["head_sha"], why, events)
                     continue
-            events.append(self.store.record("queen_decided", task=task, project=project.name, action=action, note=note))
+            ordered = {"bring_base": True} if action == "rework" and decision.get("bring_base") is True else {}
+            events.append(self.store.record("queen_decided", task=task, project=project.name, action=action, note=note,
+                                            **ordered))
         return refused, released
 
     def _why_not_while_retrying(self, events, task, decision):

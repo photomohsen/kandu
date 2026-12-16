@@ -37,7 +37,7 @@ QUEEN_SCHEMA = {
             "type": "object", "required": ["task", "action", "note"], "additionalProperties": False, "properties": {
                 "task": {"type": "string"}, "action": {"enum": list(QUEEN_ACTIONS)}, "note": {"type": "string"},
                 "finding": {"type": "integer"}, "head_sha": {"type": "string"}, "on": {"type": "string"},
-                "blocks": {"type": "boolean"}, "proposal": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"},
+                "blocks": {"type": "boolean"}, "bring_base": {"type": "boolean"}, "proposal": {"type": "string"}, "title": {"type": "string"}, "body": {"type": "string"},
                 **{name.lower(): {"enum": list(values)} for name, values in BOARD_FIELDS.items()}}}},
     },
     "required": ["brief", "decisions"],

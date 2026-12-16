@@ -210,7 +210,7 @@ def steps_on(events, tasks):
     def step(e):
         if e["type"] == "queen_refused":
             return {"action": e["action"], "head_sha": e["head_sha"], "refused": e["reason"]}
-        return {"action": e["action"], "note": e["note"]}
+        return {"action": e["action"], "note": e["note"], **({"bring_base": True} if e.get("bring_base") else {})}
     return {task: [step(e) for e in _since_loop_stop(events, task) if e.get("task") == task and (
                    e["type"] == "queen_refused" or e["type"] == "queen_decided" and e["action"] in LIMITED)]
             for task in tasks}

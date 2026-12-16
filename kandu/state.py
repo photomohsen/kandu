@@ -143,6 +143,8 @@ EVENT_FIELDS = {
     "upstream_task_created": TASK_FIELDS + ("url", "behind"),
     "upgrade_read": ("version",),  # the user marked the upgrade notice as read, up to this version
 }
+# Fields an event holds only when they say something; readers use `.get`.
+OPTIONAL_FIELDS = {"queen_decided": ("bring_base",)}
 # Each setting a project may have in the dashboard's settings section, with its values. One there wins over the registry.
 PROJECT_SETTINGS = {"split_approval": SPLIT_APPROVALS, "queen_answers_one_way": (True, False),
                     "watch_main": (True, False)}
@@ -227,7 +229,7 @@ class StateStore:
         if event_type not in EVENT_FIELDS:
             raise StateError(f"unknown event type: {event_type!r}")
         expected = set(EVENT_FIELDS[event_type])
-        if set(fields) != expected:
+        if set(fields) - set(OPTIONAL_FIELDS.get(event_type, ())) != expected:
             raise StateError(f"{event_type}: fields must be {sorted(expected)}, got {sorted(fields)}")
         if fields.get("role") not in NO_TASK_ROLES and None in (fields.get(name, "") for name in TASK_FIELDS):
             raise StateError(f"{event_type}: only a supervisor or queen run may have no task")

@@ -39,7 +39,7 @@ state/
 |---|---|
 | `supervisor_woke` | none |
 | `supervisor_slept` | `reason`, `next_wake` |
-| `queen_decided` | `task`, `project`, `action`, `note` |
+| `queen_decided` | `task`, `project`, `action`, `note`; `bring_base: true` only on a `rework` that orders the base merged in first |
 | `notes_sized` | `task`, `project`, `run_id`, `head_sha`, `notes` |
 | `debt_reported` | `task`, `project`, `finding`, `title`, `body`, `size`, `reason` |
 | `debt_parked` | `task`, `project`, `finding`, `url`, `note` |

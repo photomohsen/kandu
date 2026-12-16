@@ -437,6 +437,29 @@ class QueenStepsTest(Base):
         self.assertNotIn("stopped at conflicts", self.runner.runs[1].prompt)
         self.assertNotIn("base_merged", [e["decision"] for e in self.events("decision")])
 
+    def test_a_rework_that_orders_the_base_gets_it_merged_and_pushed_before_the_worker(self):
+        self.github.open_pr(REPO, 1, SHA1)
+        self.sup._carry_out([self.step("rework", note="Run the full suite.", bring_base=True)], [])
+        self.assertIs(self.events("queen_decided")[0]["bring_base"], True)
+        self.runner.on_push = lambda: self.github.prs[(REPO, 1)].update(headRefOid=SHA2)
+        self.runner.steps = [self.reply_none(), lambda: '{"status": "pushed"}', report(SHA2), self.reply_none()]
+        self.cycle()
+        self.assertEqual(self.runner.steps, [])
+        self.assertEqual(self.runner.merged, [("/worktree", "main")])
+        worker = self.runner.runs[1]
+        self.assertIn("already merged `main` into this branch", worker.prompt)
+        self.assertIn("Run the full suite.", worker.prompt)
+        done = self.events("queen_step_done")[0]  # the merge alone is a new head, though the worker pushed nothing
+        self.assertEqual((done["result"], done["head_sha"]), ("pushed", SHA2))
+
+    def test_ordering_a_base_the_branch_already_holds_leaves_no_tried_mark(self):
+        self.github.open_pr(REPO, 1, SHA1)
+        self.sup._carry_out([self.step("rework", bring_base=True)], [])
+        self.runner.steps = [self.reply_none(), self.worker_pushes(SHA2), report(SHA2), self.reply_none()]
+        self.cycle()
+        self.assertEqual(self.runner.merged, [("/worktree", "main")])
+        self.assertFalse(review.update_tried(self.github.prs[(REPO, 1)], ACCOUNT, SHA1))  # a later conflict is updated
+
     def conflicting_rework(self):
         pr = self.github.open_pr(REPO, 1, SHA1)
         pr["mergeable"] = "CONFLICTING"
