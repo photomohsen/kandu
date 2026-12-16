@@ -4444,7 +4444,7 @@ class MergedInAnyColumnTest(Base):
                 self.cycle()
                 self.assertEqual(self.runner.commands, [])
                 self.assertNotIn("merged", [e["outcome"] for e in self.events("task_finished")])
-                if column == "Ready":  # a closed card with no open or merged PR goes to Done, landing nothing
+                if column in ("Ready", "Blocked"):  # a closed card with no open or merged PR goes to Done, landing nothing
                     self.assertEqual(self.github.status(1), "Done")
                 else:
                     self.assertNotEqual(self.github.status(1), "Done")
@@ -4624,6 +4624,47 @@ class ClosedCardTest(Base):
         self.assertEqual(self.events("task_finished")[-1]["outcome"], "merged")
         self.assertEqual(self.decisions("closed_card"), [])
 
+    def test_a_closed_card_goes_to_done_from_every_column_nobody_works_in(self):
+        for column in ("Blocked", "Needs info", "Technical debt", ""):
+            with self.subTest(column):
+                self.setUp()
+                self.closed(column)
+                self.cycle()
+                self.assertEqual(self.github.status(1), "Done")
+                self.assertEqual(self.runner.runs, [])
+                self.assertEqual([m for m in self.sent if KEY in m], [])
+
+    def test_a_closed_card_of_a_paused_project_goes_to_done_and_nothing_starts(self):
+        self.store.pause_project("website")
+        self.closed("In review")
+        self.github.add(2, "Ready")
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Done")
+        self.assertEqual(self.github.status(2), "Ready")
+        self.assertEqual((self.runner.runs, self.runner.commands), ([], []))
+
+    def test_a_merged_card_of_a_paused_project_waits_to_land(self):
+        self.store.pause_project("website")
+        self.closed("In review")
+        self.github.open_pr(REPO, 1, SHA1, state="MERGED")
+        self.cycle()
+        self.assertEqual(self.github.status(1), "In review")
+        self.assertEqual(self.runner.commands, [])
+
+    def test_a_closed_card_with_an_open_pr_stays(self):
+        self.store.pause_project("website")
+        self.closed("Blocked")
+        self.github.open_pr(REPO, 1, SHA1)
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Blocked")
+
+    def test_a_closed_by_hand_card_goes_to_done_and_an_open_one_stays(self):
+        self.github.add(1, "Backlog", labels=("by-hand",))
+        self.github.add(2, "Backlog", labels=("by-hand",))
+        self.github.open_issues.discard((REPO, 1))
+        self.cycle()
+        self.assertEqual((self.github.status(1), self.github.status(2)), ("Done", "Backlog"))
+
 
 class ClosedWhileWaitingTest(Base):
     """A task stopped for the user ends by itself once its issue is closed in the copy, and its questions go."""
@@ -4746,14 +4787,13 @@ class ClosedWhileWaitingTest(Base):
         self.assertEqual(self.ended(), [])
         self.assertEqual(self.decisions("closed_while_waiting"), [])
 
-    def test_a_paused_projects_task_is_left_as_it_is(self):
+    def test_a_paused_projects_task_ends_too_and_nothing_runs(self):
         self.waiting("blocked")
         self.store.pause_project("website")
         self.close_issue()
         self.cycle()
-        self.assertEqual(self.ended(), [])
-        self.assertEqual(self.github.status(1), "Blocked")
-        self.assertEqual([q["task"] for q in questions.open_questions(self.store)], [KEY])
+        self.assert_ended_quietly()
+        self.assertEqual((self.runner.runs, self.runner.commands), ([], []))
 
     def test_a_task_already_ended_is_not_ended_again(self):
         self.github.add(1, "Blocked")
@@ -4762,7 +4802,7 @@ class ClosedWhileWaitingTest(Base):
         self.cycle()
         self.assertEqual(self.ended(), [])
         self.assertEqual(self.decisions("closed_while_waiting"), [])
-        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertEqual(self.github.status(1), "Done")  # only its card moves (`closed_card`)
 
 
 class IssueClosedTest(Base):
