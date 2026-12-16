@@ -203,6 +203,8 @@ Kandu asks instead of guessing. You hear about these on Telegram, if you set it 
 | An open question | The review met something the task never settled | Didban opens with it; your answer is saved in the project's memory |
 | `Blocked` | The queen could not move it, or a deploy or live check failed | Read why in the task's dialog, then decide in Didban |
 
+When the queen asks you about a task, you get one text, however long the question stands; the daily digest lists her newest question while it waits. She can text you about that task again only after you approve it, answer a question on it or send it back to work, on the same day too.
+
 Your approval holds for one commit. If a new commit lands, the review and your yes start over.
 
 ## 11. Day to day

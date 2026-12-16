@@ -77,7 +77,7 @@ state/
 | `task_held` | `task`, `project`, `areas`, `reason` |
 | `hold_released` | `task`, `project` |
 | `question_answered` | `task`, `project`, `head_sha`, `question`, `answer` |
-| `notification_sent` | `kind`, `key` |
+| `notification_sent` | `kind`, `key`, `text`. The queen's question on a task has the key `queen_asks:<task>`; it is sent again only after a `user_approved`, `question_answered` or `user_resumed` of that task |
 | `notification_failed` | `kind`, `key`, `reason` |
 | `notification_held` | `kind`, `key`, `message`: the day's `notify.max_texts_per_day` was reached, so this message was not sent; the next digest counts it (`message` names the message, never its words) |
 | `digest_skipped` | `day`: nothing waited for the user at `notify.digest_at`, so no digest went that day. A digest that went is a `notification_sent` of kind `digest`, key `digest:<day>` |

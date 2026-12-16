@@ -44,6 +44,10 @@ STUCK_OUTCOMES = {"blocked": "blocked", "needs_info": "needs_info", "pr_closed":
 # With the queen on she sees these first and stops the task herself when nothing can be done.
 QUEENS_OUTCOMES = ("failed", "sizing_failed", "blocked", "needs_info", "pr_closed")
 READY_FOR_USER = ("approved", "approved_with_notes")
+# The owner's approval, answer and send-back: only these allow a new text for the queen's question on a task. A cycle
+# that picks the task up and a step of the queen do not, so not `queen.USER_ACTED`, which holds the pick too.
+OWNER_ACTS = ("user_approved", "question_answered", "user_resumed")
+QUEEN_ASKS_KEY = "queen_asks:"
 # The first line of every message says how soon the user must act, so a glance sorts them. Red is only for work
 # that stopped; a question, or a hitch that passes by itself, is never red. The icons are a fixed set, each with one
 # meaning, so news that asks nothing of the user carries none.
@@ -191,9 +195,8 @@ def message_for(event, queen=False):
         return Message("task_done", "blocker_rewritten", values={
             "task": event["task"], "project": event.get("project"), "old": event["old"], "new": event["new"]})
     if kind == "queen_decided" and event["action"] == "ask_user":
-        # Once a day per task: each look while the task still waits asks again, in new words.
-        key = f"queen_asks:ask_user:{event['task']}:{event['ts'][:10]}"
-        return Message("needs_decision", "queen_asks", key, values={
+        # Once per task until the owner acts on it: each look while it still waits asks again, in new words.
+        return Message("needs_decision", "queen_asks", f"{QUEEN_ASKS_KEY}{event['task']}", True, values={
             "task": event["task"], "project": event.get("project"), "note": event.get("note")}, wait=waits.decision())
     if kind == "blocker_drop_asked":  # her ask names the blocker, so the text can carry Drop and Keep
         key = f"drop_asked:{event['task']}:{event['blocker']}:{event['ts'][:10]}"
@@ -357,6 +360,8 @@ def _cleared(message, event):
         return now is None or now.key != message.key
     if message.key.startswith("upstream:") and event["type"] == "upstream_checked":
         return not event["behind"]
+    if message.key.startswith(QUEEN_ASKS_KEY) and event["type"] in OWNER_ACTS and event["task"] == message.values["task"]:
+        return True
     return None
 
 

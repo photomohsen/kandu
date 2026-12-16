@@ -2,7 +2,7 @@
 buttons that go through the dashboard's own actions."""
 import json
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import yaml
@@ -256,6 +256,27 @@ class AnsweredTest(QueueBase):
         for _ in range(3):
             self.queen_asks(1, "Which way?")
         self.assertEqual(len(self.adapter.sent), 1)
+
+    def test_the_digest_lists_the_newest_question_while_it_stands(self):
+        class Clock(datetime):
+            at = None
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.at
+        with mock.patch("kandu.state.datetime", Clock):
+            for day, note in ((10, "Which way?"), (11, "Left or right?")):
+                Clock.at = datetime(2026, 12, day, 7, tzinfo=timezone.utc)
+                self.queen_asks(1, note)
+            self.assertEqual(len(self.adapter.sent), 1)  # asked again with no act of the owner: no second text
+            for day in (11, 12):
+                Clock.at = datetime(2026, 12, day, 9, tzinfo=timezone.utc)
+                self.assertEqual(self.api.digest_tick(Clock.at), "sent")
+                self.assertIn("Left or right?", self.adapter.sent[-1])
+                self.assertNotIn("Which way?", self.adapter.sent[-1])
+            self.store.record("user_resumed", task=TASK, project="website", to="Ready")
+            Clock.at = datetime(2026, 12, 13, 9, tzinfo=timezone.utc)
+            self.assertEqual(self.api.digest_tick(Clock.at), "skipped")
 
     def test_a_request_with_open_questions_waits_and_leaves_once_answered(self):
         self.store.write_request({"id": "abc123", "text": "Add a footer", "project": "website",

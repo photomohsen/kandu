@@ -92,15 +92,9 @@ class WhatIsImportantTest(unittest.TestCase):
         self.assertEqual(self.kind_of("queen_decided", action="ask_user", note="?", **ON_TASK), "needs_decision")
         self.assertIsNone(self.kind_of("queen_decided", action="release", note="", **ON_TASK))
 
-    def test_the_queen_asks_about_one_task_once_a_day(self):
-        def asked(ts, action="ask_user", task=TASK):
-            event = {"type": "queen_decided", "action": action, "note": "?", "ts": ts, "task": task, "project": "site"}
-            return message_for(event).key
-        self.assertEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-10T00:41:09+01:00"))
-        self.assertNotEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-11T00:37:54+01:00"))
-        self.assertNotEqual(asked("2026-12-10T00:37:54+01:00"), asked("2026-12-10T00:37:54+01:00", task="o/r#8"))
+    def test_a_drop_ask_is_told_by_its_own_event(self):
         self.assertIsNone(message_for({"type": "queen_decided", "action": "drop_blocker", "note": "?",
-                                       "ts": "2026-12-10T00:37:54+01:00", **ON_TASK}))  # her ask is told instead
+                                       "ts": "2026-12-10T00:37:54+01:00", **ON_TASK}))
 
     def test_a_new_task_that_waits_for_a_last_slice_is_told(self):
         fields = dict(old="o/r#5", new="o/r#7", **ON_TASK)
@@ -265,6 +259,89 @@ def mixed_lines(said):
     return [line for line in said.splitlines()
             if PERSIAN.search(line) and LATIN.search(line)
             and LATIN.search(line).start() < max(m.start() for m in PERSIAN.finditer(line))]
+
+
+class FixedClock(datetime):
+    """The event log's clock, set by the test, so a log of several days never depends on the hour it runs at."""
+    at = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.at
+
+
+OWNER_ACTS = {"approval": ("user_approved", {"head_sha": "a" * 40}),
+              "answer": ("question_answered", {"head_sha": "a" * 40, "question": "Why?", "answer": "Because."}),
+              "send-back": ("user_resumed", {"to": "Ready"})}
+
+
+class QueensQuestionTest(Base):
+    """Her question on a task is one text until the owner acts on that task, however many days it stands."""
+
+    def setUp(self):
+        super().setUp()
+        self.use(list(NOTIFY_EVENTS), "en")
+        patch = mock.patch("kandu.state.datetime", FixedClock)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def at(self, day, clock, event_type, task=TASK, **fields):
+        hour, minute = map(int, clock.split(":"))
+        FixedClock.at = datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc)
+        self.store.record(event_type, task=task, project="site", **fields)
+
+    def ask(self, day, clock, note="Which way?", task=TASK):
+        self.at(day, clock, "queen_decided", task, action="ask_user", note=note)
+
+    def test_three_days_with_no_act_of_the_owner_are_one_text(self):
+        for day in (10, 11, 12):
+            self.ask(day, "09:00", f"Which way, on day {day}?")
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.assertIn("on day 10?", self.adapter.sent[0])
+
+    def test_after_the_owner_acts_a_new_question_is_sent_on_the_same_day_too(self):
+        for number, (act, (event_type, fields)) in enumerate(OWNER_ACTS.items(), start=20):
+            with self.subTest(act):
+                task, before = f"o/r#{number}", len(self.adapter.sent)
+                self.ask(10, "09:00", "First?", task)
+                self.at(10, "09:10", event_type, task, **fields)
+                self.ask(10, "09:20", "Second?", task)
+                self.ask(11, "09:00", "Second, again?", task)
+                self.assertEqual(len(self.adapter.sent), before + 2)
+                self.assertIn("Second?", self.adapter.sent[-1])
+
+    def test_an_act_on_another_task_allows_no_new_text(self):
+        self.ask(10, "09:00")
+        self.at(10, "09:10", "user_resumed", "o/r#70", to="Ready")
+        self.ask(11, "09:00")
+        self.assertEqual(len(self.adapter.sent), 1)
+
+    def test_a_cycle_that_picks_the_task_up_and_the_queens_own_steps_allow_no_new_text(self):
+        steps = [("task_picked", {}), ("queen_approved", {"head_sha": "a" * 40, "note": ""})]
+        steps += [("queen_decided", {"action": action, "note": ""})
+                  for action in ("release", "retry", "rework", "verify", "approve")]
+        self.ask(10, "09:00")
+        for number, (event_type, fields) in enumerate(steps):
+            with self.subTest(event_type, **fields):
+                self.at(10, f"10:{number:02}", event_type, **fields)
+                self.ask(10, f"11:{number:02}")
+                self.ask(11, f"11:{number:02}")
+                self.assertEqual([t for t in self.adapter.sent if "Which way?" in t], self.adapter.sent[:1])
+
+    def test_a_log_of_several_days_where_each_pick_asks_again_is_one_text(self):
+        for day in (10, 11, 12, 13):
+            for hour in (0, 8, 16, 23):
+                self.at(day, f"{hour:02}:00", "task_picked")
+                self.at(day, f"{hour:02}:20", "decision", decision="blocked", reason="No fixture.")
+                self.at(day, f"{hour:02}:20", "task_finished", outcome="stopped_by_user")
+                self.ask(day, f"{hour:02}:30", f"Day {day}, {hour} o'clock: which fixture?")
+                self.at(day, f"{hour:02}:40", "queen_decided", action="retry", note="One more try.")
+        asked = [e for day in self.store.days() for e in self.store.events(day)
+                 if e["type"] == "queen_decided" and e["action"] == "ask_user"]
+        self.assertEqual(len(asked), 16)  # the log holds every ask
+        questions = [text for text in self.adapter.sent if "which fixture?" in text]
+        self.assertEqual(len(questions), 1)
+        self.assertIn("Day 10, 0 o'clock", questions[0])
 
 
 class LayoutTest(unittest.TestCase):
