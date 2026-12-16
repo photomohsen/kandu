@@ -220,6 +220,8 @@ All of these live in `local/kandu.yaml`; `/kandu-config` changes them by convers
 
 **Model per role.** `claude.models` names a model for `worker`, `reviewer`, `splitter`, `live_check`, `queen` or `bazras`. A role not named runs on Claude's default, so you can put cheap, mechanical roles on a smaller model and keep judgment on a stronger one.
 
+**Memory per agent.** `agent_memory` is the memory ceiling of each agent run, test and session Kandu starts, where the machine has user `systemd`: past `high` (default `3G`) it is slowed down, and it never gets more RAM than `max` (default `4G`). The ceiling is on RAM only: on a machine with swap, a run can go on into swap instead of being killed. Raise both if a project's build or tests need more.
+
 **Isolation.** Version 1 runs without a container or a separate OS user, with a separate work folder and the permissions you set in `kandu.yaml`. A container does not by itself cost more tokens; the cost is the setup and upkeep of passing every tool and credential into it. If you want isolation, you can use a separate Linux user (simple, little overhead) or Docker (strongest, more upkeep). See [DESIGN.md §9](DESIGN.md#9-isolation--none-in-this-version).
 
 **GitHub identity.** Version 1 works with your own GitHub account. Everything Kandu does is marked: branch `kandu/...`, label `kandu`, and a line in the commit message. If you want Kandu's work separated from yours, set up a bot account or GitHub App with a token limited to your registered repos. See [DESIGN.md §10](DESIGN.md#10-github-identity--the-users-own-account).

@@ -101,6 +101,12 @@ supervisor:                    # optional; these are the defaults
   clean_merged: true           # true = once a task's PR is merged, its folders beside the repo and its kandu/ branches go; a folder with work not in the PR stays. Off here or in the dashboard
   reference_copy: false        # true = a task whose `Reference` names paths in another project's repo from your registry gets a read-only copy of only those paths in its run's own folder, removed when the run ends; never from a private repo into a run on a public one. Off until you turn it on, here or in the dashboard
 
+agent_memory:                  # optional; these are the defaults. The memory ceiling of each agent run, test and session Kandu
+                               # starts, each by itself, on a machine with user systemd. A whole number and M, G or T (DESIGN §9)
+  high: 3G                     # past it the run is slowed down and its memory taken back
+  max: 4G                      # it never gets more RAM: past it a process of that run is killed, and nothing else on the machine.
+                               # RAM only: on a machine with swap, the run can go on into swap instead of being killed
+
 # permissions:                 # optional; what each role may do. Without it every role may do everything:
 #                              # Bash, the network, SSH, secrets files. A role named here may do only what its
 #                              # allow list says, and nothing its deny list says. Uncomment to limit them, for example:

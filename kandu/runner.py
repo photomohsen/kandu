@@ -77,6 +77,11 @@ UNFINISHED = (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"), ("rebase-appl
 CONFLICT_MARKER = "^(<<<<<<<|>>>>>>>)( |$)"
 
 
+def memory_properties(memory):
+    """What `systemd-run` is given so that a unit stays under `memory`, the config's `agent_memory` (DESIGN §9)."""
+    return [f"--property=MemoryHigh={memory.high}", f"--property=MemoryMax={memory.max}"]
+
+
 def child_env(run_id=None):
     """What an agent or a project's command may see: a worker's code runs here, so none of Kandu's own secrets.
 
@@ -113,10 +118,12 @@ class Host:
         return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", self.ssh_target, script]
 
     @staticmethod
-    def scoped(command, unit):
-        """`command` in its own systemd scope named `unit`; as it is where the machine has no user systemd."""
+    def scoped(command, unit, memory):
+        """`command` in its own systemd scope named `unit`, under the ceiling `memory` (the config's `agent_memory`);
+        as it is where the machine has no user systemd."""
         script = (f'if {SCOPE_PROBE}; then exec systemd-run --user --scope --quiet --collect '
-                  f'--property=TimeoutStopSec={STOP_GRACE_SECONDS} --unit={shlex.quote(unit)} -- "$@"; fi; exec "$@"')
+                  f'--property=TimeoutStopSec={STOP_GRACE_SECONDS} {shlex.join(memory_properties(memory))} '
+                  f'--unit={shlex.quote(unit)} -- "$@"; fi; exec "$@"')
         return ["sh", "-c", script, "sh", *command]
 
     def stop_scope(self, unit):
@@ -252,6 +259,7 @@ def final_result(log_path):
 class Runner:
     def __init__(self, config, logs_dir=DEFAULT_LOGS_DIR):
         self.hosts = {m.name: Host(m) for m in config.settings.machines}
+        self.memory = config.settings.agent_memory
         self.logs_dir = Path(logs_dir)
         self._repo_locks = defaultdict(threading.Lock)
 
@@ -606,7 +614,7 @@ class Runner:
         if folder:
             argv = Host.in_run_folder(argv, folder)
         if unit:
-            argv = Host.scoped(argv, unit)
+            argv = Host.scoped(argv, unit, self.memory)
         self.logs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(self.logs_dir / f"{log_name}.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as log:
@@ -783,7 +791,7 @@ class Runner:
         folder = host.run_folder(unit)
         if folder:
             command = Host.in_run_folder(command, folder, claude=True)
-        process = subprocess.Popen(host.argv(Host.scoped(command, unit), cwd), stdin=subprocess.PIPE,
+        process = subprocess.Popen(host.argv(Host.scoped(command, unit, self.memory), cwd), stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=child_env(run_id))
         stopped = threading.Event()
         threading.Thread(target=self._feed, args=(process, prompt), daemon=True).start()

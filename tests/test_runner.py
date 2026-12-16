@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from kandu import ghmeter
-from kandu.config import Config, Machine, Project, Setup
+from kandu.config import AgentMemory, Config, Machine, Project, Setup
 from kandu.runner import (READ_TOOLS, WORK_TOOLS, KEPT_CHECKED_OUT, KEPT_NOT_WORKTREE, KEPT_UNCOMMITTED, KEPT_UNPUSHED, REMOVED, WOULD_REMOVE, Host, LocalWork, Runner,
                           RunnerError, SCOPE_PROBE, Unreachable, child_env, final_result, repo_path)
 
@@ -75,7 +75,7 @@ class HostTest(unittest.TestCase):
 
     def test_255_from_a_project_command_is_a_drop_only_when_the_machine_is_gone(self):
         machine = Machine("a", "ssh box", False)
-        runner = Runner(Config(settings=mock.Mock(machines=[machine]), projects=[]), tempfile.mkdtemp())
+        runner = Runner(Config(settings=mock.Mock(machines=[machine], agent_memory=AgentMemory()), projects=[]), tempfile.mkdtemp())
         project = Project(name="site", family="f", repos=["o/site"], run="clone", machine="a", path="~/s",
                           test="t", priority=1, max_parallel_workers=1, paused=False, daily_token_limit=1000)
         exited = subprocess.CompletedProcess([], 255)
@@ -139,7 +139,7 @@ class GitCase(unittest.TestCase):
         self.push_commit("main", "first.txt")
         self.machine = Machine("box", "local", True)
         self.copy = self.home / "work" / "site"
-        config = Config(settings=mock.Mock(machines=[self.machine]), projects=[])
+        config = Config(settings=mock.Mock(machines=[self.machine], agent_memory=AgentMemory()), projects=[])
         self.runner = Runner(config, self.root / "logs")
 
     def push_commit(self, branch, name, text="x"):
@@ -745,12 +745,36 @@ class RunnerTest(GitCase):
         self.assertTrue(kept)
         subprocess.run(["kill", *kept])
 
+    def test_a_scope_has_the_memory_ceiling(self):
+        for memory, high, most in ((AgentMemory(), "3G", "4G"), (AgentMemory(high="1500M", max="2G"), "1500M", "2G")):
+            with self.subTest(high=high):
+                script = Host.scoped(["true"], "kandu-t", memory)[2]
+                options = script[script.index("systemd-run --user"):script.index(' -- "$@"')].split()
+                self.assertIn(f"--property=MemoryHigh={high}", options)
+                self.assertIn(f"--property=MemoryMax={most}", options)
+
+    @unittest.skipUnless(subprocess.run(["sh", "-c", SCOPE_PROBE]).returncode == 0, "needs a user systemd")
+    def test_an_agent_and_a_test_run_under_the_configured_ceiling(self):
+        config = Config(settings=mock.Mock(machines=[self.machine], agent_memory=AgentMemory(high="1G", max="2G")),
+                        projects=[])
+        self.runner = Runner(config, self.root / "logs")
+        seen = self.home / "seen.memory"
+        look = ('systemctl --user show "$(basename "$(sed -n s/^0:://p /proc/self/cgroup)")" '
+                f'-p MemoryHigh -p MemoryMax > {seen}')
+        install(self.home / ".local" / "bin" / "claude", f"#!/bin/sh\n{look}\n" + FAKE_CLAUDE.split("\n", 1)[1])
+        ceiling = ["MemoryHigh=1073741824", "MemoryMax=2147483648"]
+        self.assertFalse(self.agent().is_error)
+        self.assertEqual(sorted(seen.read_text().split()), ceiling)
+        seen.unlink()
+        self.assertEqual(self.runner.run_command(self.project(), str(self.home), look, "run-memory"), 0)
+        self.assertEqual(sorted(seen.read_text().split()), ceiling)
+
     def test_with_no_user_systemd_a_command_runs_as_it_is(self):
         bare = self.home / "bare-bin"  # sh and echo, and no systemd-run
         bare.mkdir()
         for tool in ("sh", "echo"):
             (bare / tool).symlink_to(shutil.which(tool))
-        result = subprocess.run(Host.scoped(["echo", "ran"], "kandu-t"), capture_output=True, text=True,
+        result = subprocess.run(Host.scoped(["echo", "ran"], "kandu-t", AgentMemory()), capture_output=True, text=True,
                                 env={"PATH": str(bare), "HOME": str(self.home)})
         self.assertEqual(result.stdout.strip(), "ran")
 
@@ -1071,7 +1095,7 @@ class RunFolderTest(GitCase):
 
     def use(self, reach="local", on=True):
         self.machine = Machine("box", reach, True, run_tmp=on, run_tmp_dir="~/run-tmp" if on else None)
-        self.runner = Runner(Config(settings=mock.Mock(machines=[self.machine]), projects=[]), self.root / "logs")
+        self.runner = Runner(Config(settings=mock.Mock(machines=[self.machine], agent_memory=AgentMemory()), projects=[]), self.root / "logs")
 
     def seen(self):
         return (self.home / "seen.tmpdir").read_text().strip()
@@ -1099,7 +1123,7 @@ class RunFolderTest(GitCase):
                 mock.patch("kandu.runner.scope_name", return_value="kandu-u"):
             self.runner.run_command(self.project(), "/w", "make test", "run-off")
         argv = run.call_args_list[0].args[0]
-        self.assertEqual(argv, Host(self.machine).argv(Host.scoped(["sh", "-c", "make test"], "kandu-u"), "/w"))
+        self.assertEqual(argv, Host(self.machine).argv(Host.scoped(["sh", "-c", "make test"], "kandu-u", AgentMemory()), "/w"))
         self.assertNotIn("TMPDIR", " ".join(argv))
 
     def test_on_a_test_has_its_own_folder_removed_when_it_ends(self):

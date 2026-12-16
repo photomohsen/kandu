@@ -39,6 +39,7 @@ BOARD_FIELDS = {"Priority": ("High", "Medium", "Low"), "Kind": ("Bug", "Feature"
 DEADLINE_FIELD = "Deadline"
 NOTIFY_EVENTS = ("supervisor_stopped", "failure", "needs_decision", "pr_ready", "task_done", "usage_limit", "claude_login",
                  "machine_unreachable", "upstream")
+MEMORY_SIZE = re.compile(r"[1-9][0-9]*[MGT]")  # a size systemd takes
 # A run temporary folder's parent: absolute or under ~, with no `..` and no space, and never the root or ~ itself.
 RUN_TMP_DIR = re.compile(r"(/|~/)[\w.@+/-]*[\w@+-][\w.@+/-]*")
 
@@ -145,6 +146,13 @@ class Supervisor:
     # A task's `Reference` into another registered project's repo reaches its runs as a read-only copy of the named
     # paths (DESIGN §9). Off until the user turns it on.
     reference_copy: bool = False
+
+
+@dataclass
+class AgentMemory:
+    """The memory ceiling of each agent run, test and session Kandu starts (DESIGN §9), as systemd takes it."""
+    high: str = "3G"               # past it the kernel slows the run down and takes memory back from it
+    max: str = "4G"                # it never gets more RAM (swap is not counted): past it the kernel kills inside the run
 
 
 @dataclass
@@ -331,6 +339,7 @@ class Settings:
     supervisor: Supervisor = field(default_factory=Supervisor)
     permissions: Permissions = field(default_factory=Permissions)
     didban: Didban = field(default_factory=Didban)
+    agent_memory: AgentMemory = field(default_factory=AgentMemory)
     bazras: BazrasSettings = field(default_factory=BazrasSettings)
     backup: Backup = field(default_factory=Backup)
     upstream: Upstream = field(default_factory=Upstream)
@@ -523,6 +532,7 @@ def _check_settings(s, problems):
                  "queen_max_retries", "queen_daily_token_limit", "unreachable_alert_hours"):
         _check_positive(getattr(s.supervisor, name), f"supervisor.{name}", problems)
     _check_positive(s.github.sync_every_minutes, "github.sync_every_minutes", problems)
+    _check_agent_memory(s.agent_memory, problems)
     if s.supervisor.auto_revert:
         problems.append("supervisor.auto_revert: must be false; Kandu only reports breakage (DESIGN §5)")
     if not CLOCK.fullmatch(s.bazras.at):
@@ -532,6 +542,18 @@ def _check_settings(s, problems):
         problems.append(f"dashboard.port: must be between 1 and 65535, got {s.dashboard.port}")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", s.dashboard.theme):
         problems.append(f"dashboard.theme: a theme's folder name, lowercase letters, digits and dashes, got {s.dashboard.theme!r}")
+
+
+def _check_agent_memory(memory, problems):
+    sizes = {}
+    for name in ("high", "max"):
+        value = getattr(memory, name)
+        if MEMORY_SIZE.fullmatch(value):
+            sizes[name] = int(value[:-1]) * 1024 ** ("MGT".index(value[-1]) + 2)
+        else:
+            problems.append(f"agent_memory.{name}: must be a size such as 1500M or 4G, got {value!r}")
+    if len(sizes) == 2 and sizes["high"] > sizes["max"]:
+        problems.append(f"agent_memory.high: must not be more than agent_memory.max, got {memory.high} and {memory.max}")
 
 
 def _check_run_tmp(enabled, folder, where, problems):

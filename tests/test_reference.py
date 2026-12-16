@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from kandu import agents, reference, supervisor
-from kandu.config import Config, Machine, Project, Rules, load_config, set_reference_copy
+from kandu.config import AgentMemory, Config, Machine, Project, Rules, load_config, set_reference_copy
 from kandu.dashboard import Api
 from kandu.github import GitHubError
 from kandu.runner import Runner, RunnerError, Unreachable
@@ -121,7 +121,7 @@ class CopyTest(unittest.TestCase):
         git("commit", "-m", "c", cwd=self.source_copy)
         (panel / "untracked.env").write_text("SECRET")  # never committed: never copied
         self.machines = [Machine("box", "local", True), Machine("far", "ssh far", True)]
-        self.runner = Runner(Config(settings=SimpleNamespace(machines=self.machines), projects=[]), self.root / "logs")
+        self.runner = Runner(Config(settings=SimpleNamespace(machines=self.machines, agent_memory=AgentMemory()), projects=[]), self.root / "logs")
         self.source = self.project("src", "~/src")
         self.target = self.project("work", "~/work")
 
@@ -160,7 +160,7 @@ class CopyTest(unittest.TestCase):
 
     def test_each_run_has_its_own_folder_in_the_machines_run_tmp_dir_when_that_is_on(self):
         self.machines[0] = Machine("box", "local", True, run_tmp=True, run_tmp_dir="~/run-tmp")
-        runner = Runner(Config(settings=SimpleNamespace(machines=self.machines), projects=[]), self.root / "logs")
+        runner = Runner(Config(settings=SimpleNamespace(machines=self.machines, agent_memory=AgentMemory()), projects=[]), self.root / "logs")
         one, two = runner.make_reference_folder(self.target), runner.make_reference_folder(self.target)
         self.assertNotEqual(one, two)
         self.assertEqual({Path(one).parent, Path(two).parent}, {self.home / "run-tmp"})

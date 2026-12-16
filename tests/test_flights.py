@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from kandu import didban, flights
-from kandu.config import DidbanBrain, DidbanConfig
+from kandu.config import AgentMemory, DidbanBrain, DidbanConfig
 from kandu.flights import DIDBAN, ZANBOURDAR, Flights, task_key
 from kandu.state import StateStore
 
@@ -75,7 +75,7 @@ class FlightsTest(unittest.TestCase):
         self.project = SimpleNamespace(name="website", machine="brain", path=str(project_copy), repos=["acme-org/website"])
         machine = SimpleNamespace(name="brain", reach="local")
         self.config = SimpleNamespace(machine=lambda name: machine,
-                                      settings=SimpleNamespace(dashboard=SimpleNamespace(bind="127.0.0.1", port=8000, theme="hive")))
+                                      settings=SimpleNamespace(agent_memory=AgentMemory(), dashboard=SimpleNamespace(bind="127.0.0.1", port=8000, theme="hive")))
         self.flights = Flights(self.config, self.store, self.root / "logs", run=self.host, clock=lambda: self.time[0],
                                spawn=lambda work: work(), projects_dir=self.root / "projects")
 
@@ -185,6 +185,18 @@ class FlightsTest(unittest.TestCase):
         self.open_task()
         started = next(c for c in self.host.commands if c[0] == "systemd-run")
         self.assertEqual(started[started.index("-c") + 1], self.project.path)
+
+    def test_a_flight_starts_with_the_memory_ceiling(self):
+        for memory, high, most in ((AgentMemory(), "3G", "4G"), (AgentMemory(high="1500M", max="2G"), "1500M", "2G")):
+            with self.subTest(high=high):
+                self.config.settings.agent_memory = memory
+                self.host.commands.clear()
+                key = self.open_task()
+                started = next(c for c in self.host.commands if c[0] == "systemd-run")
+                options = started[:started.index("tmux")]
+                self.assertIn(f"--property=MemoryHigh={high}", options)
+                self.assertIn(f"--property=MemoryMax={most}", options)
+                self.flights.close(key)
 
     def test_the_link_is_read_from_the_screen(self):
         key = self.open_task()
@@ -371,7 +383,7 @@ class FlightOnATaskTest(unittest.TestCase):
                                        repos=["acme-org/website"], board=SimpleNamespace(owner="acme-org", number=1))
         machine = SimpleNamespace(name="brain", reach="local")
         self.config = SimpleNamespace(machine=lambda name: machine,
-                                      settings=SimpleNamespace(dashboard=SimpleNamespace(bind="127.0.0.1", port=8000, theme="hive")))
+                                      settings=SimpleNamespace(agent_memory=AgentMemory(), dashboard=SimpleNamespace(bind="127.0.0.1", port=8000, theme="hive")))
         self.copy = FakeCopy()
         self.flights = Flights(self.config, self.store, self.root / "logs", run=self.host, clock=lambda: self.time[0],
                                spawn=lambda work: work(), projects_dir=self.root / "projects", github=self.copy)

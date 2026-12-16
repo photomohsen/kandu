@@ -17,6 +17,7 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Watched elsewhere** | A project's setting, off by default (`watched_elsewhere`): another system reads Kandu's event log for it, so Kandu sends no chat message about its tasks; every event is still logged |
 | **Project model** | The model one role runs on for one project (`models` in its entry); a role it does not name runs on the global `claude.models`, and the queen's is global only |
 | **Run temporary folder** | A machine's option, off by default (`run_tmp`): each agent run, test and setup there gets a fresh folder inside `run_tmp_dir` on the machine's own disk as its temporary directory, removed when the run ends; a deploy gets none |
+| **Memory ceiling** | The most RAM one agent run, test or session Kandu starts may take (`agent_memory`): past `high` it is slowed down, and it never gets more RAM than `max`; swap is not counted; each has its own, and a deploy has none |
 | **Reference copy** | A read-only copy of the paths a task's `Reference` names in another registered project's repo, in a folder of the run's own on the worker's machine, removed when the run ends. Off by default (`supervisor.reference_copy`); never from a private repo into a run on a public one. |
 | **Splitter** | A read-only agent that sizes every task in `Backlog` against the scale and proposes how to split a `Large` one |
 | **Base branch** | The branch of a project's repo that Kandu works on and merges into; by default the repo's default branch |

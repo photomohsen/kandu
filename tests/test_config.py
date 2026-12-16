@@ -97,6 +97,26 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.projects[0].board.number, 1)
         self.assertEqual(config.settings.didban.knowledge[0].name, "notes")
 
+    def test_the_memory_ceiling_has_defaults_and_takes_custom_values(self):
+        def ceiling():
+            memory = load_config(self.local).settings.agent_memory
+            return memory.high, memory.max
+        self.assertEqual(ceiling(), ("3G", "4G"))  # as the example names it
+        self.edit("kandu.yaml", lambda d: d.pop("agent_memory"))
+        self.assertEqual(ceiling(), ("3G", "4G"))
+        self.edit("kandu.yaml", lambda d: d.update(agent_memory={"max": "6G"}))
+        self.assertEqual(ceiling(), ("3G", "6G"))
+        self.edit("kandu.yaml", lambda d: d.update(agent_memory={"high": "1500M", "max": "2G"}))
+        self.assertEqual(ceiling(), ("1500M", "2G"))
+
+    def test_a_memory_ceiling_systemd_cannot_take_is_refused(self):
+        for wrong in ("lots", "0G", "3GB", "-1G", "3G; true", ""):
+            with self.subTest(wrong=wrong):
+                self.edit("kandu.yaml", lambda d: d.update(agent_memory={"high": "1G", "max": wrong}))
+                self.assertIn("agent_memory.max: must be a size such as", self.problems())
+        self.edit("kandu.yaml", lambda d: d.update(agent_memory={"high": "5000M", "max": "4G"}))
+        self.assertIn("agent_memory.high: must not be more than agent_memory.max", self.problems())
+
     def test_the_cleanup_after_a_merge_is_on_unless_turned_off(self):
         self.assertTrue(load_config(self.local).settings.supervisor.clean_merged)
         self.edit("kandu.yaml", lambda d: d["supervisor"].pop("clean_merged"))

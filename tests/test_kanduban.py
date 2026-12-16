@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from tests.words import languages_js
 from kandu import dashboard, didban, flights
+from kandu.config import AgentMemory
 from kandu.flights import Flights, KandubanError, kanduban_key
 from kandu.state import StateStore
 from tests import test_looks
@@ -81,7 +82,7 @@ class KandubanTest(unittest.TestCase):
         machines = {"brain": SimpleNamespace(name="brain", reach="local"),
                     "builder": SimpleNamespace(name="builder", reach="ssh builder.example")}
         self.config = SimpleNamespace(machine=machines.get,
-                                      settings=SimpleNamespace(dashboard=SimpleNamespace(bind="127.0.0.1", port=8000, theme="hive")))
+                                      settings=SimpleNamespace(agent_memory=AgentMemory(), dashboard=SimpleNamespace(bind="127.0.0.1", port=8000, theme="hive")))
         self.flights = Flights(self.config, self.store, self.root / "logs", run=self.machines, clock=lambda: self.time[0],
                                spawn=lambda work: work(), projects_dir=self.root / "projects")
 

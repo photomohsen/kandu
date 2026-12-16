@@ -22,7 +22,7 @@ from pathlib import Path
 from . import didban, ghmeter, merge, queen, questions, sessions, text, theme
 from .config import DidbanBrain, DidbanConfig
 from .github import GitHubError
-from .runner import DEFAULT_LOGS_DIR, SSH_FAILED, Host, repo_path
+from .runner import DEFAULT_LOGS_DIR, SSH_FAILED, Host, memory_properties, repo_path
 
 ROLE_FILE = didban.REPO_DIR / "prompts" / "flight.md"
 ZANBOURDAR_FILE = didban.REPO_DIR / "prompts" / "zanbourdar.md"
@@ -224,6 +224,7 @@ class Flights:
                     "-x", "200", "-y", "50", "-c", str(cwd), line]
             # Type=forking: tmux's client exits once its server is up, and the server keeps the unit alive.
             started = self.run(["systemd-run", "--user", "--quiet", "--collect", "--property=Type=forking",
+                                *memory_properties(self.config.settings.agent_memory),
                                 f"--unit=kandu-flight-{key}-{int(self.clock())}",
                                 f"--setenv=PATH={ghmeter.env()['PATH']}", f"--setenv={ghmeter.CALLER_ENV}=flight-{key}", *tmux],
                                capture_output=True, text=True, timeout=START_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)

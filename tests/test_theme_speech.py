@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from kandu import notify, telegram_bot
-from kandu.config import NOTIFY_EVENTS
+from kandu.config import NOTIFY_EVENTS, AgentMemory
 from kandu.flights import Flights
 from kandu.notify import Message
 from kandu.state import StateStore
@@ -114,7 +114,7 @@ class SessionTest(Base):
     def flights(self, theme):
         machine = SimpleNamespace(name="brain", reach="local")
         dashboard = SimpleNamespace(bind="127.0.0.1", port=8000, theme=theme)
-        config = SimpleNamespace(machine=lambda name: machine, settings=SimpleNamespace(dashboard=dashboard))
+        config = SimpleNamespace(machine=lambda name: machine, settings=SimpleNamespace(agent_memory=AgentMemory(), dashboard=dashboard))
         return Flights(config, self.store, self.root / "logs", run=self.machines, clock=lambda: 1_800_000_000.0,
                        spawn=lambda work: work(), projects_dir=self.root / "projects", local_dir=self.local)
 
