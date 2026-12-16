@@ -152,10 +152,10 @@ def by_hand_items(config, github, paused=()):
     return ((project, item) for project, item in _registered_items(config, github, paused) if item.waits_by_hand)
 
 
-def _registered_items(config, github, paused):
+def _registered_items(config, github, paused, paused_too=False):
     by_board = {}
     for project in config.projects:
-        if project.board is not None and not project.paused and project.name not in paused:
+        if project.board is not None and (paused_too or not project.paused) and project.name not in paused:
             by_board.setdefault((project.board.owner, project.board.number), []).append(project)
     for projects in by_board.values():
         by_repo = {repo: project for project in projects for repo in project.repos}
@@ -445,15 +445,28 @@ class Supervisor:
         return tasks + self._merged_elsewhere(tasks)
 
     def _close_closed_cards(self):
-        """A `Backlog` or `Ready` card whose issue is closed goes to `Done` by itself, with a decision that says why.
+        """A card whose issue is closed goes to `Done` by itself, with a decision that says why.
 
-        The issue's state is read from the copy, and the user is not told. A card with an open PR stays where it is,
-        and a `Ready` one whose PR merged lands instead (`_merged_elsewhere`)."""
-        for project, item in self._board_items():
-            if item.status not in (BACKLOG, READY) or _can_start(self.github, item):
+        It moves the card and starts nothing, so it covers every column, a paused project and a by-hand task too. Only
+        a card in `In progress` or `In review` of a project that runs, and a task picked and not finished yet, are left
+        to the loop, which ends the task. The issue's state is read from the copy, and the user is not told. A card with an open PR stays where it is, and
+        one whose PR merged lands instead (`_merged_elsewhere`), in a paused project once it runs again."""
+        held = self._held_projects()
+        specs = tasks.specs(self.store)
+        picked = {}
+        for event in queen.all_events(self.store):
+            if event["type"] in ("task_picked", "task_finished"):
+                picked[event["task"]] = event["type"] == "task_picked"
+        for project, item in _registered_items(self.config, self.github, (), paused_too=True):
+            key = f"{item.repo}#{item.number}"
+            if item.status == DONE or key in specs or picked.get(key):
+                continue
+            if item.status in RESUMED and not item.by_hand and not project.paused and project.name not in held:
+                continue
+            if _can_start(self.github, item):
                 continue
             pr = self.github.find_pr(item.repo, item.number)
-            if pr is not None and (pr["state"] == "OPEN" or item.status == READY and pr["state"] == "MERGED"):
+            if pr is not None and (pr["state"] == "OPEN" or item.status != BACKLOG and pr["state"] == "MERGED"):
                 continue
             task = _task(project, item)
             self._decide(task, "closed_card", "its issue is closed")
@@ -464,7 +477,8 @@ class Supervisor:
 
         Its last outcome is `blocked`, `needs_info` or `failed`, and nothing picked it up since. It ends as
         `closed_while_waiting`, with a decision that says why, so its questions go; its card, if on a board and not
-        in `Done`, moves there. The user is not told and the issue gets no comment. A task whose own PR is open or
+        in `Done`, moves there. It ends in a paused project too, as it starts nothing. The user is not told and the
+        issue gets no comment. A task whose own PR is open or
         merged is not ended here: `_record_ends_elsewhere` records its end, or it lands (`_merged_elsewhere`)."""
         waiting = {}
         for event in queen.all_events(self.store):
@@ -473,11 +487,11 @@ class Supervisor:
             elif event["type"] in ("task_picked", "user_resumed"):
                 waiting.pop(event.get("task"), None)
         projects = {project.name: project for project in self.config.projects}
-        paused = self.store.paused_projects()
-        cards = {f"{item.repo}#{item.number}": (project, item) for project, item in self._board_items()}
+        cards = {f"{item.repo}#{item.number}": (project, item)
+                 for project, item in _registered_items(self.config, self.github, (), paused_too=True)}
         for key, finished in waiting.items():
             project = projects.get(finished["project"])
-            if finished["outcome"] not in WAITING_OUTCOMES or project is None or project.name in paused:
+            if finished["outcome"] not in WAITING_OUTCOMES or project is None:
                 continue
             repo, number = key.rsplit("#", 1)
             try:
