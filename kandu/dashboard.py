@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import (add, archive, backup, base, bazras, clean, digest, firstrun, flights, ghlimit, ghmeter, loops, mainred, merge, queen, questions, remove, rename, review, sessions, split,
-               tasks, text, theme, timer, tries, upstream, version, waiting, waits, watchlist)
+               tasks, text, theme, timer, tries, upstream, version, waiting, waits, watchdog, watchlist)
 from .config import (DEFAULT_LOCAL_DIR, INSTALL_SETTINGS, NOTIFY_EVENTS, PACE_SETTINGS, PROJECT_FIELDS, PROJECT_MODEL_ROLES, REGISTRY_SETTINGS,
                      RESTART_SETTINGS, RULE_FIELDS, COMMAND_FIELDS, PLACE_FIELDS, install_setting_values, set_install_settings, project_field_values,
                      resume_in_config, set_project_fields, set_first_run, FIRST_RUN_LIMITS,
@@ -330,7 +330,7 @@ class Api:
     def __init__(self, config, store, github, logs_dir, token=None, clock=time.monotonic, start_cycle=timer.start_cycle,
                  local_dir=DEFAULT_LOCAL_DIR, timer_on=timer.timer_on, flights_=None, restart=timer.restart,
                  backup_timer=timer.enable_backup, install_dir=upstream.INSTALL_DIR, gate=None, release=None,
-                 owners=reachable_owners, prerequisites=firstrun.prerequisites):
+                 owners=reachable_owners, prerequisites=firstrun.prerequisites, watchdog_timer=timer.enable_watchdog):
         self.config = config
         self.prerequisites = prerequisites  # what bin/install finds missing, read again for the first-run setup
         self.gate = gate or ghlimit.GATE
@@ -346,6 +346,8 @@ class Api:
         self.restart_kandu = restart
         self.reachable_owners = owners
         self.backup_timer = backup_timer
+        self.watchdog_timer = watchdog_timer
+        self._watchdog_on_since = None  # when this process first saw `watchdog.enabled` on; None while it is off
         self.upstream = upstream.Upstream(install_dir)
         self.releases = version.Releases(install_dir)
         self.release_command = release or (lambda args: run_release(install_dir, args))
@@ -674,6 +676,19 @@ class Api:
                            settings.notify.language or settings.language,
                            theme.chosen(settings.dashboard.theme, self.local_dir), self.local_dir, now)
 
+    def watchdog_tick(self, now=None):
+        """The dashboard's own clock: notices a watchdog whose heartbeat is old (watchdog.py). Returns the event it
+        logged, or None."""
+        self.refresh_config()
+        if not self.config.settings.watchdog.enabled:
+            self._watchdog_on_since = None
+            return None
+        now = now or datetime.now().astimezone()
+        self._watchdog_on_since = self._watchdog_on_since or now
+        event = watchdog.watch(self.store, self._watchdog_on_since, now)
+        self._tell(event)
+        return event
+
     def waiting_list(self, query):
         """The waiting queue, and how many tasks and requests it holds."""
         items = self.waiting()
@@ -983,7 +998,8 @@ class Api:
     def change_install_settings(self, query):
         """Changes install-wide options in `kandu.yaml`, each key as the config names it. Nothing is written unless
         the whole config passes its check on a copy; `permissions`, `brain.*` and secrets are refused. Each change is
-        logged with its option and its new value; none of them is a secret."""
+        logged with its option and its new value; none of them is a secret. Turning the watchdog on also writes its
+        units and starts its timer."""
         given = dict(query)
         if not given:
             raise ApiError(400, "give a setting to change, such as github.sync_every_minutes=10")
@@ -997,6 +1013,11 @@ class Api:
         for key, value in written.items():
             if old.get(key) != value:
                 self.store.record("setting_changed", setting=key, old=old.get(key), new=value)
+        if written.get("watchdog.enabled"):
+            try:
+                self.watchdog_timer(self.config)
+            except (OSError, subprocess.CalledProcessError):
+                raise ApiError(500, "saved, but systemd could not start the watchdog's timer") from None
         return {"install_settings": self._install_settings(),
                 "restart": [key for key in written if key in RESTART_SETTINGS and old.get(key) != written[key]]}
 
@@ -2394,6 +2415,7 @@ def main():
     ghmeter.sample_forever()  # the limit as GitHub sees it, beside the calls the meter counts
     upstream.tick_forever(api.upstream_tick)  # does nothing while `upstream.enabled` is off; reads releases daily
     upstream.tick_forever(api.digest_tick, every=digest.TICK_SECONDS)  # the daily digest at `notify.digest_at`
+    upstream.tick_forever(api.watchdog_tick, every=digest.TICK_SECONDS)  # nothing while `watchdog.enabled` is off
     threading.Thread(target=api.bot.run_forever, daemon=True).start()  # Telegram's buttons; idle without a token
     server = ThreadingHTTPServer((bind, port), make_handler(api))
     print(f"dashboard: http://{bind}:{port}")

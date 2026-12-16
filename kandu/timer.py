@@ -15,6 +15,12 @@ UNITS_DIR = Path.home() / ".config" / "systemd" / "user"
 EXTRA_STOP_MINUTES = 5
 BAZRAS_EVERY_MINUTES = 15
 BACKUP_EVERY_MINUTES = 15
+WATCHDOG_EVERY_MINUTES = 10
+SYSTEMCTL_SECONDS = 30  # how long `systemctl` may take to answer about one unit, or to take a start
+DASHBOARD_UNIT = f"{UNIT_NAME}-dashboard.service"
+WATCHDOG_TIMER = f"{UNIT_NAME}-watchdog.timer"
+# What `unit_state` says of a unit.
+OFF, STOPPED, FAILED, NEVER_RAN, RUNNING, CHANGING = "off", "stopped", "failed", "never ran", "running", "changing"
 
 
 def _systemd_path(path):
@@ -153,6 +159,48 @@ WantedBy=timers.target
 """
 
 
+def render_watchdog_service(config):
+    install = _systemd_path(config.settings.brain.install_dir).rstrip("/")
+    return f"""[Unit]
+Description=Kandu: the watchdog looks at Kandu's own units, if it is on
+
+[Service]
+Type=oneshot
+WorkingDirectory={install}
+ExecStart="{install}/.venv/bin/python" -m kandu.watchdog
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-{install}/local/.env
+TimeoutStartSec=5min
+"""
+
+
+def render_watchdog_timer(config):
+    # Counted from the user manager's start, so a pass never meets the other units while they are still being started.
+    return f"""[Unit]
+Description=Wake Kandu's watchdog
+
+[Timer]
+OnStartupSec=5min
+OnUnitActiveSec={WATCHDOG_EVERY_MINUTES}min
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def _write_watchdog_units(config, units_dir):
+    units_dir.mkdir(parents=True, exist_ok=True)
+    (units_dir / f"{UNIT_NAME}-watchdog.service").write_text(render_watchdog_service(config), encoding="utf-8")
+    (units_dir / WATCHDOG_TIMER).write_text(render_watchdog_timer(config), encoding="utf-8")
+
+
+def enable_watchdog(config, units_dir=UNITS_DIR):
+    """Writes the watchdog's units and starts its timer; the dashboard calls it when the watchdog is turned on."""
+    _write_watchdog_units(config, units_dir)
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, capture_output=True)
+    subprocess.run(["systemctl", "--user", "enable", "--now", WATCHDOG_TIMER], check=True, capture_output=True)
+
+
 def _write_backup_units(config, units_dir):
     units_dir.mkdir(parents=True, exist_ok=True)
     (units_dir / f"{UNIT_NAME}-backup.service").write_text(render_backup_service(config), encoding="utf-8")
@@ -177,6 +225,7 @@ def install(config, units_dir=UNITS_DIR):
     (units_dir / f"{UNIT_NAME}-bazras.service").write_text(render_bazras_service(config), encoding="utf-8")
     (units_dir / f"{UNIT_NAME}-bazras.timer").write_text(render_bazras_timer(config), encoding="utf-8")
     _write_backup_units(config, units_dir)
+    _write_watchdog_units(config, units_dir)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
 
 
@@ -188,7 +237,7 @@ def restart(config):
     """
     install(config)
     subprocess.run(["systemctl", "--user", "try-restart", f"{UNIT_NAME}.timer", f"{UNIT_NAME}-sync.timer",
-                    f"{UNIT_NAME}-bazras.timer", f"{UNIT_NAME}-backup.timer"], check=True)
+                    f"{UNIT_NAME}-bazras.timer", f"{UNIT_NAME}-backup.timer", WATCHDOG_TIMER], check=True)
     subprocess.run(["systemd-run", "--user", "--on-active=1", "--collect", "systemctl", "--user", "restart",
                     f"{UNIT_NAME}-dashboard.service"], check=True, capture_output=True)
 
@@ -198,15 +247,45 @@ def _active(unit):
     return active.stdout.strip() == "active"
 
 
+def unit_state(unit):
+    """What `systemd` says of one of Kandu's units. Raises when it does not answer, so no answer is never a state.
+
+    OFF: not enabled, or not there. STOPPED: it ran since the machine started and ended without a failure, which only
+    a person's stop does to a timer or the dashboard. NEVER_RAN: enabled, and not started since the machine started.
+    A timer with no next wake, as while its own service runs, is RUNNING like any other.
+    """
+    shown = subprocess.run(["systemctl", "--user", "show", unit, "-p", "UnitFileState", "-p", "ActiveState",
+                            "-p", "InactiveExitTimestampMonotonic"],
+                           capture_output=True, text=True, check=True, timeout=SYSTEMCTL_SECONDS)
+    said = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
+    if said["UnitFileState"] not in ("enabled", "enabled-runtime"):
+        return OFF
+    if said["ActiveState"] == "inactive":
+        return NEVER_RAN if said["InactiveExitTimestampMonotonic"] == "0" else STOPPED
+    return {"active": RUNNING, "failed": FAILED}.get(said["ActiveState"], CHANGING)
+
+
+def start_unit(unit):
+    subprocess.run(["systemctl", "--user", "start", "--no-block", unit], capture_output=True,
+                   timeout=SYSTEMCTL_SECONDS)
+
+
+def restart_unit(unit):
+    subprocess.run(["systemctl", "--user", "restart", "--no-block", unit], capture_output=True,
+                   timeout=SYSTEMCTL_SECONDS)
+
+
 def timer_on():
     """Whether `systemd` will wake the supervisor by itself."""
     return _active(f"{UNIT_NAME}.timer")
 
 
 def timers_on():
-    """Whether each of the brain's timers runs: the supervisor's wake, the copy's sync, Bazras's look, the backup."""
+    """Whether each of the brain's timers runs: the supervisor's wake, the copy's sync, Bazras's look, the backup, the
+    watchdog."""
     return {name: _active(f"{UNIT_NAME}{suffix}.timer")
-            for name, suffix in (("supervisor", ""), ("sync", "-sync"), ("bazras", "-bazras"), ("backup", "-backup"))}
+            for name, suffix in (("supervisor", ""), ("sync", "-sync"), ("bazras", "-bazras"), ("backup", "-backup"),
+                                 ("watchdog", "-watchdog"))}
 
 
 def start_cycle():
@@ -257,13 +336,14 @@ def main():
     if not args.install and not args.enable and not args.dashboard:
         print(render_service(config), render_timer(config), render_sync_service(config), render_sync_timer(config),
               render_dashboard(config), render_bazras_service(config), render_bazras_timer(config),
-              render_backup_service(config), render_backup_timer(config), sep="\n")
+              render_backup_service(config), render_backup_timer(config), render_watchdog_service(config),
+              render_watchdog_timer(config), sep="\n")
         return 0
     install(config)
     if args.enable:
         subprocess.run(["systemctl", "--user", "enable", "--now", f"{UNIT_NAME}.timer", f"{UNIT_NAME}-sync.timer",
-                        f"{UNIT_NAME}-bazras.timer", f"{UNIT_NAME}-backup.timer", f"{UNIT_NAME}-dashboard.service"],
-                       check=True)
+                        f"{UNIT_NAME}-bazras.timer", f"{UNIT_NAME}-backup.timer", f"{UNIT_NAME}-dashboard.service",
+                        *([WATCHDOG_TIMER] if config.settings.watchdog.enabled else [])], check=True)
     elif args.dashboard:
         subprocess.run(["systemctl", "--user", "enable", "--now", f"{UNIT_NAME}-dashboard.service"], check=True)
     return 0

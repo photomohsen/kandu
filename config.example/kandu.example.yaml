@@ -76,6 +76,9 @@ backup:                        # optional; a daily copy of local/ and state/, wh
   destination: ~/kandu-backups # a folder on the brain's machine, outside local/ and state/; logs/ is left out
   keep: 7                      # how many copies stay; the oldest go only after a new copy is good
 
+watchdog:                      # optional; every 10 minutes it starts a timer or dashboard of Kandu's own that died (DESIGN §12)
+  enabled: false               # turn it on in the dashboard's settings, which also starts its timer; after a change here, `kandu.timer --enable` does
+
 upstream:                      # optional; how far this install's main is from the public Kandu it came from (DESIGN §12)
   enabled: false               # off until you turn it on; the check only fetches and counts, it never merges or pushes
   remote: upstream             # the git remote of the public repo in this install

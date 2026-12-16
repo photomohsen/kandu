@@ -109,6 +109,12 @@ EVENT_FIELDS = {
     "notification_held": ("kind", "key", "message"),  # past `notify.max_texts_per_day`: it waits for the next digest
     "digest_skipped": ("day",),  # nothing waited at the digest's hour, so no digest went that day
     "stop_kept": ("since",),  # the owner keeps the stop that began then: no digest goes only to show it
+    "unit_started": ("unit", "why"),  # the watchdog started, or restarted, one of Kandu's own units
+    "unit_given_up": ("unit", "why"),  # it was started as often as the limit allows: the user hears once
+    "unit_stopped": ("unit",),  # an enabled unit that a person stopped: the next digest names it
+    "unit_clear": ("unit",),  # a unit given up or stopped runs well again, or is no longer enabled
+    "watchdog_started": ("since",),  # the dashboard started the timer of a watchdog silent since then
+    "watchdog_silent": ("since", "timer_on"),  # the watchdog is still silent, or its timer is off: the user hears once
     "copy_not_read": ("detail",),
     "cleaned": TASK_FIELDS + ("what", "target"),
     "clean_kept": TASK_FIELDS + ("what", "target", "reason"),
@@ -220,6 +226,8 @@ class StateStore:
         self.clean_since_file = self.root / "clean-since"  # Only a task merged after this is cleaned up.
         self.version_read_file = self.root / "version-read"  # The newest version whose upgrade notice was read.
         self.upstream_seen_file = self.root / "upstream-issues-seen.json"  # Issue numbers Didban lists no more, by repo.
+        self.watchdog_file = self.root / "watchdog.json"  # What the watchdog's next pass must know of the last one.
+        self.heartbeat_file = self.root / "watchdog-heartbeat"  # When the watchdog last ran every check to its end.
         self.listeners = []  # Called with each event once it is in the log.
         self._read_days = {}  # Each day file as last read: what it looked like then, and its events.
         self._read_lock = threading.Lock()  # Pages that ask at once wait for one read, not one each.
@@ -521,6 +529,27 @@ class StateStore:
             seen = {}
         seen[repo.lower()] = sorted(set(seen.get(repo.lower(), [])) | {int(number)})
         self._write_private(self.root, self.upstream_seen_file.name, json.dumps(seen, indent=2) + "\n")
+
+    def watchdog_memory(self):
+        """What the watchdog's last pass left for the next; empty before the first, and when it cannot be read."""
+        try:
+            kept = json.loads(self.watchdog_file.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return {}
+        return kept if isinstance(kept, dict) else {}
+
+    def write_watchdog_memory(self, memory):
+        self._write_private(self.root, self.watchdog_file.name, json.dumps(memory) + "\n")
+
+    def heartbeat(self):
+        """When the watchdog last ran every check to its end, or None."""
+        try:
+            return datetime.fromisoformat(self.heartbeat_file.read_text(encoding="utf-8").strip())
+        except (FileNotFoundError, ValueError):
+            return None
+
+    def beat(self, now):
+        self._write_private(self.root, self.heartbeat_file.name, now.isoformat(timespec="seconds") + "\n")
 
     def pause_project(self, name):
         self._make_dirs()

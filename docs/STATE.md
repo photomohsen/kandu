@@ -14,6 +14,8 @@ state/
   zanbourdar-reports/*.txt  a report of Zanbourdar's for Didban's next start, forgotten once it is shown
   gh/2026-11-03.jsonl     each gh call Kandu and its agents made that day, and samples of GitHub's limit
   renames.json            each project rename, oldest first: `old`, `new` and `at`
+  watchdog-heartbeat      when the watchdog last ran every check to its end
+  watchdog.json           what the watchdog's next pass must know of the last one
 ```
 
 ## Rules
@@ -82,7 +84,13 @@ state/
 | `notification_failed` | `kind`, `key`, `reason` |
 | `notification_held` | `kind`, `key`, `message`: the day's `notify.max_texts_per_day` was reached, so this message was not sent; the next digest counts it (`message` names the message, never its words) |
 | `stop_kept` | `since`: the user chose to keep the stop that began then (the time of `state/stopped`), so no digest goes only to show it; a later stop needs its own |
-| `digest_skipped` | `day`: nothing waited for the user at `notify.digest_at`, or only a kept stop or a paused project stood, so no digest went that day. A digest that went is a `notification_sent` of kind `digest`, key `digest:<day>` |
+| `digest_skipped` | `day`: nothing waited for the user at `notify.digest_at`, or only a kept stop or a paused project stood, and no stopped unit was to be named, so no digest went that day. A digest that went is a `notification_sent` of kind `digest`, key `digest:<day>` |
+| `unit_started` | `unit`, `why` (`failed`, `never ran`, `no answer` or `late digest`): the watchdog started, or restarted, one of Kandu's own units; three in 24 hours is the limit |
+| `unit_given_up` | `unit`, `why`: the unit needed a start past that limit, so the watchdog stopped trying; the user hears once |
+| `unit_stopped` | `unit`: an enabled unit that a person stopped; the next digest names it once |
+| `unit_clear` | `unit`: a unit given up or stopped runs well again, or is no longer enabled |
+| `watchdog_started` | `since`: the dashboard started the timer of a watchdog whose last heartbeat was then (null: never), once per silence |
+| `watchdog_silent` | `since`, `timer_on`: the watchdog stayed silent after that start, or its timer is off (`timer_on` false); the user hears once per silence |
 | `project_paused` | `project` |
 | `project_resumed` | `project` |
 | `machine_down` | `machine`, `since`: the machine stopped answering; an outage starts |

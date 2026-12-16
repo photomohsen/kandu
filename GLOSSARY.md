@@ -81,6 +81,8 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Stopping** | Kandu after Stop while runs still finish their step: nothing new starts, and once the last run ends it is stopped |
 | **Standing stop** | A stop that has not been resumed. It makes a daily digest every day until the user presses Resume or Keep stopped; only Resume lifts it |
 | **Keep stopped** | The user's answer to a standing stop: it stays, and is one line in a digest that goes anyway (`stop_kept`) |
+| **Watchdog** | The timer that, every 10 minutes and as its own process, starts Kandu's own timers and dashboard again when they died; it calls no model and no GitHub. Avoid: Didban, Bazras, monitor |
+| **Heartbeat** | The time of the watchdog's last pass in which every check ran to its end; the dashboard notices when it is old |
 | **Live check** | Seeing the result in the deployed software, not only in tests |
 | **Check** | A read-only run the queen sends to find one thing out about a task; the run is the checker |
 | **Drop ask** | The question to the user to drop one blocker from a task's `Blocked by`, with the reason; only the user's yes on the dashboard takes it out of the issue. The queen asks it, and so does code, once, about a blocker that can never be done: a PR closed without a merge, or a number that is no issue and no PR. Only the queen's own asks are off until the user turns them on |

@@ -4,9 +4,10 @@ The dashboard's own clock sends it at `notify.digest_at`, once a day, read from 
 shows (waiting.py). Items are grouped by project, then by kind, and each group carries Kandu's recommended answer in
 fixed words, so ten similar items are one group. A day with nothing waiting gets no digest. While Kandu is stopped, the
 stop is the first line every day, also when nothing else waits, until the user resumes Kandu or keeps it stopped; a
-stop they keep and each paused project are one line in a digest that goes anyway. The digest also counts the messages
-the daily cap (`notify.max_texts_per_day`) held since the last one. A yes/no item carries its two buttons
-when `notify.telegram.buttons` is on; a press goes through the dashboard's own action (telegram_bot.py).
+stop they keep and each paused project are one line in a digest that goes anyway. One of Kandu's own units that a
+person stopped is named once, in the next digest (watchdog.py). The digest also counts the messages the daily cap
+(`notify.max_texts_per_day`) held since the last one. A yes/no item carries its two buttons when
+`notify.telegram.buttons` is on; a press goes through the dashboard's own action (telegram_bot.py).
 """
 from datetime import datetime, timedelta
 
@@ -48,6 +49,18 @@ def held_since_last(store):
             elif event["type"] == "notification_held":
                 held.add((event["kind"], event["key"], event["message"]))
     return len(held) + once
+
+
+def stopped_units(store):
+    """Kandu's own units that a person stopped since the last digest and that still are: each is named once."""
+    last = {}  # each unit's newest event
+    for day in reversed(store.days()):
+        for event in reversed(store.events(day)):
+            if event["type"] == "notification_sent" and event["kind"] == DIGEST:
+                return sorted(unit for unit, kind in last.items() if kind == "unit_stopped")
+            if event["type"] in ("unit_stopped", "unit_clear", "unit_started", "unit_given_up"):
+                last.setdefault(event["unit"], event["type"])
+    return sorted(unit for unit, kind in last.items() if kind == "unit_stopped")
 
 
 def groups(items):
@@ -97,13 +110,16 @@ def _holds(items, words, zone):
     return opening, along
 
 
-def render(items, held, language, theme=themes.DEFAULT, local_dir=None, link="", machine=None, now=None, zone=""):
+def render(items, held, language, theme=themes.DEFAULT, local_dir=None, link="", machine=None, now=None, zone="",
+           stopped=()):
     """The digest's text: a stop that waits for an answer, how many things wait, each group with its count, tasks and
-    recommended answer, a kept stop and the paused projects, what the cap held, one link, and the footer (footer.py).
+    recommended answer, a kept stop, the paused projects, the `stopped` units of Kandu's own, what the cap held, one
+    link, and the footer (footer.py).
     An agent's or the user's own words show only for a group of one, cut short. When it would pass Telegram's length,
     the last groups give way to a line that sends the user to the dashboard, so the rest always stays."""
     words = messages(language, theme, local_dir)
     opening, along = _holds(items, words, zone)
+    along += [f"• {words['digest_unit_stopped'].format(unit=unit)}" for unit in stopped]
     head = opening + [f"{MARKS[YOUR_TURN]} {words['digest_title']}",
                       words["digest_count"].format(count=waiting.count(items))]
     tail = ((["", *along] if along else []) + (["", words["digest_held"].format(held=held)] if held else [])
@@ -147,14 +163,14 @@ def tick(store, notify, read_queue, adapter=None, language="en", theme=themes.DE
         return None
     day = now.date().isoformat()
     try:
-        items, held = read_queue(), held_since_last(store)
-        if all(waiting.quiet(item) for item in items) and not held:
+        items, held, stopped = read_queue(), held_since_last(store), stopped_units(store)
+        if all(waiting.quiet(item) for item in items) and not held and not stopped:
             store.record("digest_skipped", day=day)
             return "skipped"
         telegram = notify.telegram
         zone = getattr(notify, "timezone", "")
         adapter = adapter or Telegram(telegram.bot_token_env, telegram.chat_id_env, notify.machine, zone)
-        text = render(items, held, language, theme, local_dir, notify.link, notify.machine, now, zone)
+        text = render(items, held, language, theme, local_dir, notify.link, notify.machine, now, zone, stopped)
         buttons = markup(items, language, theme, local_dir) if getattr(telegram, "buttons", False) else None
         adapter.send(text, buttons) if buttons else adapter.send(text)
     except Exception as e:

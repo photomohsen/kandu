@@ -50,8 +50,9 @@ class TimersTest(unittest.TestCase):
         with mock.patch.object(subprocess, "run", systemctl):
             on = timer.timers_on()
         self.assertEqual(asked, [["systemctl", "--user", "is-active", unit] for unit in
-                                 ("kandu.timer", "kandu-sync.timer", "kandu-bazras.timer", "kandu-backup.timer")])
-        self.assertEqual(on, {"supervisor": True, "sync": False, "bazras": True, "backup": False})
+                                 ("kandu.timer", "kandu-sync.timer", "kandu-bazras.timer", "kandu-backup.timer",
+                                  "kandu-watchdog.timer")])
+        self.assertEqual(on, {"supervisor": True, "sync": False, "bazras": True, "backup": False, "watchdog": False})
 
 
 class DashboardTest(Base):

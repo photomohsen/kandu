@@ -36,6 +36,7 @@ CHANGES = {
     "supervisor.auto_merge": ("true", lambda s: s.supervisor.auto_merge),
     "supervisor.unreachable_alert_hours": ("6", lambda s: s.supervisor.unreachable_alert_hours),
     "bazras.at": ("07:30", lambda s: s.bazras.at),
+    "watchdog.enabled": ("true", lambda s: s.watchdog.enabled),
     "upstream.enabled": ("true", lambda s: s.upstream.enabled),
     "upstream.remote": ("public", lambda s: s.upstream.remote),
     "upstream.branch": ("stable", lambda s: s.upstream.branch),
@@ -59,7 +60,8 @@ class Base(unittest.TestCase):
         self.restarted = []
         self.api = Api(load_config(self.local), self.store, None, self.root / "logs", TOKEN, timer_on=lambda: True,
                        local_dir=self.local, restart=self.restarted.append,
-                       owners=lambda: ["your-github-login", "acme-org", "other-org"])
+                       owners=lambda: ["your-github-login", "acme-org", "other-org"],
+                       watchdog_timer=lambda config: None)
 
     def file(self):
         return (self.local / "kandu.yaml").read_text(encoding="utf-8")
