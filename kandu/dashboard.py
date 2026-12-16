@@ -224,8 +224,11 @@ def tests_state(store, task, head, is_open):
             "asked": asked and not waiting, "can_test_again": waiting and is_open}
 
 
-def flower_marks(store):
-    """What each task's flower shows beyond its column. The local log alone, so it costs GitHub nothing."""
+def flower_marks(store, standing=None):
+    """What each task's flower shows beyond its column. The local log alone, so it costs GitHub nothing.
+
+    `standing` holds the queen's standing questions, when the caller already has them.
+    """
     events = queen.all_events(store)
     marks = {}
     asked = {}  # the questions each task's reviews asked: a yes answers them
@@ -268,7 +271,7 @@ def flower_marks(store):
     for question in questions.open_questions(store, events):
         if question["task"] in marks:
             marks[question["task"]]["questions"] += 1
-    for asked in (queen.last_report(store) or {}).get("questions", []):
+    for asked in (queen.last_report(store, standing) or {}).get("questions", []):
         if asked["task"] in marks:
             marks[asked["task"]]["yours"] = True
             status = marks[asked["task"]]["status"]
@@ -359,6 +362,8 @@ class Api:
         self._queue_finished = None
         self._queue_versions = None
         self._queue_lock = threading.Lock()
+        self._log_read = None  # the log's stamp, and what `_read_log` worked out from the log as it was then
+        self._log_lock = threading.Lock()
 
     def refresh_config(self):
         """Takes a changed config without a restart, so a new project shows in its own patch.
@@ -378,9 +383,19 @@ class Api:
             self.flights.config = config
             self._queue_time = None  # a new project's tasks need a new read
 
+    def _read_log(self):
+        """Each task's marks and the queen's standing questions, worked out once for each state of the log. Pages that
+        ask at once share that one reading. Both are shared: never change them."""
+        with self._log_lock:
+            stamp = self.store.log_stamp()  # before the read, so a later event is never missed
+            if self._log_read is None or self._log_read[0] != stamp:
+                standing = queen.standing_questions(queen.all_events(self.store))
+                self._log_read = stamp, (flower_marks(self.store, standing), standing)
+            return self._log_read[1]
+
     def state(self, query):
         limits = self.config.settings.claude.limits
-        marks = self._open_marks(flower_marks(self.store))
+        marks = self._open_marks(self._read_log()[0])
         waiting_now = self.waiting(marks)
         tokens = self._project_tokens()
         return self.store.read_current() | {
@@ -612,7 +627,8 @@ class Api:
         From the local log, Kandu's copy and the last queue read, so it costs GitHub nothing. Only open tasks count;
         an unreadable copy counts them all. The by-hand tasks come from the last queue read.
         """
-        marks = self._open_marks(flower_marks(self.store)) if marks is None else marks
+        all_marks, standing = self._read_log()
+        marks = self._open_marks(all_marks) if marks is None else marks
         events = queen.all_events(self.store)
         found = {}  # the copy is read once, and only when something is to be checked against it
 
@@ -625,7 +641,7 @@ class Api:
                    for column in columns.values() for entry in column if entry["yours"]]
         return waiting.queue(
             marks, lambda task: by_repo.get(task.partition("#")[0]), self.config.settings.supervisor.queen,
-            queen_questions=[{"task": e["task"], "question": e["note"]} for e in queen.standing_questions(events)
+            queen_questions=[{"task": e["task"], "question": e["note"]} for e in standing
                              if is_open(e["task"])],
             review_questions=[q for q in questions.open_questions(self.store, events) if is_open(q["task"])],
             splits=[s | {"fingerprint": split.fingerprint(s)} for s in split.pending(self.store) if is_open(s["task"])],
@@ -745,7 +761,7 @@ class Api:
         return (self.store.paused_projects() & active) | {p.name for p in self.config.projects if p.paused}
 
     def _queen_report(self):
-        report = queen.last_report(self.store)
+        report = queen.last_report(self.store, self._read_log()[1])
         if report is None:
             return None
         report = report | {"questions": self._open_questions(report["questions"])}

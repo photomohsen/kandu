@@ -8,6 +8,7 @@ a caller must never pass a prompt, command output or a secret in one.
 import fcntl
 import json
 import os
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -219,6 +220,8 @@ class StateStore:
         self.version_read_file = self.root / "version-read"  # The newest version whose upgrade notice was read.
         self.upstream_seen_file = self.root / "upstream-issues-seen.json"  # Issue numbers Didban lists no more, by repo.
         self.listeners = []  # Called with each event once it is in the log.
+        self._read_days = {}  # Each day file as last read: what it looked like then, and its events.
+        self._read_lock = threading.Lock()  # Pages that ask at once wait for one read, not one each.
 
     def _make_dirs(self):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -260,17 +263,42 @@ class StateStore:
 
         Lines are split on newlines only: JSON text may hold other line separators. The log is never edited, so an
         event written before a project was renamed is read with the name the project has now.
+
+        A day file is read again only when it or the renames changed. The list is the caller's own, but its events
+        are shared with every other reader: never change one.
         """
+        with self._read_lock:
+            file = self._file_stamp(day)  # before the read, so a later event is never missed
+            if file is None:
+                self._read_days.pop(day, None)
+                return []
+            renames = self.renames()
+            seen = (file, renames)
+            kept = self._read_days.get(day)
+            if kept is None or kept[0] != seen:
+                kept = self._read_days[day] = (seen, self._read_day(day, renames))
+            return list(kept[1])
+
+    def _file_stamp(self, day):
+        try:
+            stat = (self.events_dir / f"{day}.jsonl").stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    def log_stamp(self):
+        """Equal as long as the whole log reads the same: it changes with every new event and every rename."""
+        return [(day, self._file_stamp(day)) for day in self.days()], self.renames()
+
+    def _read_day(self, day, renames):
         path = self.events_dir / f"{day}.jsonl"
-        if not path.exists():
-            return []
         events = []
         for line in path.read_bytes().split(b"\n"):
             try:
                 events.append(json.loads(line.decode("utf-8")))
             except (UnicodeDecodeError, json.JSONDecodeError):
                 continue
-        return self._renamed(events)
+        return self._renamed(events, renames)
 
     def renames(self):
         """Each project rename, oldest first: `old`, `new` and `at`, when it was made."""
@@ -284,9 +312,10 @@ class StateStore:
             return
         self._write_private(self.root, self.renames_file.name, json.dumps(renames, ensure_ascii=False))
 
-    def _renamed(self, events):
+    @staticmethod
+    def _renamed(events, renames):
         """An event's project as it is named now: each rename made at or after the event, in turn."""
-        renames = [(r["old"], r["new"], datetime.fromisoformat(r["at"])) for r in self.renames()]
+        renames = [(r["old"], r["new"], datetime.fromisoformat(r["at"])) for r in renames]
         if not renames:
             return events
         for event in events:

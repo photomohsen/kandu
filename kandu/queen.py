@@ -417,12 +417,12 @@ def why_no_rework(pr, merged):
     return None
 
 
-def _look_start(events, finished):
+def _look_start(run, finished):
     """When the look that ended in `finished` was given its board: the start of her run, or its end if unknown.
 
-    Events carry whole seconds, so an event in the second her run started counts as given to her.
+    `run` is the look's `run_finished` event, or None. Events carry whole seconds, so an event in the second her run
+    started counts as given to her.
     """
-    run = next((e for e in events if e["type"] == "run_finished" and e.get("run_id") == finished["run_id"]), None)
     if run is None or not isinstance(run.get("duration_ms"), int):
         return datetime.fromisoformat(finished["ts"])
     start = datetime.fromisoformat(run["ts"]) - timedelta(milliseconds=run["duration_ms"])
@@ -436,16 +436,21 @@ def standing_questions(events):
     given something new on the task judged it again. A look that was not given the task, since nothing new happened
     on it, leaves the question standing.
     """
+    asked_about = {e["task"] for e in events if e["type"] == "queen_decided" and e["action"] == "ask_user"}
+    runs = {}  # each run's first `run_finished`, found in one pass: a search for each look would read the log again
+    for event in events:
+        if event["type"] == "run_finished":
+            runs.setdefault(event.get("run_id"), event)
     asks, reopened, shapes = {}, {}, {}
     for event in events:
         task = event.get("task")
         if event["type"] == "queen_finished":
-            start = _look_start(events, event)
+            start = _look_start(runs.get(event["run_id"]), event)
             for key in [key for key, when in reopened.items() if when <= start]:
                 asks.pop(key, None)
                 del reopened[key]
             continue
-        if not task:
+        if task not in asked_about:
             continue
         if event["type"] == "queen_decided" and event["action"] == "ask_user":
             asks[task] = event
@@ -459,13 +464,17 @@ def standing_questions(events):
     return sorted(asks.values(), key=lambda e: e["ts"])
 
 
-def last_report(store):
-    """Her newest brief and her questions that still wait for the user (`standing_questions`), or None."""
+def last_report(store, standing=None):
+    """Her newest brief and her questions that still wait for the user (`standing_questions`), or None.
+
+    A caller that already has the standing questions passes them.
+    """
     events = all_events(store)
     looks = [i for i, e in enumerate(events) if e["type"] == "queen_finished"]
     if not looks:
         return None
-    questions = [{"task": e["task"], "question": e["note"]} for e in standing_questions(events)]
+    questions = [{"task": e["task"], "question": e["note"]}
+                 for e in (standing_questions(events) if standing is None else standing)]
     run_id = events[looks[-1]]["run_id"]
     run = next((e for e in events if e["type"] == "run_finished" and e["run_id"] == run_id), None)
     usage = run["models"].values() if run else ()
