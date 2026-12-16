@@ -88,7 +88,7 @@ class LongLogTest(Base):
                     ("phase_changed", {"phase": rnd.choice(["work", "review"])}),
                     ("review_finished", {"run_id": f"r{look}", "round": 1, "head_sha": f"s{look}", "findings": [],
                                          "blockers": rnd.randint(0, 1), "door": "two-way", "criteria_met": True,
-                                         "wait_for_user": [f"why {look}?"], "user_brief": "", "criteria": []}),
+                                         "wait_for_user": [f"why {look}?"], "user_brief": ""}),
                     ("task_finished", {"outcome": rnd.choice(["merged", "blocked", "failed"])}),
                     ("user_approved", {"head_sha": f"s{look - 1}"}),
                 ])
@@ -174,7 +174,7 @@ class LongLogTest(Base):
         now = datetime.now().astimezone()
         self.store.record("review_finished", now=now, task=f"{REPO}#1", project="website", run_id="r", round=1,
                           head_sha="s", findings=[], blockers=0, door="two-way", criteria_met=True,
-                          wait_for_user=["Which one?"], user_brief="", criteria=[])
+                          wait_for_user=["Which one?"], user_brief="")
         projects = lambda: {item["project"] for item in self.api.state({})["waiting"] if item["kind"] == "review_question"}
         self.assertEqual(projects(), {"website"})
         self.store.write_renames([{"old": "website", "new": "shop", "at": (now + timedelta(seconds=1)).isoformat()}])

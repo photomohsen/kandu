@@ -31,6 +31,12 @@ STOPPED_BY_USER = "stopped by the user"  # the user did it, so it is no news to 
 BOARDS_UNREADABLE = "could not read the boards"
 QUEEN_TROUBLE = "the queen could not look"
 LIMIT_SLEEPS = ("5-hour usage", "weekly usage", "the queen reached her daily token limit")
+# Each limit Kandu sleeps for, by how its reason starts (usage.over_limit, the supervisor's `_queen_limit`); the
+# weekly pace is the weekly reason that names the day of the week.
+SESSION_LIMIT, WEEKLY_LIMIT, PACE_LIMIT, QUEEN_LIMIT = "session", "weekly", "pace", "queen_daily"
+PACE_WORDS = " of 7 allows "
+# The word each limit has in the text: `usage_` and this, a key of the language file's `messages`.
+USAGE_WORDS = {SESSION_LIMIT: "session", WEEKLY_LIMIT: "week", PACE_LIMIT: "pace", QUEEN_LIMIT: "queen"}
 USAGE_UNKNOWN = "usage unknown"
 # `/usage` answered in words Kandu could not read, or not in time: no sign of login trouble.
 USAGE_UNREADABLE = ("unknown shape", "TimeoutExpired", "no JSON result")
@@ -69,7 +75,7 @@ LEVELS = {"pr_ready": YOUR_TURN, "pr_held": YOUR_TURN, "split": YOUR_TURN, "flig
           "task_done": DONE, "task_replaced": DONE,
           "split_made": FOR_YOUR_INFO, "check_not_run": FOR_YOUR_INFO,
           "queen_split": FOR_YOUR_INFO,
-          "blocker_rewritten": FOR_YOUR_INFO, "upstream": FOR_YOUR_INFO,
+          "blocker_rewritten": FOR_YOUR_INFO, "criterion_moved": FOR_YOUR_INFO, "upstream": FOR_YOUR_INFO,
           "usage_limit": FOR_YOUR_INFO, "project_limit": FOR_YOUR_INFO, "machine_back": FOR_YOUR_INFO,
           "watchdog_silent": HEADS_UP, "watchdog_off": YOUR_TURN,
           "main_green": DONE}  # Everything else stops work: STUCK.
@@ -105,13 +111,24 @@ class Message:
     wait: dict | None = None  # what the task waits on from the user, where and the next step (waits.py)
 
 
-def _usage_values(reason):
-    """Which limit stopped the work, how far usage is, the user's limit, and when work can resume, from the reason."""
-    which = ("queen" if reason.startswith(LIMIT_SLEEPS[2]) else "pace" if ALLOWED.search(reason)
-             else "session" if reason.startswith(LIMIT_SLEEPS[0]) else "week")
+def limit_of(reason):
+    """Which limit a sleep's reason names, or None when it names no limit."""
+    if reason.startswith(LIMIT_SLEEPS[0]):
+        return SESSION_LIMIT
+    if reason.startswith(LIMIT_SLEEPS[1]):
+        return PACE_LIMIT if PACE_WORDS in reason else WEEKLY_LIMIT
+    if reason.startswith(LIMIT_SLEEPS[2]):
+        return QUEEN_LIMIT
+    return None
+
+
+def _usage_values(reason, ends=None):
+    """Which limit stopped the work, how far usage is, the user's limit, and when work can resume: `ends`, when the
+    stop event kept it (`limit_ends`), else the time the reason names."""
+    which = USAGE_WORDS[limit_of(reason)]
     found = [PERCENT.search(reason), LIMIT.search(reason) or ALLOWED.search(reason), RESUMES.search(reason)]
     percent, limit, resumes = (m and m.group(1) for m in found)
-    return {"which": which, "percent": percent, "limit": limit, "resumes": resumes}
+    return {"which": which, "percent": percent, "limit": limit, "resumes": ends or resumes}
 
 
 def _sleep_message(event):
@@ -121,13 +138,14 @@ def _sleep_message(event):
         return Message("failure", "cycle_trouble", "sleep:trouble", True)
     if reason.startswith(QUIET_SLEEPS) or reason == STOPPED_BY_USER:
         return None
-    if reason.startswith(LIMIT_SLEEPS[2]):
+    limit = limit_of(reason)
+    if limit == QUEEN_LIMIT:
         # It holds every project until the day ends: an outage, told once a day, with the time it began.
         return Message("usage_limit", "queen_limit", f"sleep:queen_limit:{event['ts'][:10]}",
                        values={"since": _clock(event["ts"])})
-    if reason.startswith(LIMIT_SLEEPS):
+    if limit is not None:
         # Each limit has its own key, so one told before cannot hide another that follows it.
-        values = _usage_values(reason)
+        values = _usage_values(reason, event.get("limit_ends"))
         return Message("usage_limit", "usage_limit", f"sleep:limit:{values['which']}", True, values=values)
     if (reason.startswith(USAGE_UNKNOWN) and LOGIN_REFUSED not in reason
             and any(words in reason for words in USAGE_UNREADABLE)):
@@ -241,6 +259,9 @@ def message_for(event, queen=False):
     if kind == "blocker_rewritten" and event["when"] == "defined":  # one waiting before the split is no news
         return Message("task_done", "blocker_rewritten", values={
             "task": event["task"], "project": event.get("project"), "old": event["old"], "new": event["new"]})
+    if kind == "criterion_moved" and event.get("by", "queen") == "queen":  # the user's own move is no news to them
+        return Message("task_done", "criterion_moved", values={
+            "task": event["task"], "project": event.get("project"), "on": event["on"]})
     if kind == "queen_decided" and event["action"] == "ask_user":
         # Once per task until the owner acts on it: each look while it still waits asks again, in new words.
         return Message("needs_decision", "queen_asks", f"{QUEEN_ASKS_KEY}{event['task']}", True, values={

@@ -128,6 +128,58 @@ def check_task(github, repo, title, body, local_dir, priority, kind, size, deadl
     check_text(github, repo, title, body, local_dir)
 
 
+# The whole user path a task made by the `kandu` command's `create_task` holds (DESIGN §13).
+USER_PATH = "User path"
+USER_PATH_PARTS = ("Steps", "What the user sees while it runs", "Input of real size", "On failure")
+WALKED_ONCE = ("whole path", "real input")  # the words of the criterion that walks the whole path once
+CRITERIA_SECTION, BLOCKED_BY_SECTION = "Acceptance criteria", "Blocked by"
+
+
+def check_user_path(body, criteria):
+    """Refuses a task that does not hold the whole user path, naming each part it lacks: under `## User path`,
+    a `###` section with text for each of USER_PATH_PARTS, and a criterion that walks the whole path once
+    with real input."""
+    path = section_text(body, USER_PATH)
+    parts = {}
+    for match in re.finditer(r"^### (.+?)[ \t]*\n(.*?)(?=^### |\Z)", path or "", re.MULTILINE | re.DOTALL):
+        parts[match.group(1)] = HTML_COMMENT.sub("", match.group(2)).strip()
+    missing = [f"### {part}" for part in USER_PATH_PARTS if not parts.get(part)]
+    if not any(all(word in criterion.lower() for word in WALKED_ONCE) for criterion in criteria):
+        missing.append("a criterion that the " + " is walked once with ".join(WALKED_ONCE))
+    if missing:
+        raise TaskError(f"the task lacks the whole user path; under `## {USER_PATH}` it misses: {'; '.join(missing)}"
+                        if path is not None else f"the task lacks the whole user path: it has no `## {USER_PATH}`, "
+                        f"and misses: {'; '.join(missing)}")
+
+
+def task_body(body, criteria, blocked_by):
+    """The issue's body: the given text, then its acceptance criteria and its blockers in their own sections."""
+    for name in (CRITERIA_SECTION, BLOCKED_BY_SECTION):
+        if section_text(body, name) is not None:
+            raise TaskError(f"give `{name}` on its own, not in the body")
+    if not criteria:
+        raise TaskError("a task needs its acceptance criteria")
+    body = with_section(body, CRITERIA_SECTION, "\n".join(f"- [ ] {' '.join(c.split())}" for c in criteria))
+    return with_section(body, BLOCKED_BY_SECTION, "\n".join(f"- {b.strip()}" for b in blocked_by) or "none")
+
+
+def check_order(store, order):
+    if order is not None and (store is None or intake.find_order(store, order) is None):
+        raise TaskError(f"no order {order}: give the id `kandu.intake add` printed")
+
+
+def propose_task(config, github, project_name, repo, title, body, local_dir, priority, kind, size, deadline, store,
+                 order=None):
+    """The task `create_task` would make with these, checked as it checks them, changing nothing: what a yes is to."""
+    project, repo = find_project(config, project_name, repo)
+    check_order(store, order)
+    body, rewrites = waits_for_slices(body, repo, lambda key: last_slice(store, key))
+    check_task(github, repo, title, body, local_dir, priority, kind, size, deadline)
+    return {"project": project.name, "repo": repo, "title": title, "body": body, "priority": priority,
+            "kind": kind, "size": size, "deadline": deadline, "order": order,
+            "rewritten": [f"{old} -> {new}" for old, new in rewrites]}
+
+
 def last_slice(store, key):
     """The slice that ends a split task, or None when `key` was not split. A slice split again leads on to its own."""
     last, seen = None, set()
@@ -287,8 +339,7 @@ def create_task(config, github, project_name, repo, title, body, local_dir, prio
     `order` is the id of the request the task is made for, open or closed; it needs `store`, which records it.
     """
     project, repo = find_project(config, project_name, repo)
-    if order is not None and (store is None or intake.find_order(store, order) is None):
-        raise TaskError(f"no order {order}: give the id `kandu.intake add` printed")
+    check_order(store, order)
     rewrites = []
     if store is not None:
         body, rewrites = waits_for_slices(body, repo, lambda key: last_slice(store, key))

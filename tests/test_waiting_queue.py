@@ -198,8 +198,8 @@ class CapTest(QueueBase):
         for number in (1, 2):
             self.queen_asks(number)
         sent = len(self.adapter.sent)
-        self.store.record("supervisor_slept", reason="the queen reached her daily token limit", next_wake=None)
-        self.store.record("supervisor_slept", reason="5-hour usage at 88%, limit 80%", next_wake=None)
+        self.store.record("supervisor_slept", reason="the queen reached her daily token limit", next_wake=None, limit_ends=None)
+        self.store.record("supervisor_slept", reason="5-hour usage at 88%, limit 80%", next_wake=None, limit_ends=None)
         self.store.listeners[0].__self__.crashed(RuntimeError())
         self.finished(5, "deploy_failed")
         self.store.record("machine_unreachable", machine="m1", since="2026-12-10T10:00:00", waiting="o/r#7")
@@ -238,7 +238,7 @@ class AnsweredTest(QueueBase):
         self.queen_asks(3)
         self.store.record("review_finished", task=f"{REPO}#4", project="website", run_id="r", round=1, head_sha="h" * 40,
                           findings=0, blockers=0, door="two-way", criteria_met=True, wait_for_user=["Why?"],
-                          user_brief=None, criteria=None)
+                          user_brief=None)
         self.assertEqual({k for k, _ in self.kinds()}, {"split", "drop_ask", "queen_asks", "review_question"})
         self.store.drop_split(f"{REPO}#1")  # declined on the dashboard or in Telegram
         self.store.record("split_declined", task=f"{REPO}#1", project="website")

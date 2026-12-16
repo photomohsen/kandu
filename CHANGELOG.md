@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.3.0 - 2026-12-16
+
+### Features
+- A project watched by another system gets no chat messages about its tasks (#246)
+- The limits dialog sets today's own limit while the weekly pace is on (#251)
+- One kandu command with read-only tools in JSON (#270)
+- Follow an order: its tasks, how far each got, and what waits for a decision (#274)
+- Write tools in the kandu command: orders, tasks and answers, with idempotency keys and propose-then-confirm (#275)
+- The usage-limit message names the limit and when it ends (#278)
+- Write tools for the board's yeses: splits, held tasks, send back and drop blocker (#277)
+- Write tools for release, project removal, bug reports, upstream issues and hand-offs (#279)
+- Write the merge yes tool: approve_merge (#287)
+- Review a head again when its issue's criteria change (#289)
+- Serve the kandu tools over MCP, one SSH key per caller, with a guide for outside systems (#290)
+
+### Fixes
+- kandu.doctor checks boards from the board copy; --live reads each board from GitHub once (#247) (#248)
+- A waiting task whose issue the user closes ends by itself, with its questions (#259)
+- A task folder whose unfinished merge git refuses to cancel is cleaned when nothing would be lost (#271)
+- A queen's step ends as failed when Kandu's tries for it run out (#272)
+- The queen's rework on a conflicting PR merges the base first (#273)
+- Clicking a failed Kanduban opens a new one (#276)
+- Send back after a second review buys one more round (#291)
+
+### Other
+- README: status is in daily use; weekly pace; Windows not supported yet; fix list numbering
+
 ## 2.2.0 - 2026-12-12
 
 ### Features

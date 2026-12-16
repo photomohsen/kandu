@@ -22,6 +22,7 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Splitter** | A read-only agent that sizes every task in `Backlog` against the scale and proposes how to split a `Large` one |
 | **Base branch** | The branch of a project's repo that Kandu works on and merges into; by default the repo's default branch |
 | **Red main** | A project's state when its tests fail twice on one commit of its default branch (`watch_main`, off by default): its merges wait, no task starts but the one Kandu opens to fix it, and the user is told once until `main` passes |
+| **Criteria fingerprint** | A hash of a task's acceptance criteria as the issue holds them, recorded with each review; when the issue gives another one, the same head is reviewed again against the new criteria |
 | **Run before review** | The one run of a project's tests on a head before its first-round reviewer starts, logged with `stage: review`; the reviewer is given its result, and it is never one of the merge gate's tries |
 | **Queen answers one-way merges** | A project's switch, off by default: on, the queen's yes to a merge answers its one-way door and the review's questions for the user; off, those wait for the user's yes |
 | **Split approval** | Who accepts a project's split proposals, the user or the queen; the user by default, set in the registry or the dashboard's settings section |
@@ -30,7 +31,13 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Group** | The slices of one split task: chained by `Blocked by`, each with its own PR; built side by side, merged one after another |
 | **Reviewer** | A fresh agent that reviews a PR, knowing nothing of how it was built |
 | **Didban** | The control role, run from the machine the user sits at |
-| **Kandu command** | `bin/kandu <tool>`: Kandu's state for any outside system, one read-only tool a subcommand, as text or as JSON with `--json`; it calls what the dashboard and Kandu's commands already use and holds no logic of its own |
+| **Kandu command** | `bin/kandu <tool>`: Kandu's state for any outside system, and what Didban does, one tool a subcommand, as text or as JSON with `--json`; it calls what the dashboard and Kandu's commands already use and holds no logic of its own |
+| **Caller** | The outside system that calls a tool of the Kandu command, named by `--caller` (`cli` when none is given); the event log names it with each change it makes. Over the Kandu MCP, it is a name in `mcp.callers`, known by its own SSH key |
+| **Kandu MCP** | `kandu mcp --caller NAME`: the Kandu command's tools served over MCP's stdio transport, reached through SSH, for one caller; it holds no logic of its own, and is off until `mcp.enabled` is turned on |
+| **Key line** | The `authorized_keys` line `kandu mcp key-line NAME --key FILE` prints for a caller's public key: `restrict`, and forced to run only the Kandu MCP as that caller. The user adds it; Kandu writes no key |
+| **Idempotency key** | The key a caller gives each call of a write tool of the Kandu command (`--key`): the same key and input give back the first result without acting again, and the same key with other input is refused |
+| **User path** | What a task made by the Kandu command's `create_task` must hold under `## User path`: its steps, what the user sees while it runs, input of real size and what happens on failure, with a criterion that the whole path is walked once with real input |
+| **Proposal fingerprint** | A short hash of what a propose-then-confirm tool of the Kandu command would do, given with its proposal; the tool acts only when called again with the fingerprint of what it reads then, so a yes reaches only the version the caller read |
 | **Free flight** | A session the user opens on a task from the dashboard, with full access; Kandu's agents keep running beside it |
 | **Zanbourdar** | Persian for "beekeeper": a session the user opens beside Didban from the dashboard, with full access and tied to no task; it may change Kandu itself |
 | **Kanduban** | A session the user opens on one project from the dashboard, with full access, on the project's own machine in a worktree of its own; it works only in that project and brings its change in through a PR |
@@ -87,6 +94,7 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Live check** | Seeing the result in the deployed software, not only in tests |
 | **Check** | A read-only run the queen sends to find one thing out about a task; the run is the checker |
 | **Drop ask** | The question to the user to drop one blocker from a task's `Blocked by`, with the reason; only the user's yes on the dashboard takes it out of the issue. The queen asks it, and so does code, once, about a blocker that can never be done: a PR closed without a merge, or a number that is no issue and no PR. Only the queen's own asks are off until the user turns them on |
+| **Carried criterion** | An acceptance criterion the queen, or the user's answer to a review question, moved with `defer_criterion` from a task only a later task can finish to that later task's issue, marked `(carried from #n)` there |
 | **Loop guard** | The per-task limit on each of the queen's steps; past it the task stops for the user |
 | **Look** | The dashboard's appearance. The dashboard has one look, Classic new, on every address; a theme changes its words and picture, never the look. Avoid: template, skin |
 | **Theme** | The install's choice of vocabulary, colors, logo and overview picture for every page and message the user sees; the logic never changes with it. Avoid: skin, template |

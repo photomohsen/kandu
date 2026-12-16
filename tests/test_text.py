@@ -40,6 +40,13 @@ class ShippedFilesTest(unittest.TestCase):
         missing = {key for key in keys(english) - keys(persian) if key.split(".")[0] not in own}
         self.assertEqual(missing, set())
 
+    def test_the_criterion_move_has_its_persian_text(self):
+        persian = json.loads((SHIPPED / "fa.json").read_text(encoding="utf-8"))
+        for name in ("criterion_moved", "criterion_move_started", "defer_criterion"):
+            self.assertRegex(persian["values"][name], PERSIAN, name)
+        self.assertRegex(persian["messages"]["criterion_moved"], PERSIAN)
+        self.assertIn("{on}", persian["messages"]["criterion_moved"])
+
     def test_the_check_finds_a_key_the_persian_file_lacks(self):
         english = {"page": {"brand": "Kandu", "queue": "Meadow"}, "messages": {"done": "Done"}}
         self.assertEqual(keys(english) - keys({"page": {"brand": "کندو"}, "messages": {"done": "انجام شد"}}), {"page.queue"})

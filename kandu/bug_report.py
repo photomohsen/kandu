@@ -46,6 +46,19 @@ def target_repo(remote, install_dir):
     return repo
 
 
+def checked(title, body, remote, local_dir, install_dir):
+    """The report as it would be filed, `(title, body, terms, repo)`, once it holds no private term and its repo is
+    known. Raises Refused, naming each line with a private term."""
+    title, body = " ".join(title.split()), body.strip()
+    if not title or not body:
+        raise Refused("a report needs a title and a body")
+    terms = all_terms(local_dir)
+    hits = private_lines(title, body, terms)
+    if hits:
+        raise Refused("private terms found; take them out and run it again:\n" + "\n".join(hits))
+    return title, body, terms, target_repo(remote, install_dir)
+
+
 def report(title, body, terms, repo):
     return "\n".join([
         f"Repo: {repo}",
@@ -68,20 +81,13 @@ def main(argv=None, local_dir=DEFAULT_LOCAL_DIR, install_dir=INSTALL_DIR, out=pr
     parser.add_argument("--yes", action="store_true",
                         help="file the issue on the public repo; the user has said yes to this exact text")
     args = parser.parse_args(argv)
-    title, body = " ".join(args.title.split()), sys.stdin.read().strip()
     try:
         remote = load_config(local_dir).settings.upstream.remote
     except ConfigError as e:
         out(f"refused: config problem: {'; '.join(e.problems)}")
         return REFUSED
     try:
-        if not title or not body:
-            raise Refused("a report needs a title and a body")
-        terms = all_terms(local_dir)
-        hits = private_lines(title, body, terms)
-        if hits:
-            raise Refused("private terms found; take them out and run it again:\n" + "\n".join(hits))
-        repo = target_repo(remote, install_dir)
+        title, body, terms, repo = checked(args.title, sys.stdin.read(), remote, local_dir, install_dir)
     except Refused as e:
         out(f"refused: {e}")
         return REFUSED

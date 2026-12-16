@@ -329,6 +329,21 @@ class QueenReportTest(unittest.TestCase):
         with self.assertRaises(agents.ReplyError):
             agents.parse_queen_report(text.replace('"on": "o/r#2", ', ""))
 
+    def test_a_defer_criterion_decision_names_its_criterion_and_the_task_it_moves_to(self):
+        text = ('{"brief": "b", "decisions": [{"task": "o/r#1", "action": "defer_criterion", "criterion": 3, '
+                '"on": "o/r#4", "note": "n"}]}')
+        decision = agents.parse_queen_report(text)["decisions"][0]
+        self.assertEqual((decision["criterion"], decision["on"]), (3, "o/r#4"))
+        self.assertIn("criterion", agents.QUEEN_SCHEMA["properties"]["decisions"]["items"]["properties"])
+        for broken in (text.replace('"criterion": 3, ', ""), text.replace('"on": "o/r#4", ', ""),
+                       text.replace('"criterion": 3', '"criterion": "3"')):
+            with self.assertRaises(agents.ReplyError):
+                agents.parse_queen_report(broken)
+
+    def test_she_is_told_each_limited_step_and_its_limit(self):
+        prompt = agents.queen_prompt([], [], {}, 3, "en", "2026-01-01")
+        self.assertIn("`defer_criterion`", prompt[prompt.index("## This look"):prompt.index("## Projects")])
+
     def test_she_is_told_whether_she_may_ask_to_drop_a_blocker(self):
         self.assertIn("`drop_blocker` is off", agents.queen_prompt([], [], {}, 3, "en", "2026-01-01"))
         self.assertIn("`drop_blocker` is on", agents.queen_prompt([], [], {}, 3, "en", "2026-01-01",

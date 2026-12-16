@@ -51,6 +51,15 @@ class StatusTest(unittest.TestCase):
         settled = status(review(blockers=1), decision("round_no_commit"), decision("approved", USER_DECIDES))
         self.assertEqual((settled["state"], settled["why"]), ("fine", "waits_for_you"))
 
+    def test_a_task_stopped_after_a_round_that_pushed_nothing_says_so_and_asks_for_no_send_back(self):
+        found = status(review(blockers=1), decision("round_no_commit", "fix round 2: no key"),
+                       event("task_finished", outcome="blocked"))
+        self.assertEqual((found["state"], found["why"], found["detail"]), ("stuck", "blocked_no_commit", "fix round 2: no key"))
+        for lang in ("en", "fa"):
+            self.assertIn("status_blocked_no_commit", words()[lang])
+        self.assertNotIn("send it back", words()["en"]["status_blocked_no_commit"])
+        self.assertEqual(status(event("task_finished", outcome="blocked"))["why"], "blocked")
+
     def test_a_task_that_waits_to_start_says_it_waits_for_its_blocker_by_name_until_it_starts(self):
         waits = status(decision("start_waits", f"blocker {REPO}#2 is not done yet"))
         self.assertEqual((waits["state"], waits["why"], waits["detail"]),

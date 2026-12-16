@@ -138,30 +138,46 @@ def fix_comment(repo, sha):
             "Thank you for the report. Closing this issue; open a new one if it comes back.")
 
 
-def close(github, mirror, project, repo, branch, number, yes, out):
-    """Comments on an issue whose task is Done that it is fixed, and closes it; without `yes` only prints."""
+def close_proposal(github, mirror, project, repo, branch, number):
+    """What closing an issue whose task is Done would send, changing nothing: the issue, whether it is still open,
+    and the comment naming the fix. Raises Refused when it may not be closed."""
+    issue = f"{repo}#{number}"
     items = done_tasks(mirror, project, repo).get(number)
     if not items:
-        raise Refused(f"no Done task of {project.name} names {repo}#{number}; nothing was sent")
+        raise Refused(f"no Done task of {project.name} names {issue}; nothing was sent")
     if not _read(github.issue_is_open, repo, number):
-        out(f"{repo}#{number} is already closed; nothing was done")
-        return
+        return {"issue": issue, "open": False, "comment": None}
     sha = next((s for s in (fix_commit(github, mirror, item) for item in reversed(items)) if s), None)
     if sha is None:
-        raise Refused(f"no fix found: no merged PR or commit closed the task of {repo}#{number}; nothing was sent")
+        raise Refused(f"no fix found: no merged PR or commit closed the task of {issue}; nothing was sent")
     if not _read(github.on_branch, repo, branch, sha):
         raise Refused(f"the fix {sha[:12]} is not on the public repo's {branch} yet; nothing was sent")
-    comment = fix_comment(repo, sha)
-    if not yes:
-        out("\n".join([f"Would comment on {repo}#{number} and close it:", "----- comment -----", comment,
-                        "----- end of comment -----", "Nothing was sent; the comment is public once sent."]))
-        return
+    return {"issue": issue, "open": True, "comment": fix_comment(repo, sha)}
+
+
+def send_close(github, repo, number, comment):
+    """Posts the comment on the issue and closes it. Returns the issue's URL."""
     try:
         github.comment_issue(repo, number, comment)
         github.close_issue(repo, number)
     except (GitHubError, OSError, subprocess.SubprocessError) as e:
         raise Refused(f"not closed: {e}") from None
-    out(f"Closed {repo}#{number}: https://github.com/{repo}/issues/{number}")
+    return f"https://github.com/{repo}/issues/{number}"
+
+
+def close(github, mirror, project, repo, branch, number, yes, out):
+    """Comments on an issue whose task is Done that it is fixed, and closes it; without `yes` only prints."""
+    proposal = close_proposal(github, mirror, project, repo, branch, number)
+    if not proposal["open"]:
+        out(f"{repo}#{number} is already closed; nothing was done")
+        return
+    comment = proposal["comment"]
+    if not yes:
+        out("\n".join([f"Would comment on {repo}#{number} and close it:", "----- comment -----", comment,
+                        "----- end of comment -----", "Nothing was sent; the comment is public once sent."]))
+        return
+    url = send_close(github, repo, number, comment)
+    out(f"Closed {repo}#{number}: {url}")
 
 
 def own_project(config):
