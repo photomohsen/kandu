@@ -2133,11 +2133,7 @@ class Supervisor:
 
     def _queen_limit(self):
         """Returns why no new work may start because of her own spending, or None."""
-        settings = self.config.settings.supervisor
-        if not settings.queen:
-            return None
-        spent = self.store.tokens_counted(self.store.today(), role="queen")
-        return "the queen reached her daily token limit" if spent >= settings.queen_daily_token_limit else None
+        return queen.daily_limit(self.config.settings.supervisor, self.store, self.store.today())
 
     def _startable(self, items):
         """The Backlog tasks nothing blocks, the splitter has sized and nothing holds."""
@@ -2932,9 +2928,9 @@ def main():
         store.listeners.append(notifier.on_event)
     try:
         _locked_cycle(supervisor)
-    except Exception:
+    except Exception as e:
         if notifier is not None:
-            notifier.crashed()
+            notifier.crashed(e)
         raise
     return 0
 

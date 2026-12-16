@@ -113,6 +113,10 @@ EVENT_FIELDS = {
     "unit_given_up": ("unit", "why"),  # it was started as often as the limit allows: the user hears once
     "unit_stopped": ("unit",),  # an enabled unit that a person stopped: the next digest names it
     "unit_clear": ("unit",),  # a unit given up or stopped runs well again, or is no longer enabled
+    "cycle_killed": ("invocation",),  # `systemd` ended a cycle at its time limit, or the memory ran out
+    "cycle_retried": ("since", "after"),  # the watchdog started a cycle early, this many minutes into the trouble
+    "config_broken": ("problems",),  # the config does not load: how many problems, never their words
+    "config_loads": (),  # the config loads again after that
     "watchdog_started": ("since",),  # the dashboard started the timer of a watchdog silent since then
     "watchdog_silent": ("since", "timer_on"),  # the watchdog is still silent, or its timer is off: the user hears once
     "copy_not_read": ("detail",),

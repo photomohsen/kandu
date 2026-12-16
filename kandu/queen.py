@@ -47,6 +47,14 @@ def all_events(store):
     return [event for day in store.days() for event in store.events(day)]
 
 
+def daily_limit(settings, store, day):
+    """Why no new work may start on `day` because of her own spending, or None. `settings` is the supervisor's."""
+    if not settings.queen:
+        return None
+    spent = store.tokens_counted(day, role="queen")
+    return "the queen reached her daily token limit" if spent >= settings.queen_daily_token_limit else None
+
+
 def since_last_look(store):
     """Returns (events up to her last look, events after it), oldest first.
 

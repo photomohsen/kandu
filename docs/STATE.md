@@ -89,6 +89,10 @@ state/
 | `unit_given_up` | `unit`, `why`: the unit needed a start past that limit, so the watchdog stopped trying; the user hears once |
 | `unit_stopped` | `unit`: an enabled unit that a person stopped; the next digest names it once |
 | `unit_clear` | `unit`: a unit given up or stopped runs well again, or is no longer enabled |
+| `cycle_killed` | `invocation`, `systemd`'s id of that start: it ended the cycle at its time limit or for want of memory, so the cycle left no `supervisor_slept` |
+| `cycle_retried` | `since`, `after` (10, 20 or 40): the watchdog started a cycle early, at least so many minutes after the passing trouble began; 12 in 24 hours is the limit |
+| `config_broken` | `problems`: how many problems keep the config from loading, as the watchdog first saw it; never their words. The text to the user has the key `config_broken` and goes once until `config_loads` |
+| `config_loads` | none: the config loads again |
 | `watchdog_started` | `since`: the dashboard started the timer of a watchdog whose last heartbeat was then (null: never), once per silence |
 | `watchdog_silent` | `since`, `timer_on`: the watchdog stayed silent after that start, or its timer is off (`timer_on` false); the user hears once per silence |
 | `project_paused` | `project` |

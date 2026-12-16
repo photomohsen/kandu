@@ -1,7 +1,7 @@
 import json
 import re
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -237,9 +237,121 @@ class NotifierTest(Base):
         self.slept("something new")
         self.assertEqual(len(self.adapter.sent), 1)
 
+    def crash(self, error=KeyError):
+        """A cycle that woke and crashed on `error`."""
+        self.store.record("supervisor_woke")
+        try:
+            raise error("secret-token")
+        except error as e:
+            self.store.listeners[0].__self__.crashed(e)
+
     def test_a_crash_is_told(self):
-        self.store.listeners[0].__self__.crashed()
+        self.crash()
         self.assertIn("از کار افتاد", self.adapter.sent[0])
+        self.assertNotIn("secret-token", json.dumps(self.store.events(self.store.today())))
+
+    def test_the_same_crash_is_told_once_until_a_good_cycle(self):
+        self.crash()
+        self.crash()
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.slept("usage unknown, not starting: usage text has an unknown shape")  # no good cycle
+        self.crash()
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.slept("tasks ran out")
+        self.crash()
+        self.assertEqual(len(self.adapter.sent), 2)
+
+    def test_another_crash_is_news(self):
+        self.crash()
+        self.crash(RuntimeError)
+        self.assertEqual(len(self.adapter.sent), 2)
+
+    def crash_in_kandu(self, event_type):
+        """A cycle that crashed in Kandu's own code, on an event of this type that lacks its fields."""
+        self.store.record("supervisor_woke")
+        try:  # not `assertRaises`, which drops the traceback
+            message_for({"type": event_type})
+        except KeyError as e:
+            self.store.listeners[0].__self__.crashed(e)
+
+    def test_the_same_error_from_another_line_of_kandu_is_another_crash(self):
+        self.crash_in_kandu("loop_stopped")
+        self.crash_in_kandu("loop_stopped")
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.crash_in_kandu("main_red")
+        self.assertEqual(len(self.adapter.sent), 2)
+
+
+UNREADABLE = "usage unknown, not starting: usage text has an unknown shape"
+REFUSED = "usage unknown, not starting: claude exited with 1"
+NO_BOARDS = "could not read the boards: gh failed"
+
+
+class LastingTroubleTest(Base):
+    """What the cycles alone tell, with the watchdog off, minutes after noon."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch("kandu.state.datetime", FixedClock)  # so a sent text stands among the cycles in the log
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def ends(self, minutes, reason):
+        FixedClock.at = datetime(2026, 12, 10, 12, tzinfo=timezone.utc) + timedelta(minutes=minutes)
+        self.store.record("supervisor_slept", reason=reason, next_wake=None)
+
+    def test_it_is_told_once_when_it_still_stands_after_50_minutes(self):
+        for reason in (UNREADABLE, NO_BOARDS, "tasks ran out; the queen could not look: GitHubError",
+                       "usage unknown, not starting: could not run claude: TimeoutExpired"):
+            with self.subTest(reason):
+                self.setUp()
+                self.ends(0, reason)
+                self.ends(49, reason)
+                self.assertEqual(self.adapter.sent, [])
+                self.ends(50, reason)
+                self.assertEqual(len(self.adapter.sent), 1)
+
+    def test_trouble_that_passed_between_starts_its_50_minutes_again(self):
+        for minutes, reason in ((0, NO_BOARDS), (30, "nothing ready"), (60, NO_BOARDS), (100, NO_BOARDS)):
+            self.ends(minutes, reason)
+        self.assertEqual(self.adapter.sent, [])
+        self.ends(110, NO_BOARDS)
+        self.assertEqual(len(self.adapter.sent), 1)
+
+    def test_a_refused_login_is_told_at_once(self):
+        for reason in ("usage unknown, not starting: claude exited with 1",
+                       f"{UNREADABLE}; the account's usage could not be read either: the account's usage answered 401"):
+            with self.subTest(reason):
+                self.setUp()
+                self.ends(0, UNREADABLE)  # also in the middle of trouble not told yet
+                self.ends(10, reason)
+                self.assertEqual(len(self.adapter.sent), 1)
+                self.assertIn("ورود به حساب از کار افتاده", self.adapter.sent[0])
+
+    def test_a_refused_login_is_told_at_once_after_unreadable_usage_was_told(self):
+        timed_out = "usage unknown, not starting: could not run claude: TimeoutExpired"
+        for before, reason in ((timed_out, REFUSED), (UNREADABLE, REFUSED),
+                               (UNREADABLE, f"{UNREADABLE}; the account's usage answered 401")):
+            with self.subTest(before=before, reason=reason):
+                self.setUp()
+                self.ends(0, before)
+                self.ends(60, before)
+                self.assertEqual(len(self.adapter.sent), 1)
+                self.ends(120, reason)
+                self.ends(180, reason)
+                self.assertEqual(len(self.adapter.sent), 2)
+                self.assertIn("ورود به حساب از کار افتاده", self.adapter.sent[1])
+
+    def test_a_login_refused_before_and_after_one_unreadable_usage_is_one_text(self):
+        for minutes, reason in ((0, REFUSED), (30, UNREADABLE), (60, REFUSED)):
+            self.ends(minutes, reason)
+        self.assertEqual(len(self.adapter.sent), 1)
+
+    def test_a_login_refused_again_after_a_text_that_called_it_fine_is_told(self):
+        for minutes, reason in ((0, REFUSED), (30, UNREADABLE), (80, UNREADABLE), (90, REFUSED)):
+            self.ends(minutes, reason)
+        self.assertEqual(len(self.adapter.sent), 3)
+        self.assertIn("ورود به حساب از کار افتاده", self.adapter.sent[2])
 
 
 LATIN = re.compile(r"[A-Za-z]")
@@ -447,13 +559,15 @@ class WhatTheTextSaysTest(Base):
         self.assertEqual(len(self.adapter.sent), 2)
 
     def test_a_usage_page_kandu_could_not_read_is_not_told_as_a_login_failure(self):
-        self.store.record("supervisor_slept", reason="usage unknown, not starting: usage text has an unknown shape",
-                          next_wake="2026-12-10T02:31:56+01:00")
+        for minutes in (60, 0):
+            self.store.record("supervisor_slept", now=datetime.now().astimezone() - timedelta(minutes=minutes),
+                              reason=UNREADABLE, next_wake="2026-12-10T02:31:56+01:00")
         said = self.adapter.sent[0]
         self.assertTrue(said.startswith("🟡"))
         self.assertNotIn("ورود به حساب از کار افتاده", said)
-        self.slept("usage unknown, not starting: could not run claude")  # the same state: told once
-        self.assertEqual(len(self.adapter.sent), 1)
+        self.slept("usage unknown, not starting: could not run claude")  # another state, which the first text ruled out
+        self.assertEqual(len(self.adapter.sent), 2)
+        self.assertIn("ورود به حساب از کار افتاده", self.adapter.sent[1])
 
     def test_a_stop_the_user_made_is_not_told_back_to_them(self):
         self.slept("stopped by the user")
@@ -547,7 +661,7 @@ class WatchedElsewhereTest(Base):
         self.assertIn("https://github.com/o/tool/issues/3", self.adapter.sent[0])
 
     def test_a_crash_is_sent(self):
-        self.notifier.crashed()
+        self.notifier.crashed(RuntimeError())
         self.assertEqual(len(self.adapter.sent), 1)
 
     def test_a_message_of_no_project_is_sent(self):

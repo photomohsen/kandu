@@ -17,10 +17,12 @@ BAZRAS_EVERY_MINUTES = 15
 BACKUP_EVERY_MINUTES = 15
 WATCHDOG_EVERY_MINUTES = 10
 SYSTEMCTL_SECONDS = 30  # how long `systemctl` may take to answer about one unit, or to take a start
+CYCLE_UNIT = f"{UNIT_NAME}.service"
 DASHBOARD_UNIT = f"{UNIT_NAME}-dashboard.service"
 WATCHDOG_TIMER = f"{UNIT_NAME}-watchdog.timer"
 # What `unit_state` says of a unit.
 OFF, STOPPED, FAILED, NEVER_RAN, RUNNING, CHANGING = "off", "stopped", "failed", "never ran", "running", "changing"
+KILLED, ENDED = "killed", "ended"  # what `cycle_state` says of the last cycle, beside RUNNING and STOPPED
 
 
 def _systemd_path(path):
@@ -263,6 +265,21 @@ def unit_state(unit):
     if said["ActiveState"] == "inactive":
         return NEVER_RAN if said["InactiveExitTimestampMonotonic"] == "0" else STOPPED
     return {"active": RUNNING, "failed": FAILED}.get(said["ActiveState"], CHANGING)
+
+
+def cycle_state():
+    """What became of the last cycle `systemd` started, and that start's id. Raises when `systemd` does not answer.
+
+    KILLED: `systemd` ended it at its time limit, or the memory ran out. STOPPED: a signal ended it, as `systemctl
+    stop` does, so it counts as a person's doing. ENDED: it ended by itself, well or with an error.
+    """
+    shown = subprocess.run(["systemctl", "--user", "show", CYCLE_UNIT, "-p", "ActiveState", "-p", "Result",
+                            "-p", "InvocationID"],
+                           capture_output=True, text=True, check=True, timeout=SYSTEMCTL_SECONDS)
+    said = dict(line.split("=", 1) for line in shown.stdout.splitlines() if "=" in line)
+    if said["ActiveState"] not in ("inactive", "failed"):
+        return RUNNING, said["InvocationID"]
+    return {"timeout": KILLED, "oom-kill": KILLED, "signal": STOPPED}.get(said["Result"], ENDED), said["InvocationID"]
 
 
 def start_unit(unit):

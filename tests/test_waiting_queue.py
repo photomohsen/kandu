@@ -200,7 +200,7 @@ class CapTest(QueueBase):
         sent = len(self.adapter.sent)
         self.store.record("supervisor_slept", reason="the queen reached her daily token limit", next_wake=None)
         self.store.record("supervisor_slept", reason="5-hour usage at 88%, limit 80%", next_wake=None)
-        self.store.listeners[0].__self__.crashed()
+        self.store.listeners[0].__self__.crashed(RuntimeError())
         self.finished(5, "deploy_failed")
         self.store.record("machine_unreachable", machine="m1", since="2026-12-10T10:00:00", waiting="o/r#7")
         self.assertEqual(len(self.adapter.sent), sent + 5)

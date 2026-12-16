@@ -5,6 +5,10 @@ local files, asks `systemd` and the dashboard's own address, and calls no model 
 not. It starts a unit that failed or never ran since the machine started, and never one that is disabled or that a
 person stopped. Each start is counted from the event log; past the limit it stops trying and the user hears once.
 
+A cycle that ended on passing trouble (`notify.passing`) is tried again 10, 20 and 40 minutes after the trouble began,
+never while something holds the work. A config that does not load is told once, with the settings kept from the last
+pass that could read it. The watchdog never changes the config or a login.
+
 The heartbeat is written only when every check ran to its end. The dashboard's clock reads it (`watch`): when it is
 old, the dashboard starts the watchdog's timer once, and tells the user once when that did not help.
 """
@@ -13,10 +17,14 @@ import sys
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 
-from . import digest, timer
+import yaml
+
+from . import digest, ghlimit, queen, timer, usage
 from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
-from .notify import notifier_for
+from .notify import notifier_for, passing, standing
 from .state import StateStore
 
 UNITS = (f"{timer.UNIT_NAME}.timer", f"{timer.UNIT_NAME}-sync.timer", f"{timer.UNIT_NAME}-bazras.timer",
@@ -26,6 +34,8 @@ START_WINDOW = timedelta(hours=24)
 DIGEST_LATE = timedelta(hours=1)
 SILENT = timedelta(minutes=30)       # a heartbeat older than this is a silent watchdog
 START_GRACE = timedelta(minutes=15)  # a timer just started has this long to bring a heartbeat
+RETRY_AFTER = (10, 20, 40)           # minutes into passing trouble, each tried once
+MAX_RETRIES = 12                     # cycles started early in START_WINDOW
 ANSWER_SECONDS = 10
 NO_ANSWER, LATE_DIGEST = "no answer", "late digest"  # why a running dashboard is restarted
 GIVEN_UP, STOPPED = "given up", "stopped"  # what the memory says stands on a unit
@@ -66,10 +76,10 @@ def digest_late(store, notify, now):
 
 
 class Pass:
-    """One look at every unit."""
+    """One look at every unit and at how the last cycle ended."""
 
-    def __init__(self, config, store, now=None, answers=dashboard_answers):
-        self.config, self.store, self.answers = config, store, answers
+    def __init__(self, config, store, now=None, answers=dashboard_answers, notifier=None):
+        self.config, self.store, self.answers, self.notifier = config, store, answers, notifier
         self.now = now or datetime.now().astimezone()
         self.memory = store.watchdog_memory()
         self.standing = self.memory.setdefault("standing", {})
@@ -78,9 +88,9 @@ class Pass:
         """Checks each unit, whatever became of the one before. Returns the checks that did not run to their end; the
         heartbeat is written only when there is none."""
         broken = []
-        for unit in UNITS:
+        for unit in (*UNITS, timer.CYCLE_UNIT):
             try:
-                self._check(unit)
+                self._check_cycle() if unit == timer.CYCLE_UNIT else self._check(unit)
             except Exception as e:
                 broken.append(f"{unit}: {type(e).__name__}")
         if not broken:
@@ -129,20 +139,50 @@ class Pass:
     def _mend(self, unit, why, mend):
         if self.standing.get(unit) == GIVEN_UP:
             return
-        if self._lately("unit_started", unit) < MAX_STARTS:
+        if self._lately("unit_started", unit=unit) < MAX_STARTS:
             # Logged first: a start that takes this process down with it still counts.
             self.store.record("unit_started", now=self.now, unit=unit, why=why)
             mend(unit)
             return
-        if not self._lately("unit_given_up", unit):  # one that comes and goes is still the same trouble
+        if not self._lately("unit_given_up", unit=unit):  # one that comes and goes is still the same trouble
             self.store.record("unit_given_up", now=self.now, unit=unit, why=why)
         self._stand(unit, GIVEN_UP)
 
-    def _lately(self, kind, unit):
+    def _check_cycle(self):
+        """Starts a cycle early after passing trouble, and tells of trouble that lasts."""
+        state, invocation = timer.cycle_state()
+        if state == timer.KILLED and not self.store.last_event("cycle_killed", invocation=invocation):
+            self.store.record("cycle_killed", now=self.now, invocation=invocation)
+        found = standing(self.store, passing)
+        if found is None or state in (timer.RUNNING, timer.STOPPED) or self.store.stop_file.exists():
+            return
+        if self.notifier is not None:
+            self.notifier.still_in_trouble(self.now)
+        since = found[0]["ts"]
+        minutes = (self.now - datetime.fromisoformat(since)) / timedelta(minutes=1)
+        after = max((step for step in RETRY_AFTER if step <= minutes), default=None)  # a step missed is not made up
+        if after is None or self.store.last_event("cycle_retried", since=since, after=after) or self._held():
+            return
+        self.store.record("cycle_retried", now=self.now, since=since, after=after)
+        timer.start_cycle()
+
+    def _held(self):
+        """Whether no cycle may start early now, by what Kandu's own files and `systemd` say."""
+        claude = self.config.settings.claude
+        backoff = ghlimit.Gate(self.store.root / "gh" / ghlimit.GATE_PATH.name, clock=self.now.timestamp)
+        return bool(
+            timer.unit_state(f"{timer.UNIT_NAME}.timer") != timer.RUNNING
+            or self._lately("cycle_retried") >= MAX_RETRIES
+            or backoff.blocked()
+            or claude.auth != "api_key" and usage.standing_limit(
+                claude.limits, self.store.root / usage.LAST_USAGE.name, self.now)
+            or queen.daily_limit(self.config.settings.supervisor, self.store, self.now.date().isoformat()))
+
+    def _lately(self, kind, **match):
         since = self.now - START_WINDOW
         return sum(1 for day in self.store.days() if day >= since.date().isoformat()
                    for e in self.store.events(day)
-                   if e["type"] == kind and e["unit"] == unit and datetime.fromisoformat(e["ts"]) > since)
+                   if e["type"] == kind and match.items() <= e.items() and datetime.fromisoformat(e["ts"]) > since)
 
     def _stand(self, unit, what):
         self.standing[unit] = what
@@ -163,6 +203,9 @@ def watch(store, on_since, now):
     A timer that is not enabled, or that a person stopped, is told and not started.
     """
     beat = store.heartbeat()
+    unread = store.watchdog_memory().get("config_broken")
+    if unread and now - datetime.fromisoformat(unread) <= SILENT:
+        return None  # it runs, and tells of the config itself
     if now - max(filter(None, (beat, on_since))) <= SILENT:
         return None
     since = beat.isoformat() if beat else None
@@ -182,6 +225,52 @@ def watch(store, on_since, now):
     return store.record("watchdog_silent", now=now, since=since, timer_on=timer_on)
 
 
+def _settings_to_tell(settings):
+    """What a message needs of the config, kept for a pass that cannot load it. It names variables, never a secret."""
+    said = settings.notify
+    return {"adapter": said.adapter, "events": list(said.events), "language": said.language or settings.language,
+            "bot_token_env": getattr(said.telegram, "bot_token_env", ""),  # no `telegram` with the adapter `none`
+            "chat_id_env": getattr(said.telegram, "chat_id_env", ""),
+            "link": said.link, "machine": said.machine, "timezone": said.timezone, "theme": settings.dashboard.theme}
+
+
+def _notifier_from(kept, store, local_dir):
+    """The notifier those settings give."""
+    said = SimpleNamespace(**kept, telegram=SimpleNamespace(**kept))
+    return notifier_for(SimpleNamespace(notify=said, language=said.language, dashboard=said,
+                                        supervisor=SimpleNamespace(queen=False)), store, local_dir)
+
+
+def _turned_off(local_dir):
+    """Whether a config that does not load still says plainly that the watchdog is off."""
+    try:
+        section = yaml.safe_load((Path(local_dir) / "kandu.yaml").read_text(encoding="utf-8")).get("watchdog")
+        return not section or section.get("enabled", False) is False
+    except (OSError, ValueError, AttributeError, yaml.YAMLError):
+        return False
+
+
+def _config_broken(store, problems, local_dir, now):
+    """Tells once of a config that does not load. A text that could not be sent is tried again at the next pass."""
+    memory = store.watchdog_memory()
+    if "config_broken" not in memory:
+        store.record("config_broken", now=now, problems=len(problems))
+    memory["config_broken"] = now.isoformat()
+    store.write_watchdog_memory(memory)
+    notifier = _notifier_from(memory["notify"], store, local_dir) if "notify" in memory else None
+    if notifier is not None:
+        notifier.config_broken(problems[0])
+
+
+def _config_loads(store, settings, now):
+    memory = store.watchdog_memory()
+    after = {k: v for k, v in memory.items() if k != "config_broken"} | {"notify": _settings_to_tell(settings)}
+    if "config_broken" in memory:
+        store.record("config_loads", now=now)
+    if after != memory:
+        store.write_watchdog_memory(after)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="One pass of Kandu's watchdog; does nothing while it is off.")
     parser.add_argument("--local", default=DEFAULT_LOCAL_DIR, help="config directory (default: local/)")
@@ -190,14 +279,17 @@ def main(argv=None):
         config = load_config(args.local)
     except ConfigError as e:
         print(f"watchdog: {len(e.problems)} problem(s) in config; run: python -m kandu.config", file=sys.stderr)
+        if not _turned_off(args.local):
+            _config_broken(StateStore(), e.problems, args.local, datetime.now().astimezone())
         return 1
     if not config.settings.watchdog.enabled:
         return 0
     store = StateStore()
+    _config_loads(store, config.settings, datetime.now().astimezone())
     notifier = notifier_for(config.settings, store, args.local, config.projects)
     if notifier is not None:
         store.listeners.append(notifier.on_event)
-    broken = Pass(config, store).run()
+    broken = Pass(config, store, notifier=notifier).run()
     for check in broken:
         print(f"watchdog: a check did not run: {check}", file=sys.stderr)
     return 1 if broken else 0

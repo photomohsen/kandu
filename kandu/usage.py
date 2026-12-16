@@ -31,6 +31,7 @@ ACCOUNT_BETA = "oauth-2025-04-20"
 # The last reading that worked, from either source. When both fail, a reading at most this old still counts, so one
 # bad hour of `/usage` does not stop every project; an older one does not, and Kandu stays closed.
 LAST_USAGE = Path(__file__).resolve().parent.parent / "state" / "usage-last.json"
+SESSION_LASTS, WEEK_LASTS = timedelta(hours=5), timedelta(days=7)  # a limit's window, when `/usage` named no reset
 LAST_MAX_AGE = timedelta(hours=3)  # a refused account read (429) can last past an hour
 
 
@@ -126,16 +127,34 @@ def _keep(usage):
     return usage
 
 
+def _saved(path):
+    """The last good reading and when it was made, or (None, None)."""
+    try:
+        saved = json.loads(path.read_text())
+        at = datetime.fromisoformat(saved.pop("at"))
+        return Usage(**saved), at
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, None
+
+
 def _last_good(now=None):
     """The last good reading when it is at most LAST_MAX_AGE old, else None."""
-    try:
-        saved = json.loads(LAST_USAGE.read_text())
-        at = datetime.fromisoformat(saved.pop("at"))
-        usage = Usage(**saved)
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+    usage, at = _saved(LAST_USAGE)
     now = now or datetime.now().astimezone()
-    return usage if timedelta(0) <= now - at <= LAST_MAX_AGE else None
+    return usage if usage is not None and timedelta(0) <= now - at <= LAST_MAX_AGE else None
+
+
+def standing_limit(limits, path, now):
+    """Which limit the last good reading, kept at `path`, is over and has not reset since, or None. For the watchdog:
+    it asks Claude nothing."""
+    usage, at = _saved(path)
+    if usage is None:
+        return None
+    if now >= (datetime.fromisoformat(usage.session_resets) if usage.session_resets else at + SESSION_LASTS):
+        usage.session = 0
+    if now >= (datetime.fromisoformat(usage.week_resets) if usage.week_resets else at + WEEK_LASTS):
+        usage.week = 0
+    return over_limit(usage, limits, now)
 
 
 def _credentials_path():
