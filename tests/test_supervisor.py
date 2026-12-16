@@ -15,8 +15,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from kandu import agents, clean, dashboard, merge, notify, queen, questions, review, split, supervisor, tasks
-from kandu.config import Deploy, Fallback, Rules, load_config
+from kandu import (agents, clean, command, dashboard, merge, notify, queen, questions, review, sizing, split,
+                   supervisor, tasks)
+from kandu.config import NOTIFY_EVENTS, Deploy, Fallback, Rules, load_config
 from kandu.flights import Flights, task_key
 from kandu.notify import Notifier
 from kandu.github import BoardItem, GitHubError, Missing, is_breaking
@@ -1258,7 +1259,7 @@ class QueenTest(Base):
         return {"task": f"{REPO}#1", "action": "approve", "head_sha": head, "note": "Deferring it is fine."}
 
     def reviewed(self, head=SHA1, blockers=0, criteria_met=True):
-        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
+        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
                           head_sha=head, findings=0, blockers=blockers, door="one-way", criteria_met=criteria_met,
                           wait_for_user=["Deferred work?"], user_brief=None)
 
@@ -1280,7 +1281,7 @@ class QueenTest(Base):
         for door, asked in cases:
             with self.subTest(door=door):
                 self.github.open_pr(REPO, 1, SHA1)
-                self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
+                self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
                                   head_sha=SHA1, findings=0, blockers=0, door=door, criteria_met=True,
                                   wait_for_user=asked, user_brief=None)
                 refused, _ = self.sup._carry_out([self.approve()], [])
@@ -1289,7 +1290,7 @@ class QueenTest(Base):
 
     def test_while_it_is_off_her_yes_to_a_head_with_nothing_for_the_user_is_kept(self):
         self.github.open_pr(REPO, 1, SHA1)
-        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
+        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
                           head_sha=SHA1, findings=0, blockers=0, door="two-way", criteria_met=True,
                           wait_for_user=[], user_brief=None)
         refused, _ = self.sup._carry_out([self.approve()], [])
@@ -1297,10 +1298,10 @@ class QueenTest(Base):
 
     def test_a_question_an_earlier_head_left_open_waits_for_the_user_while_it_is_off(self):
         self.github.open_pr(REPO, 1, SHA1)
-        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
+        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
                           head_sha="0" * 40, findings=0, blockers=0, door="two-way", criteria_met=True,
                           wait_for_user=["Deferred work?"], user_brief=None)
-        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=2,
+        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=2,
                           head_sha=SHA1, findings=0, blockers=0, door="two-way", criteria_met=True,
                           wait_for_user=[], user_brief=None)
         refused, _ = self.sup._carry_out([self.approve()], [])
@@ -1372,7 +1373,9 @@ class QueenTest(Base):
         self.github.open_pr(REPO, 1, SHA1)
         self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
                           head_sha=SHA1, findings=1, blockers=1, door="two-way", criteria_met=False,
-                          wait_for_user=[], user_brief=None, criteria=review.criteria_fingerprint(["It runs"]))
+                          wait_for_user=[], user_brief=None)
+        body = review.comment_for(json.loads(report(SHA1)), 1, [], criteria_fp=review.criteria_fingerprint(["It runs"]))
+        self.github.prs[(REPO, 1)]["comments"].append({"author": {"login": ACCOUNT}, "body": body})
         refused, _ = self.sup._carry_out([self.approve()], queen.all_events(self.store))
         self.assertIn("acceptance criteria changed since this head's review", refused[0])
         self.assertIn("retry", refused[0])
@@ -1879,7 +1882,7 @@ class QueenAtWorkTest(Base):
         self.github.add(2, "Backlog")
         self.github.add(1, "In progress", body="## Blocked by\n#2\n")
         self.hold(1, 2)
-        self.store.record("review_finished", criteria=None, task=KEY, project="website", run_id="r", round=2, head_sha=SHA2,
+        self.store.record("review_finished", task=KEY, project="website", run_id="r", round=2, head_sha=SHA2,
                           findings=1, blockers=1, door="two-way", criteria_met=True, wait_for_user=[],
                           user_brief=None)
         self.assertEqual(self.view()["at_work"], 1)
@@ -2096,6 +2099,12 @@ class QueenPacesTest(Base):
         self.cycle()
         self.assertEqual(self.runner.runs, [])
         self.assertIn("her daily token limit", self.events("supervisor_slept")[0]["reason"])
+
+    def test_her_daily_limit_ends_at_midnight(self):
+        self.config.settings.supervisor.queen_daily_token_limit = 100
+        self.spend(100, project=None, role="queen")
+        self.cycle()
+        self.assertEqual(self.events("supervisor_slept")[-1]["limit_ends"], "2026-10-31T00:00:00+00:00")
 
     def test_she_sees_the_same_backlog_only_once(self):
         self.github.add(1, "Backlog")
@@ -2371,6 +2380,33 @@ class GateTest(Base):
         self.assertEqual(self.store.read_current()["usage"], {"session": 70, "week": 10, "session_resets": "2026-10-30T18:20:00+01:00",
                                                              "week_resets": "2026-11-05T20:00:00+01:00"})
 
+
+    def limit_ends(self):
+        return self.events("supervisor_slept")[-1]["limit_ends"]
+
+    def test_the_stop_event_says_when_a_usage_limit_ends(self):
+        self.usage = Usage(70, 10, "2026-10-30T18:20:00+01:00", "2026-11-05T20:00:00+01:00")
+        self.cycle()
+        self.assertEqual(self.limit_ends(), "2026-10-30T18:20:00+01:00")
+        self.usage = Usage(10, 99, "2026-10-30T18:20:00+01:00", "2026-11-05T20:00:00+01:00")
+        self.cycle()
+        self.assertEqual(self.limit_ends(), "2026-11-05T20:00:00+01:00")
+
+    def test_the_weekly_pace_ends_when_the_next_day_of_the_week_starts(self):
+        limits = self.config.settings.claude.limits
+        limits.weekly_pace, limits.weekly_percent, limits.week_starts = True, 70, "thu 09:00"
+        self.usage = Usage(10, 20)  # day 2 of the week allows 20% until Saturday 09:00
+        self.assertIn("day 2 of 7", self.cycle())
+        self.assertEqual(self.limit_ends(), "2026-10-31T09:00:00+00:00")
+
+    def test_a_limit_with_no_known_reset_records_none_and_a_sleep_that_is_no_limit_too(self):
+        self.usage = Usage(70, 10)
+        self.cycle()
+        self.assertIsNone(self.limit_ends())
+        self.github.items.clear()
+        self.usage = Usage(10, 10, "2026-10-30T18:20:00+01:00")
+        self.assertEqual(self.cycle(), "nothing ready")
+        self.assertIsNone(self.limit_ends())
 
 class ParallelTest(Base):
     def test_project_cap_runs_tasks_in_turn(self):
@@ -2668,7 +2704,7 @@ class FirstRunTest(Base):
 
     def test_progress_starts_the_count_again(self):
         self.tried_before()
-        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
+        self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
                           head_sha=SHA1, findings=0, blockers=0, door="two-way", criteria_met=True,
                           wait_for_user=[], user_brief="")
         self.runner.steps = ["All done!"]
@@ -2938,13 +2974,6 @@ class ReviewRoundsTest(Base):
         self.assertEqual(len(self.events("review_finished")), 1)
         self.assertNotIn("criteria_changed", [e["decision"] for e in self.events("decision")])
 
-    def test_a_review_logged_without_criteria_counts_as_current(self):
-        self.github.items[0].body = "## Acceptance criteria\n- [ ] Something new\n"
-        self.store.record("review_finished", criteria=None, task=f"{REPO}#1", project="website", run_id="r", round=1,
-                          head_sha=SHA1, findings=0, blockers=0, door="two-way", criteria_met=True,
-                          wait_for_user=[], user_brief=None)  # as a review logged before criteria were marked
-        self.assertFalse(self.new_supervisor()._criteria_changed(REPO, 1, SHA1))
-
     def test_that_round_pushing_nothing_again_blocks_the_task_until_the_next_back_to_work(self):
         self.stuck_then_sent_back()
         self.runner.steps = [lambda: '{"status": "blocked", "reason": "still waits"}']
@@ -3074,6 +3103,49 @@ class ReviewRoundsTest(Base):
         self.assertIn("This breaks.", self.runner.runs[4].prompt)
         self.assertEqual(self.events("review_finished")[-1]["head_sha"], SHA3)
         self.assertNotEqual(self.github.status(1), "Blocked")
+
+    def stopped_after_the_second_review(self):
+        not_fixed = [{"n": 1, "result": "not_fixed", "body": "still"}]
+        self.runner.steps = [self.worker_makes_pr(), report(SHA1, [BLOCKER]), self.worker_pushes(SHA2),
+                             report(SHA2, earlier=not_fixed)]
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Blocked")
+
+    def send_back_from_the_dashboard(self):
+        """The user presses «Back to work»: the dashboard's own call, on the same GitHub the cycles read."""
+        from kandu.dashboard import Api
+        api = Api(self.config, self.store, self.github, self.root / "logs", "token", local_dir=self.local)
+        api.start_cycle = mock.Mock(return_value=True)
+        self.assertEqual(api.send_back({}, *REPO.split("/"), "1")["to"], "Ready")
+        self.assertEqual(self.github.status(1), "Ready")
+
+    def test_a_send_back_after_the_second_review_gives_one_more_fix_round(self):
+        self.stopped_after_the_second_review()
+        self.send_back_from_the_dashboard()
+        self.runner.steps = [self.worker_pushes(SHA3), report(SHA3, earlier=[{"n": 1, "result": "fixed", "body": "ok"}])]
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), 6)
+        self.assertIn("This breaks.", self.runner.runs[4].prompt)
+        self.assertEqual(self.events("review_finished")[-1]["head_sha"], SHA3)
+        self.assertNotEqual(self.github.status(1), "Blocked")
+
+    def test_one_send_back_after_the_second_review_buys_exactly_one_round(self):
+        self.stopped_after_the_second_review()
+        self.send_back_from_the_dashboard()
+        self.runner.steps = [lambda: '{"status": "blocked", "reason": "still waits"}']
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), 5)
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertIn("changed no code", self.comments()[-1]["body"])
+        self.github.statuses[self.github.items[0].url] = "Ready"  # moved by hand, with no send back
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), 5)
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.send_back_from_the_dashboard()
+        self.runner.steps = [lambda: '{"status": "blocked", "reason": "still waits"}']
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), 6)
+        self.assertEqual(self.github.status(1), "Blocked")
 
     def test_all_done_ends_the_review_even_if_it_found_something_new(self):
         fixed = [{"n": 1, "result": "fixed", "body": "ok"}]
@@ -3392,7 +3464,7 @@ class MergeTest(Base):
         self.github.add(1)
         task = read_tasks(self.config, self.github)[0]
         for round, head, asked in ((1, "old", ["Keep it?"]), (2, SHA1, [])):
-            self.store.record("review_finished", criteria=None, task=task.key, project="website", run_id="r", round=round,
+            self.store.record("review_finished", task=task.key, project="website", run_id="r", round=round,
                               head_sha=head, findings=0, blockers=0, door="two-way", criteria_met=True,
                               wait_for_user=asked, user_brief=None)
         pr = {"number": 1, "headRefOid": SHA1, "headRefName": "b", "isDraft": False, "mergeable": "MERGEABLE",
@@ -3405,7 +3477,7 @@ class MergeTest(Base):
         self.github.add(5, "In progress", body="## Blocked by\n#2\n")
         self.github.open_issues.add((REPO, 2))
         task = next(t for t in read_tasks(self.config, self.github) if t.number == 5)
-        self.store.record("review_finished", criteria=None, task=task.key, project="website", run_id="r", round=1, head_sha=SHA1,
+        self.store.record("review_finished", task=task.key, project="website", run_id="r", round=1, head_sha=SHA1,
                           findings=0, blockers=0, door="two-way", criteria_met=True, wait_for_user=[], user_brief=None)
         pr = {"number": 1, "headRefOid": SHA1, "headRefName": "b", "isDraft": False, "mergeable": "MERGEABLE",
               "statusCheckRollup": []}
@@ -3418,7 +3490,7 @@ class MergeTest(Base):
     def blocked_task(self, body, blocked_by=()):
         self.github.add(5, "In progress", body=body, blocked_by=blocked_by)
         task = next(t for t in read_tasks(self.config, self.github) if t.number == 5)
-        self.store.record("review_finished", criteria=None, task=task.key, project="website", run_id="r", round=1, head_sha=SHA1,
+        self.store.record("review_finished", task=task.key, project="website", run_id="r", round=1, head_sha=SHA1,
                           findings=0, blockers=0, door="two-way", criteria_met=True, wait_for_user=[], user_brief=None)
         self.github.review_threads = lambda *_: []
         self.sup._unreviewed_companions = lambda *_: []
@@ -4323,7 +4395,7 @@ class MergeRetryTest(Base):
 
     def test_while_kandu_retries_code_refuses_her_question_and_a_repeated_yes(self):
         self.config.settings.supervisor.queen = True
-        self.store.record("review_finished", criteria=None, task=KEY, project="website", run_id="r", round=1, head_sha=SHA1,
+        self.store.record("review_finished", task=KEY, project="website", run_id="r", round=1, head_sha=SHA1,
                           findings=0, blockers=0, door="two-way", criteria_met=True, wait_for_user=[], user_brief=None)
         self.store.record("queen_approved", task=KEY, project="website", head_sha=SHA1, note="Fine.")
         self.store.record("merge_retry", task=KEY, project="website", head_sha=SHA1,
@@ -4468,7 +4540,7 @@ class EndedOutsideKanduTest(Base):
         super().setUp()
         self.github.add(1, "Blocked")
         self.github.open_pr(REPO, 1, SHA1)
-        self.store.record("review_finished", criteria=None, task=KEY, project="website", run_id="r", round=1,
+        self.store.record("review_finished", task=KEY, project="website", run_id="r", round=1,
                           head_sha=SHA1, findings=0, blockers=0, door="two-way", criteria_met=True,
                           wait_for_user=["Keep the old name?", "Drop the flag?"], user_brief=None)
         self.store.record("task_finished", task=KEY, project="website", outcome="blocked")
@@ -4678,7 +4750,7 @@ class ClosedWhileWaitingTest(Base):
     def waiting(self, outcome, column="Blocked"):
         self.github.add(1, column)
         self.store.record("task_finished", task=KEY, project="website", outcome=outcome)
-        self.store.record("review_finished", criteria=None, task=KEY, project="website", run_id="r", round=1, head_sha=SHA1,
+        self.store.record("review_finished", task=KEY, project="website", run_id="r", round=1, head_sha=SHA1,
                           findings=0, blockers=0, door="one-way", criteria_met=True,
                           wait_for_user=["Deferred work?"], user_brief=None)
         self.store.record("queen_decided", task=KEY, project="website", action="ask_user", note="Close it?")
@@ -5463,3 +5535,484 @@ class FallbackTest(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SIX = ["The form saves.", "The form shows errors.", "The list sorts.", "The list pages.", "Old links still work.",
+       "The guide shows the form."]
+
+
+def issue_body(criteria, goal="Save forms."):
+    return (f"## Goal\n{goal}\n\n## Acceptance criteria\n" + "".join(f"- [ ] {c}\n" for c in criteria) +
+            "\n## Blocked by\nnone\n")
+
+
+def six_report(head, unmet=(), findings=(), earlier=()):
+    """A first review of the six criteria, with those in `unmet` not met; each needs a blocker in `findings`."""
+    return json.dumps({
+        "head_sha": head, "summary": "s", "brief": "b", "user_brief": "ب", "blast_radius": "b", "door": "two-way",
+        "criteria": [{"criterion": c, "result": "not_met" if i in unmet else "met"} for i, c in enumerate(SIX, 1)],
+        "earlier": list(earlier), "findings": list(findings), "checked_ok": [], "wait_for_user": [],
+    })
+
+
+class CriteriaChangedTest(Base):
+    """A head is reviewed again when its issue's acceptance criteria change (and only then)."""
+    PASS = '{"result": "pass", "summary": "seen"}'
+    ON_SIX = BLOCKER | {"criterion": 6, "body": "The guide does not show the form."}
+
+    def setUp(self):
+        super().setUp()
+        self.github.add(1, body=issue_body(SIX))
+
+    def edit(self, body):
+        self.github.edit_issue(REPO, 1, "Task 1", body)
+
+    def send_back(self):
+        self.github.statuses[self.github.items[0].url] = "Ready"
+        self.store.record("user_resumed", task=KEY, project="website", to="Ready")
+
+    def stopped_by_the_second_review(self):
+        """Two review rounds; the second finds criterion 6 still not done and stops the task."""
+        not_fixed = [{"n": 1, "result": "not_fixed", "body": "still"}]
+        self.runner.steps = [self.worker_makes_pr(), six_report(SHA1, unmet={6}, findings=[self.ON_SIX]),
+                             self.worker_pushes(SHA2), report(SHA2, earlier=not_fixed)]
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertEqual(len(review.reviews_on(self.github.prs[(REPO, 1)], ACCOUNT)), 2)
+
+    def test_each_review_records_the_fingerprint_of_the_criteria_it_judged(self):
+        self.runner.steps = [self.worker_makes_pr(), six_report(SHA1)]
+        self.cycle()
+        last = review.reviews_on(self.github.prs[(REPO, 1)], ACCOUNT)[-1]
+        self.assertEqual(last["criteria_fp"], review.criteria_fingerprint(SIX))
+
+    def test_a_stopped_task_whose_criterion_moved_is_reviewed_again_on_the_same_head_and_merges(self):
+        self.config.projects[0].auto_merge = True
+        self.stopped_by_the_second_review()
+        runs, pushes = len(self.runner.runs), self.github.prs[(REPO, 1)]["headRefOid"]
+        self.edit(issue_body(SIX[:5] + ["The guide links to the form's task (in another task)."]))
+        self.send_back()
+        self.runner.steps = [six_report(SHA2), self.PASS]
+        self.cycle()
+        third = self.runner.runs[runs]
+        self.assertIn("in another task", third.prompt)  # a first review of the new criteria, on the same head
+        self.assertEqual(third.cwd, f"/review/{SHA2}")
+        self.assertEqual([(e["round"], e["head_sha"]) for e in self.events("review_finished")],
+                         [(1, SHA1), (2, SHA2), (3, SHA2)])
+        self.assertEqual(len(self.decisions("criteria_changed")), 1)
+        self.assertEqual(self.github.prs[(REPO, 1)]["headRefOid"], pushes)  # no commit pushed
+        self.assertEqual(self.github.merges, [SHA2])
+        self.assertEqual(self.github.status(1), "Done")
+
+    def test_an_edit_outside_the_criteria_starts_no_review(self):
+        self.runner.steps = [self.worker_makes_pr(), six_report(SHA1)]
+        self.cycle()
+        runs = len(self.runner.runs)
+        self.edit(issue_body(SIX, goal="Save every form, and fast."))
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), runs)
+        self.assertEqual(len(self.events("review_finished")), 1)
+        self.assertEqual(self.decisions("criteria_changed"), [])
+
+    def test_a_criteria_review_uses_up_no_fix_round(self):
+        # The fix round on SHA1 pushes nothing and stops the task, which then has no fix round left on that head.
+        self.runner.steps = [self.worker_makes_pr(), six_report(SHA1, unmet={6}, findings=[self.ON_SIX]),
+                             lambda: '{"status": "blocked", "reason": "waits for another PR"}']
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.edit(issue_body(SIX[:5] + ["The guide shows the form's new name."]))
+        later = datetime.now().astimezone() + timedelta(seconds=2)  # the log counts whole seconds
+        self.store.record("queen_decided", task=KEY, project="website", action="retry", note="Criteria changed.",
+                          now=later)
+        self.github.statuses[self.github.items[0].url] = "Ready"
+        other = self.ON_SIX | {"n": 2, "body": "The guide uses the old name."}
+        self.runner.steps = [six_report(SHA1, unmet={6}, findings=[other]), self.worker_pushes(SHA2),
+                             six_report(SHA2, earlier=[{"n": 2, "result": "fixed", "body": "ok"}])]
+        self.cycle()
+        self.assertIn("The guide uses the old name.", self.runner.runs[4].prompt)  # the fix round ran
+        self.assertEqual([e["head_sha"] for e in self.events("review_finished")], [SHA1, SHA1, SHA2])
+        self.assertNotEqual(self.github.status(1), "Blocked")
+
+    def test_new_notes_from_a_criteria_review_of_the_same_head_are_sized_again(self):
+        self.runner.steps = [self.worker_makes_pr(), six_report(SHA1, findings=[NOTE]), sized((1, "Medium", "two-way"))]
+        self.cycle()
+        self.assertEqual([e["finding"] for e in self.events("debt_reported")], [1])
+        self.edit(issue_body(SIX[:5] + ["The guide shows the form's new name."]))
+        runs = len(self.runner.runs)
+        other = NOTE | {"n": 2, "body": "The guide uses the old name."}
+        self.runner.steps = [six_report(SHA1, findings=[other]), sized((2, "Medium", "two-way"))]
+        self.cycle()
+        self.assertIn("The guide uses the old name.", self.runner.runs[runs + 1].prompt)  # the splitter ran again
+        self.assertEqual([[n["n"] for n in e["notes"]] for e in self.events("notes_sized")], [[1], [2]])
+        self.assertEqual([e["finding"] for e in self.events("debt_reported")], [1, 2])
+
+    def test_a_review_with_no_fingerprint_is_not_reviewed_again_for_that(self):
+        self.runner.steps = [self.worker_makes_pr(), six_report(SHA1)]
+        self.cycle()
+        comment = self.github.prs[(REPO, 1)]["comments"][-1]
+        comment["body"] = re.sub(r'"criteria_fp": "[0-9a-f]+", ', "", comment["body"])
+        self.assertNotIn("criteria_fp", review.reviews_on(self.github.prs[(REPO, 1)], ACCOUNT)[-1])
+        runs = len(self.runner.runs)
+        self.edit(issue_body(SIX[:5] + ["Something else."]))
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), runs)
+        self.assertEqual(len(self.events("review_finished")), 1)
+
+    def test_an_unreadable_issue_reviews_nothing_and_leaves_the_task_as_it_is(self):
+        self.runner.steps = [self.worker_makes_pr(), six_report(SHA1)]
+        self.cycle()
+        self.edit(issue_body(SIX[:5] + ["Something else."]))
+
+        def unreadable(repo, number):
+            raise GitHubError("HTTP 502")
+        self.github.issue_text = unreadable
+        runs = len(self.runner.runs)
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), runs)
+        self.assertEqual(self.github.status(1), "In review")
+        self.assertEqual([e["decision"] for e in self.events("decision") if e["decision"] in ("failed", "internal_error")], [])
+        del self.github.issue_text  # readable again: the next cycle reviews the new criteria
+        self.runner.steps = [six_report(SHA1)]
+        self.cycle()
+        self.assertEqual([e["head_sha"] for e in self.events("review_finished")], [SHA1, SHA1])
+
+
+def chain_body(criteria, blocker=None):
+    """An issue as the splitter writes one: its criteria, then the task it waits on, if any."""
+    return (f"## Goal\nSave forms.\n\n## Acceptance criteria\n" + "".join(f"- [ ] {c}\n" for c in criteria) +
+            f"\n## Blocked by\n{f'#{blocker}' if blocker else 'none'}\n")
+
+
+class MovedCriterionTextTest(unittest.TestCase):
+    """How a moved criterion reads in the task it moved to, and where it goes in that task's body (#282)."""
+
+    def test_a_body_with_no_criteria_section_gets_one_with_the_criterion(self):
+        body = queen.with_criterion("## Goal\nSave forms.\n", "The guide shows the form.")
+        self.assertTrue(body.startswith("## Goal\nSave forms.\n"))
+        self.assertEqual(sizing.criteria_list(body), ["The guide shows the form."])
+
+    def test_the_new_section_goes_before_blocked_by_and_keeps_it(self):
+        body = queen.with_criterion("## Goal\nSave forms.\n\n## Blocked by\n#3\n", "The guide shows the form.")
+        self.assertEqual(sizing.criteria_list(body), ["The guide shows the form."])
+        self.assertLess(body.index("## Acceptance criteria"), body.index("## Blocked by"))
+        self.assertTrue(body.endswith("## Blocked by\n#3\n"))
+
+    def test_a_last_criterion_with_no_newline_keeps_its_line(self):
+        body = queen.with_criterion("## Acceptance criteria\n- [ ] Forms save.", "The guide shows the form.")
+        self.assertEqual(sizing.criteria_list(body), ["Forms save.", "The guide shows the form."])
+
+    def test_a_criterion_carried_to_another_repo_names_the_whole_task(self):
+        self.assertEqual(queen.carried("The guide shows the form.", "acme/web#1", "acme/docs"),
+                         "The guide shows the form. (carried from acme/web#1)")
+        self.assertEqual(queen.carried("The guide shows the form.", "acme/web#1", "acme/web"),
+                         "The guide shows the form. (carried from #1)")
+
+
+class DeferCriterionTest(Base):
+    """The queen moves a criterion only a later task can meet to that task, and the task can merge (#282)."""
+    ON_SIX = BLOCKER | {"criterion": 6, "body": "The guide does not show the form: only #4 writes the guide."}
+    LAST = ["The guide is written.", "The guide links every form."]
+    MOVED = "The guide shows the form. (carried from #1)"
+
+    def setUp(self):
+        super().setUp()
+        self.config.settings.supervisor.queen_max_retries = 3
+        self.github.add(1, status="Blocked", body=chain_body(SIX))
+        for number in (2, 3):
+            self.github.add(number, status="Backlog", body=chain_body([f"Slice {number} works."], number - 1))
+        self.github.add(4, status="Backlog", body=chain_body(self.LAST, 3))
+        self.github.add(5, status="Backlog", body=chain_body(["Unrelated."]))
+        self.github.open_pr(REPO, 1, SHA1)
+        self.store.record("task_finished", task=KEY, project="website", outcome="blocked")
+
+    def body(self, number):
+        return next(i.body for i in self.github.items if i.number == number)
+
+    def defer(self, n=6, on=f"{REPO}#4", events=None):
+        decision = {"task": KEY, "action": "defer_criterion", "criterion": n, "on": on,
+                    "note": "Only the last slice writes the guide."}
+        return self.sup._carry_out([decision], queen.all_events(self.store) if events is None else events)[0]
+
+    def test_the_criterion_moves_to_the_later_task_marked_as_carried_and_the_task_goes_back_to_review(self):
+        self.assertEqual(self.defer(), [])
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX[:5])
+        self.assertEqual(sizing.criteria_list(self.body(4)), self.LAST + [self.MOVED])
+        self.assertIn("## Blocked by\n#3", self.body(4))  # the rest of the target is as it was
+        moved = self.events("criterion_moved")
+        self.assertEqual([(e["task"], e["on"], e["criterion"]) for e in moved], [(KEY, f"{REPO}#4", SIX[5])])
+        self.assertEqual([e["action"] for e in self.events("queen_decided")], ["defer_criterion"])
+        self.assertEqual(self.github.status(1), "In review")
+
+    def test_a_task_that_waits_on_it_directly_may_take_the_criterion(self):
+        self.assertEqual(self.defer(on=f"{REPO}#2"), [])
+        self.assertIn("The guide shows the form. (carried from #1)", sizing.criteria_list(self.body(2)))
+
+    def test_a_task_that_waits_on_it_only_by_githubs_blocked_by_relationship_may_take_the_criterion(self):
+        unrelated = next(i for i in self.github.items if i.number == 5)
+        unrelated.blocked_by = [{"repo": REPO, "number": 1}]  # its body still says "## Blocked by\nnone"
+        self.assertEqual(self.defer(on=f"{REPO}#5"), [])
+        self.assertEqual(sizing.criteria_list(self.body(5)), ["Unrelated.", self.MOVED])
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX[:5])
+
+    def test_a_chain_broken_by_an_issue_that_cannot_be_read_is_refused(self):
+        read = self.github.issue_text
+
+        def fails_on_the_middle(repo, number):
+            if number == 3:
+                raise GitHubError("HTTP 502")
+            return read(repo, number)
+        self.github.issue_text = fails_on_the_middle
+        before = {n: self.body(n) for n in (1, 4)}
+        self.assertEqual(self.defer(events=[]), [f"defer_criterion of {KEY}: {REPO}#4 does not wait on {KEY}"])
+        self.assertEqual({n: self.body(n) for n in (1, 4)}, before)
+
+    def test_each_refusal_says_why_and_changes_neither_issue(self):
+        self.github.open_issues.discard((REPO, 3))
+        before = {n: self.body(n) for n in range(1, 6)}
+        for on, n, why in ((KEY, 6, f"{KEY} is not another task"),
+                           (f"{REPO}#3", 6, f"{REPO}#3 is closed"),
+                           ("someone/else#4", 6, "someone/else#4 is in no registered project"),
+                           (f"{REPO}#5", 6, f"{REPO}#5 does not wait on {KEY}"),
+                           (f"{REPO}#4", 7, "its issue has no criterion 7"),
+                           (f"{REPO}#4", 0, "its issue has no criterion 0")):
+            self.assertEqual(self.defer(n=n, on=on, events=[]), [f"defer_criterion of {KEY}: {why}"])
+        self.assertEqual({n: self.body(n) for n in range(1, 6)}, before)
+        self.assertEqual((self.events("criterion_moved"), self.events("queen_decided")), ([], []))
+        self.assertEqual(self.github.status(1), "Blocked")
+
+    def test_a_refused_move_is_in_her_brief(self):
+        self.config.settings.supervisor.queen = True
+        reply = {"brief": "Moved the guide.", "decisions": [
+            {"task": KEY, "action": "defer_criterion", "criterion": 6, "on": f"{REPO}#5", "note": "n"}]}
+        self.runner.steps = [json.dumps(reply)]
+        self.cycle()
+        brief = self.events("queen_finished")[-1]["brief"]
+        self.assertIn(f"Refused: defer_criterion of {KEY}: {REPO}#5 does not wait on {KEY}", brief)
+
+    def test_a_move_cut_off_after_its_first_edit_is_finished_by_the_next_cycle_and_never_moved_twice(self):
+        edit = self.github.edit_issue
+
+        def fails_on_the_task(repo, number, title, body):
+            if number == 1:
+                raise GitHubError("HTTP 502")
+            edit(repo, number, title, body)
+        self.github.edit_issue = fails_on_the_task
+        self.assertEqual(self.defer(), [])
+        self.assertEqual(sizing.criteria_list(self.body(4)), self.LAST + [self.MOVED])
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX)
+        self.assertEqual(self.events("criterion_moved"), [])
+        self.github.edit_issue = edit
+        self.cycle()
+        self.assertEqual(sizing.criteria_list(self.body(4)), self.LAST + [self.MOVED])
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX[:5])
+        self.assertEqual(len(self.events("criterion_moved")), 1)
+        self.cycle()
+        self.assertEqual(sizing.criteria_list(self.body(4)), self.LAST + [self.MOVED])
+        self.assertEqual(len(self.events("criterion_moved")), 1)
+
+    def test_a_move_whose_first_edit_failed_is_carried_out_by_the_next_cycle(self):
+        edit = self.github.edit_issue
+        self.github.edit_issue = mock.Mock(side_effect=GitHubError("HTTP 502"))
+        self.assertEqual(self.defer(), [])
+        self.assertEqual((sizing.criteria_list(self.body(1)), sizing.criteria_list(self.body(4))), (SIX, self.LAST))
+        self.github.edit_issue = edit
+        self.cycle()
+        self.assertEqual((sizing.criteria_list(self.body(1)), sizing.criteria_list(self.body(4))), (SIX[:5], self.LAST + [self.MOVED]))
+
+    def test_it_has_a_limit_per_task(self):
+        self.config.settings.supervisor.queen_max_retries = 1
+        self.assertEqual(self.defer(), [])
+        refused = self.defer(n=5)
+        self.assertEqual(refused, [f"defer_criterion of {KEY}: its 1 defer_criterion steps are used up"])
+        self.assertEqual(len(self.events("loop_stopped")), 1)
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX[:5])
+
+    def test_an_issue_that_cannot_be_read_refuses_her_move(self):
+        read = self.github.issue_text
+
+        def fails_on_the_task(repo, number):
+            if number == 1:
+                raise GitHubError("HTTP 502")
+            return read(repo, number)
+        for name, failing in (("issue_is_open", mock.Mock(side_effect=GitHubError("HTTP 502"))),
+                              ("issue_text", fails_on_the_task)):
+            with mock.patch.object(self.github, name, failing):
+                self.assertEqual(self.defer(events=[]),
+                                 [f"defer_criterion of {KEY}: an issue could not be read: HTTP 502"])
+        self.assertEqual((sizing.criteria_list(self.body(1)), sizing.criteria_list(self.body(4))), (SIX, self.LAST))
+        self.assertEqual(self.events("criterion_move_started"), [])
+
+    ASKED = "Criterion 6 needs the guide #4 writes: may it move to #4?"
+
+    def kandu(self, *argv, task=KEY, on=f"{REPO}#4", fingerprint=None, expect=0):
+        """The user's `defer_criterion` through the `kandu` command, on this test's GitHub; with no fingerprint it
+        proposes, else it confirms. Returns the answer, or the error when `expect` is not 0."""
+        install = command.Install(self.local, store=self.store, mirror_dir=self.root / "mirror",
+                                  writer=lambda: self.github, start_cycle=lambda: True)
+        out, err = io.StringIO(), io.StringIO()
+        given = ["--local", str(self.local), "defer_criterion", task, "--criterion", "6", "--on", on, "--key", "u-1",
+                 *argv, *(["--fingerprint", fingerprint] if fingerprint else []), "--json"]
+        code = command.run(given, install_for=lambda local: install, out=out, err=err,
+                           stdin=io.StringIO("Move it: #4 writes the guide."))
+        self.assertEqual(code, expect, err.getvalue())
+        return json.loads(out.getvalue()) if code == 0 else err.getvalue()
+
+    def asked(self):
+        self.store.record("review_finished", task=KEY, project="website", run_id="r-1", round=2, head_sha=SHA1,
+                          findings=1, blockers=1, door="two-way", criteria_met=False, user_brief="",
+                          wait_for_user=[self.ASKED])
+        return questions.open_questions(self.store)[0]["id"]
+
+    def test_a_users_move_cut_short_by_an_edit_closes_the_question_and_the_next_cycle_finishes_it_as_hers(self):
+        question = self.asked()
+        seen = self.kandu("--question", question)["fingerprint"]
+        edit = self.github.edit_issue
+
+        def fails_on_the_target(repo, number, title, body):
+            if number == 4:
+                raise GitHubError("HTTP 502")
+            edit(repo, number, title, body)
+        self.github.edit_issue = fails_on_the_target
+        made = self.kandu("--question", question, fingerprint=seen)
+        self.assertFalse(made["moved"])
+        self.assertIn("the next cycle finishes it", made["line"])
+        self.assertTrue(made["question_closed"])
+        self.assertEqual(questions.open_questions(self.store), [])
+        self.assertEqual((sizing.criteria_list(self.body(1)), sizing.criteria_list(self.body(4))), (SIX, self.LAST))
+        self.assertEqual(self.events("criterion_moved"), [])
+        self.github.edit_issue = edit
+        self.cycle()
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX[:5])
+        self.assertEqual(sizing.criteria_list(self.body(4)), self.LAST + [self.MOVED])
+        self.assertEqual([(e["task"], e["on"], e["by"]) for e in self.events("criterion_moved")],
+                         [(KEY, f"{REPO}#4", "user")])
+
+    def test_a_users_move_of_a_task_off_its_board_still_moves_under_its_project(self):
+        on_board = self.github.board_items
+        with mock.patch.object(self.github, "board_items",
+                               lambda board: [i for i in on_board(board) if i.number != 1]):
+            seen = self.kandu()["fingerprint"]
+            made = self.kandu(fingerprint=seen)
+        self.assertTrue(made["moved"])
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX[:5])
+        self.assertEqual(sizing.criteria_list(self.body(4)), self.LAST + [self.MOVED])
+        self.assertEqual([(e["task"], e["project"], e["by"]) for e in self.events("criterion_moved")],
+                         [(KEY, "website", "user")])
+        self.assertEqual(self.github.status(1), "Blocked")  # off the board, no card goes back to review
+
+    def test_a_users_move_of_something_that_is_not_a_task_is_refused(self):
+        err = self.kandu(task="website", expect=1)
+        self.assertIn("website is not a task: give it as owner/repo#12", err)
+        self.assertEqual(self.events("criterion_move_started"), [])
+
+    def test_an_issue_that_cannot_be_read_refuses_the_users_move(self):
+        read = self.github.issue_text
+
+        def fails_on_the_task(repo, number):
+            if number == 1:
+                raise GitHubError("HTTP 502")
+            return read(repo, number)
+        for name, failing in (("issue_is_open", mock.Mock(side_effect=GitHubError("HTTP 502"))),
+                              ("issue_text", fails_on_the_task)):
+            with mock.patch.object(self.github, name, failing):
+                err = self.kandu(expect=1)
+            self.assertIn(f"criterion 6 of {KEY} cannot move to {REPO}#4: an issue could not be read: HTTP 502", err)
+        self.assertEqual((sizing.criteria_list(self.body(1)), sizing.criteria_list(self.body(4))), (SIX, self.LAST))
+        self.assertEqual(self.events("criterion_move_started"), [])
+
+    def test_the_user_hears_of_the_move_when_that_event_is_on(self):
+        self.defer()
+        message = notify.message_for(self.events("criterion_moved")[0], True)
+        self.assertEqual((message.kind, message.text, message.values),
+                         ("task_done", "criterion_moved",
+                          {"task": KEY, "project": "website", "on": f"{REPO}#4"}))
+        self.assertIn(message.kind, NOTIFY_EVENTS)  # the user turns it on or off with the rest of its kind
+
+    def test_the_reviewer_reads_the_tasks_that_wait_on_this_one(self):
+        self.github.items = [i for i in self.github.items if i.number != 1]
+        del self.github.prs[(REPO, 1)]
+        self.github.add(1, body=chain_body(SIX))
+        self.runner.steps = [self.worker_makes_pr(), six_report(SHA1)]
+        self.cycle()
+        prompt = self.runner.runs[1].prompt
+        listed = prompt.split("## Tasks that wait on this one\n")[1].split("\n## ")[0]
+        self.assertEqual(listed.splitlines()[:3], [f"- {REPO}#2: Task 2", f"- {REPO}#3: Task 3", f"- {REPO}#4: Task 4"])
+        self.assertNotIn(f"{REPO}#5", listed)
+
+    def test_the_whole_path_a_review_question_answered_with_a_move_through_the_command_merges(self):
+        """#1 is slice one of three (#1, #2, #3), and #4 comes after the last slice. The review stops #1 on criterion 6
+        and asks whether it moves to #4; the user's answer through the `kandu` command moves it, and #1 merges."""
+        self.github.items = [i for i in self.github.items if i.number != 1]
+        del self.github.prs[(REPO, 1)]
+        self.github.add(1, body=chain_body(SIX))
+        self.config.projects[0].auto_merge = True
+        asked = "Criterion 6 needs the guide #4 writes: may it move to #4?"
+        stopped = json.loads(six_report(SHA1, unmet={6}, findings=[self.ON_SIX])) | {"wait_for_user": [asked]}
+        self.runner.steps = [self.worker_makes_pr(), json.dumps(stopped),
+                             lambda: '{"status": "blocked", "reason": "only #4 writes the guide"}']
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertIn(f"- {REPO}#4: Task 4", self.runner.runs[1].prompt)
+        question = questions.open_questions(self.store)[0]
+        self.assertEqual(question["question"], asked)
+
+        cycles = []
+        install = command.Install(self.local, store=self.store, mirror_dir=self.root / "mirror",
+                                  writer=lambda: self.github, start_cycle=lambda: cycles.append(1) or True)
+
+        def kandu(*argv):
+            out, err = io.StringIO(), io.StringIO()
+            code = command.run(["--local", str(self.local), "--caller", "assistant", "defer_criterion", KEY,
+                                "--criterion", "6", "--on", f"{REPO}#4", "--question", question["id"], "--key", "a-1",
+                                *argv, "--json"], install_for=lambda local: install, out=out, err=err,
+                               stdin=io.StringIO("Merge now: #4 writes the guide."))
+            self.assertEqual(code, 0, err.getvalue())
+            return json.loads(out.getvalue())
+        proposal = kandu()
+        self.assertEqual((proposal["proposal"]["text"], proposal["proposal"]["on"]), (SIX[5], f"{REPO}#4"))
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX)  # a proposal changes nothing
+        kandu("--fingerprint", proposal["fingerprint"])
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX[:5])
+        self.assertEqual(sizing.criteria_list(self.body(4)), self.LAST + [self.MOVED])
+        self.assertEqual(questions.open_questions(self.store), [])
+        self.assertEqual((self.github.status(1), cycles), ("In review", [1]))
+
+        five = json.loads(six_report(SHA1)) | {"criteria": [{"criterion": c, "result": "met"} for c in SIX[:5]]}
+        self.runner.steps = [json.dumps(five), '{"result": "pass", "summary": "seen"}']
+        self.cycle()
+        self.assertEqual([(e["round"], e["head_sha"]) for e in self.events("review_finished")],
+                         [(1, SHA1), (2, SHA1)])
+        self.assertEqual(self.github.merges, [SHA1])
+        self.assertEqual(self.github.status(1), "Done")
+        self.assertEqual([e["by"] for e in self.events("criterion_moved")], ["user"])
+
+    def test_the_whole_path_a_slice_stopped_on_a_criterion_its_last_dependent_builds_merges(self):
+        """A chain of four: #1 holds the guide's criterion that only #4 builds. The second review stops #1 on it, the
+        queen moves it to #4, and #1 is reviewed again on the same head and merges."""
+        self.github.items = [i for i in self.github.items if i.number != 1]
+        del self.github.prs[(REPO, 1)]
+        self.github.add(1, body=chain_body(SIX))
+        self.config.projects[0].auto_merge = True
+        not_fixed = [{"n": 1, "result": "not_fixed", "body": "still"}]
+        self.runner.steps = [self.worker_makes_pr(), six_report(SHA1, unmet={6}, findings=[self.ON_SIX]),
+                             self.worker_pushes(SHA2), report(SHA2, earlier=not_fixed)]
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.config.settings.supervisor.queen = True
+        runs = len(self.runner.runs)
+        reply = {"brief": "Only #4 writes the guide, so its criterion moves there.", "decisions": [
+            {"task": KEY, "action": "defer_criterion", "criterion": 6, "on": f"{REPO}#4",
+             "note": "Only the last slice writes the guide."}]}
+        five = json.loads(six_report(SHA2)) | {"criteria": [{"criterion": c, "result": "met"} for c in SIX[:5]]}
+        self.runner.steps = [json.dumps(reply), json.dumps(five), '{"result": "pass", "summary": "seen"}',
+                             '{"brief": "#1 merged; #2 can start next.", "decisions": []}']  # her look after the merge
+        self.cycle()
+        self.assertEqual(self.runner.steps, [])
+        self.assertIn("The guide does not show the form", self.runner.runs[runs].prompt)  # she read the review
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX[:5])
+        self.assertEqual(sizing.criteria_list(self.body(4)), self.LAST + [self.MOVED])
+        self.assertEqual([(e["round"], e["head_sha"]) for e in self.events("review_finished")],
+                         [(1, SHA1), (2, SHA2), (3, SHA2)])
+        self.assertEqual(self.github.merges, [SHA2])
+        self.assertEqual(self.github.status(1), "Done")
+        self.assertEqual(len(self.events("criterion_moved")), 1)

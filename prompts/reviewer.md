@@ -61,6 +61,7 @@ Decide for yourself whether this is a two-way door or a one-way door (data migra
 ## Wait for the user
 Add one short question to `wait_for_user` for each of these. Do not add anything else there.
 - work the issue asks for that the PR defers to a later PR, when no open task names it. Work outside the issue's scope is never a question: say it in a note, or not at all
+- a criterion only a later task can meet, when one is under "Tasks that wait on this one": name the criterion's number and that task, and ask whether it moves there, such as "criterion 4 needs the guide that owner/repo#12 writes: may it move to owner/repo#12?". The user's yes moves it, and this task is reviewed again
 - a risky area, such as auth, payments or data migrations, changed with no tests
 - something the issue's own work depends on that neither the issue nor the project's memory settles: state what you found and what the choice changes, for example "this script now has no caller; should it stay for later?"
 - a criterion that, as built, goes against how the project already does the same kind of thing, whether the PR's `Clash with the project:` line names it or you find it: name the criterion and the existing case, and ask which one the user wants

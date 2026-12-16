@@ -6,6 +6,7 @@ so nothing lands in the log through an extra field. Values are not inspected:
 a caller must never pass a prompt, command output or a secret in one.
 """
 import fcntl
+import hashlib
 import json
 import os
 import threading
@@ -23,7 +24,7 @@ FORMAT_VERSION = 1
 TASK_FIELDS = ("task", "project")
 EVENT_FIELDS = {
     "supervisor_woke": (),
-    "supervisor_slept": ("reason", "next_wake"),
+    "supervisor_slept": ("reason", "next_wake", "limit_ends"),
     "cycle_goes_on": ("reason", "waiting"),  # the cycle's time ran out while work waits: the next one starts at once
     "task_picked": TASK_FIELDS,
     "task_placed": TASK_FIELDS + ("machine",),  # work started there, on a project with a fallback: the task stays there
@@ -36,7 +37,7 @@ EVENT_FIELDS = {
     "merge_retry": TASK_FIELDS + ("head_sha", "next_try", "reason"),
     "run_finished": TASK_FIELDS + ("run_id", "role", "models", "duration_ms", "is_error"),
     "review_finished": TASK_FIELDS + ("run_id", "round", "head_sha", "findings", "blockers", "door", "criteria_met",
-                                      "wait_for_user", "user_brief", "criteria"),
+                                      "wait_for_user", "user_brief"),
     "notes_sized": TASK_FIELDS + ("run_id", "head_sha", "notes"),
     "debt_reported": TASK_FIELDS + ("finding", "title", "body", "size", "reason"),
     "debt_parked": TASK_FIELDS + ("finding", "url", "note"),
@@ -54,6 +55,8 @@ EVENT_FIELDS = {
     "blocker_dropped": TASK_FIELDS + ("blocker",),
     "blocker_kept": TASK_FIELDS + ("blocker",),  # the user said no: that blocker of that task is asked about no more
     "blocker_loop_found": TASK_FIELDS + ("blocker", "loop"),  # tasks that wait for each other; the offer: task's blocker
+    "criterion_move_started": TASK_FIELDS + ("on", "n", "criterion", "by"),  # by: "queen" or "user"
+    "criterion_moved": TASK_FIELDS + ("on", "criterion", "by"),
     "split_declined": TASK_FIELDS,
     "task_held": TASK_FIELDS + ("areas", "reason"),
     "hold_released": TASK_FIELDS,
@@ -62,6 +65,8 @@ EVENT_FIELDS = {
     "spec_created": TASK_FIELDS,
     "spec_named": TASK_FIELDS + ("spec",),
     "task_ordered": TASK_FIELDS + ("order",),  # the task was created for this order: a request, by its id
+    "tool_called": ("tool", "caller", "target"),  # a write tool of the kandu command changed something, by a caller
+    "mcp_called": ("tool", "caller", "outcome"),  # a caller called a tool through `kandu mcp`: ok or refused
     "spec_closed": TASK_FIELDS,
     "deployed": TASK_FIELDS + ("run_id",),
     "task_finished": TASK_FIELDS + ("outcome",),
@@ -219,6 +224,7 @@ class StateStore:
         self.settings_carried_file = self.root / "settings-carried"  # The one-time carry of CARRIED_SETTINGS ran.
         self.splits_dir = self.root / "splits"
         self.requests_dir = self.root / "requests"
+        self.tool_keys_dir = self.root / "tool-keys"  # Each write tool call's idempotency key, by caller.
         self.didban_dir = self.root / "didban"
         self.flights_dir = self.root / "flights"
         self.flown_dir = self.root / "flown"
@@ -658,6 +664,25 @@ class StateStore:
             return []
         paths = sorted(self.requests_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
         return [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+
+    @contextmanager
+    def tool_keys_lock(self):
+        """Two calls with one key must not both act: the second waits, then finds the first's result."""
+        self._make_dirs()
+        with open(self.root / "tool-keys.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    def _tool_key_name(self, caller, key):
+        return hashlib.sha256(f"{caller}\0{key}".encode("utf-8")).hexdigest()[:32] + ".json"
+
+    def tool_key(self, caller, key):
+        """What a caller's earlier call with this key was given, or None. It is on disk, so it outlives a restart."""
+        path = self.tool_keys_dir / self._tool_key_name(caller, key)
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+    def write_tool_key(self, caller, key, kept):
+        self._write_private(self.tool_keys_dir, self._tool_key_name(caller, key), json.dumps(kept, ensure_ascii=False))
 
     def write_didban_session(self, summary):
         """A later report of the same session replaces the earlier one."""

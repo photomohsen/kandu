@@ -162,6 +162,28 @@ class KandubanTest(unittest.TestCase):
         self.assertEqual({r["project"] for r in self.flights.list()["open"]}, {"website", "shop"})
         self.assertEqual(first, kanduban_key("website"))
 
+    def test_one_that_failed_to_open_is_replaced_by_a_new_one_that_opens(self):
+        key = kanduban_key("website")
+        failed = {"key": key, "kind": "kanduban", "task": None, "project": "website", "machine": "brain",
+                  "session": "old-session", "started": "2027-01-15T07:00:00Z", "epoch": self.time[0] - 3600,
+                  "url": "", "error": "the session did not start"}
+        self.store.write_flight(failed)
+        self.assertEqual([r["status"] for r in self.flights.list()["open"]], ["failed"])
+        seen, machines = [], self.machines
+
+        def run(command, **kwargs):  # what the page is shown while the new one starts
+            if command[0] == "systemd-run":
+                seen.append(self.flights.list()["open"])
+            return machines(command, **kwargs)
+        self.flights.run = run
+        self.assertEqual(self.flights.open_kanduban(self.project, "en"), key)
+        self.assertEqual([r["status"] for r in seen[0]], ["opening"])
+        self.assertEqual(sum(c[0] == "systemd-run" for c in self.machines.commands), 1)
+        record = self.flights.list()["open"]
+        self.assertEqual(len(record), 1)
+        self.assertEqual((record[0]["status"], record[0]["error"], record[0]["url"]), ("open", "", SESSION_LINK))
+        self.assertNotEqual(record[0]["session"], "old-session")
+
     def test_a_machine_that_does_not_answer_raises_and_leaves_no_record(self):
         self.machines.answers = False
         with self.assertRaises(KandubanError) as raised:
@@ -305,6 +327,24 @@ const window = {open: url => opened.push(url)};
   console.log(JSON.stringify({posted, opened}));
 })();""")
                 self.assertEqual(done, {"posted": ["/flights/kanduban/blog?language=en"], "opened": [SESSION_LINK]})
+
+    def test_pressing_a_failed_one_asks_for_a_new_one_and_one_still_opening_is_not_asked_twice(self):
+        self.OPEN = [{"kind": "kanduban", "project": "website", "status": "failed", "key": "k-1", "url": "",
+                      "error": "the session did not start"},
+                     {"kind": "kanduban", "project": "shop", "status": "opening", "key": "k-2", "url": ""}]
+        for look, path in LOOKS.items():
+            page = test_looks.read(path)
+            with self.subTest(look=look):
+                done = self.run_page(page, """
+const posted = [], opened = [];
+const act = async (button, path) => { posted.push(path); return {}; };
+const refreshFlights = async () => {};
+const window = {open: url => opened.push(url)};
+(async () => {
+  for (const fly of ["kanduban:website", "kanduban:shop"]) await openFlight({dataset: {fly}});
+  console.log(JSON.stringify({posted, opened}));
+})();""")
+                self.assertEqual(done, {"posted": ["/flights/kanduban/website?language=en"], "opened": []})
 
     def test_the_list_of_sessions_names_a_kanduban_by_its_project(self):
         for look, path in LOOKS.items():

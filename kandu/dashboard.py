@@ -160,7 +160,8 @@ def task_statuses(events):
             outcome = event["outcome"]
             detail = seen["no_commit"] if outcome == "blocked" else seen["failed"] if outcome == "failed" else None
             seen["ended"] = True
-            say("stuck", outcome, detail, stuck=True)
+            # Stopped after a round that pushed nothing: a send back alone would only run the same round again.
+            say("stuck", "blocked_no_commit" if outcome == "blocked" and detail else outcome, detail, stuck=True)
         elif kind == "decision":
             decision, reason = event["decision"], event["reason"]
             if decision == "worktree_cleaned":

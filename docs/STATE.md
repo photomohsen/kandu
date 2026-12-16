@@ -8,6 +8,7 @@ state/
   bazras.json             the project Bazras is looking at, only while it looks
   events/2026-10-30.jsonl what happened that day, one JSON event per line
   requests/<id>.json      what the user asked for; closed, it stays as an order, with `closed` and no map
+  tool-keys/<hash>.json   one idempotency key of a caller of the kandu command: its tool, a hash of its input, and its result
   didban/<session>.json   what one Didban session spent and did
   flights/<key>.json      a session opened from the dashboard: its link, with its tmux socket and prompt beside it
   flown/<session>.json    what one free flight, Zanbourdar or Kanduban session spent and did, after it ended
@@ -40,7 +41,7 @@ state/
 | Type | Fields |
 |---|---|
 | `supervisor_woke` | none |
-| `supervisor_slept` | `reason`, `next_wake` |
+| `supervisor_slept` | `reason`, `next_wake`, `limit_ends`: when the limit the sleep is for ends, as an ISO time: Claude's reset of the 5-hour or weekly usage, the start of the weekly pace's next day, or local midnight for the queen's daily token limit; `null` when the sleep is for no limit or its end is not known. Events written before it have no `limit_ends` |
 | `queen_decided` | `task`, `project`, `action`, `note`; `bring_base: true` only on a `rework` that orders the base merged in first |
 | `notes_sized` | `task`, `project`, `run_id`, `head_sha`, `notes` |
 | `debt_reported` | `task`, `project`, `finding`, `title`, `body`, `size`, `reason` |
@@ -58,7 +59,7 @@ state/
 | `merge_held` | `task`, `project`, `head_sha`, `blockers`: recorded after a `merge_waits` decision whose only reasons are open blockers |
 | `worker_pushed` | `task`, `project`, `branch`, `pr_title`, `pr_body`: a first run's worker pushed its branch, saved before Kandu opens the PR, so a PR GitHub refused for a moment opens in a later cycle with no new worker |
 | `run_finished` | `task`, `project`, `run_id`, `role`, `models`, `duration_ms`, `is_error` |
-| `review_finished` | `task`, `project`, `run_id`, `round`, `head_sha`, `findings`, `blockers`, `door`, `criteria_met`, `wait_for_user`, `user_brief`, `criteria` |
+| `review_finished` | `task`, `project`, `run_id`, `round`, `head_sha`, `findings`, `blockers`, `door`, `criteria_met`, `wait_for_user`, `user_brief` |
 | `user_approved` | `task`, `project`, `head_sha` |
 | `user_resumed` | `task`, `project`, `to` |
 | `queen_approved` | `task`, `project`, `head_sha`, `note` |
@@ -133,6 +134,8 @@ state/
 | `spec_created` | `task`, `project`: `task` is the spec issue |
 | `spec_named` | `task`, `project`, `spec`: the task was created as part of this spec |
 | `task_ordered` | `task`, `project`, `order`: the task was created for this order, a request by its id |
+| `tool_called` | `tool`, `caller`, `target`: a write tool of the `kandu` command changed something, for this caller; `target` is the order, task or project it changed |
+| `mcp_called` | `tool`, `caller`, `outcome`: a caller called a tool through `kandu mcp`; `outcome` is `ok` or `refused`, and `tool` is `unknown` for a name that is no tool. What the call sent is never written |
 | `spec_closed` | `task`, `project`: the last task that names the spec closed, so the spec did too |
 | `deployed` | `task`, `project`, `run_id` |
 | `project_checked` | `project`, `passed`, `detail` |

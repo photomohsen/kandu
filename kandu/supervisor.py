@@ -29,14 +29,15 @@ from .base import base_branch, missing as base_missing, missing_repos, record as
 from .github import (BLOCKER_MISSING, BLOCKER_PR_CLOSED, BREAKING_LABEL, TOKENS_LABEL, GitHubError, blocker_is_done,
                      blocker_state, blockers_in, branch_for, task_blockers, transient)
 from .mirror import open_github
-from .notify import CHECK_NOT_RUN, LIVE_DOWN, TESTS_FAIL_IN, notifier_for
+from .notify import (CHECK_NOT_RUN, LIVE_DOWN, PACE_LIMIT, QUEEN_LIMIT, SESSION_LIMIT, TESTS_FAIL_IN, WEEKLY_LIMIT,
+                     limit_of, notifier_for)
 from .runner import (DEFAULT_LOGS_DIR, NO_TOOLS, READ_TOOLS, WORK_TOOLS, LocalWork, ReferenceTooBig, Runner, RunnerError,
                      Unreachable, final_result)
 from .state import StateStore
 from .tasks import TaskError
 from .tries import FAILURE_COMMENT, INTERNAL_TRIES, SIZING_FAILURE_COMMENT, count as count_tries
 from .timer import start_next_cycle
-from .usage import UsageError, over_limit, read_usage
+from .usage import UsageError, over_limit, pace, read_usage
 
 BACKLOG, READY, IN_PROGRESS, IN_REVIEW = "Backlog", "Ready", "In progress", "In review"
 NEEDS_INFO, BLOCKED, DONE = "Needs info", "Blocked", "Done"
@@ -558,7 +559,25 @@ class Supervisor:
             self.usage = self.usage_reader()
         except UsageError as e:
             return f"usage unknown, not starting: {e}"
-        return over_limit(self.usage, self.config.settings.claude.limits)
+        return over_limit(self.usage, self.config.settings.claude.limits, self.now())
+
+    def _limit_ends(self, reason):
+        """When the limit that `reason` names ends, as an ISO time: Claude's reset, the next day of the weekly pace or
+        local midnight for her daily limit. None when the reason names no limit or the end is not known."""
+        limit, now = limit_of(reason), self.now()
+        if limit == QUEEN_LIMIT:
+            midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            return midnight.isoformat(timespec="seconds")
+        if self.usage is None:
+            return None
+        if limit == SESSION_LIMIT:
+            return self.usage.session_resets
+        if limit == WEEKLY_LIMIT:
+            return self.usage.week_resets
+        if limit == PACE_LIMIT:
+            today = pace(self.config.settings.claude.limits, self.usage.week_resets, now)
+            return today and today.next_step
+        return None
 
     def _halt(self, reason):
         with self._lock:
@@ -950,11 +969,14 @@ class Supervisor:
     def _family_repos(self, project):
         return [repo for p in self.config.projects if p.family == project.family for repo in p.repos]
 
-    def _review(self, task, pr, reviews, fresh=False):
+    def _review(self, task, pr, reviews):
         """One review round on the PR's head. Posts the result on the PR.
 
-        `fresh` reviews the head in full against the issue's criteria as they are now, whatever an earlier round
-        left open: the criteria changed since that round, so its findings may no longer hold."""
+        A round after the issue's criteria changed is a first review of the new criteria, even on a head already
+        reviewed: what the last round left open was judged against other criteria."""
+        criteria = self._criteria(task)  # read first: an unreadable issue leaves the task as it is
+        fingerprint = review.criteria_fingerprint(criteria)
+        changed = bool(reviews) and review.criteria_changed(reviews[-1], fingerprint)
         self._pick(task)
         if task.status != IN_REVIEW:
             self._move(task, IN_REVIEW)
@@ -964,8 +986,10 @@ class Supervisor:
         head = pr["headRefOid"]
         round_number = len(reviews) + 1
         self._phase(task, f"review round {round_number}")
-        to_fix = self._to_fix(task, reviews[-1]) if reviews and not fresh else []
-        criteria = sizing.criteria_list(self.github.issue_text(task.repo, task.number)["body"])
+        if changed:  # a first review of the new criteria: it uses up no fix round
+            self._decide(task, "criteria_changed", f"the acceptance criteria changed since review round "
+                                                   f"{len(reviews)}, so `{head}` is reviewed against them")
+        to_fix = self._to_fix(task, reviews[-1]) if reviews and not changed else []
         language = self.config.settings.language
         run_id = new_run_id(self.now())
         cwd = self.runner.prepare_review(task.project, task.repo, task.branch, head)
@@ -989,7 +1013,8 @@ class Supervisor:
                 prompt = agents.reviewer_prompt(task.project, task.repo, task.number, pr["number"], head, language,
                                                 companions, criteria, first_n, self._base(task.project, task.repo),
                                                 local_dir=self.local_dir, copy=self._copy(task.project),
-                                                reference=copied, spec=self._spec(task), tests=tests)
+                                                reference=copied, spec=self._spec(task), tests=tests,
+                                                waiting=queen.waiting_on(task.key, [i for _, i in self._board_items()]))
             tools = agents.reviewer_tools(task.project, self._rules("reviewer"), self._remote(task.project), folder)
             result = self._agent(task, "reviewer", cwd, prompt, tools, run_id, schema=review.REPORT_SCHEMA)
             try:
@@ -1006,13 +1031,27 @@ class Supervisor:
             self._decide(task, "findings_dropped", f"{dropped} outside what this review may report")
         findings = review.open_after(report, to_fix)
         self.github.comment_pr(task.repo, pr["number"],
-                               review.comment_for(report, round_number, findings, second=bool(to_fix)))
+                               review.comment_for(report, round_number, findings, second=bool(to_fix),
+                                                  criteria_fp=fingerprint))
         self.store.record("review_finished", task=task.key, project=task.project.name, run_id=run_id,
                           round=round_number, head_sha=head, findings=len(findings),
                           blockers=len(review.blockers(findings)), door=report["door"],
                           criteria_met=all(c["result"] == "met" for c in report["criteria"]),
-                          wait_for_user=report["wait_for_user"], user_brief=report["user_brief"],
-                          criteria=review.criteria_fingerprint(criteria))
+                          wait_for_user=report["wait_for_user"], user_brief=report["user_brief"])
+
+    def _criteria(self, task):
+        """The acceptance criteria of the task's issue. An issue that cannot be read ends this cycle's turn of the
+        task, which stays as it is: nothing is reviewed against criteria that were not read."""
+        try:
+            body = self.github.issue_text(task.repo, task.number)["body"]
+        except GitHubError as e:
+            raise CycleStop(f"{task.key}: its issue could not be read: {e}") from e
+        return sizing.criteria_list(body)
+
+    def _criteria_moved(self, task, last):
+        """True when the issue's criteria changed since the last review of this head, which then runs again."""
+        return last.get("criteria_fp") is not None and review.criteria_changed(
+            last, review.criteria_fingerprint(self._criteria(task)))
 
     def _test_before_review(self, task, cwd, head):
         """Runs the project's tests once on the head a first-round reviewer is about to read, as the merge gate runs
@@ -1032,6 +1071,8 @@ class Supervisor:
         head = pr["headRefOid"]
         sized = self.store.last_event("notes_sized", task=task.key, head_sha=head)
         notes = [f for f in last["open"] if not f["blocker"]]
+        if sized is not None and sorted(n["n"] for n in sized["notes"]) != sorted(f["n"] for f in notes):
+            sized = None  # sized for an earlier review of this head, before its criteria changed
         if sized is not None or not notes:
             return sized["notes"] if sized else []
         self._phase(task, "sizing notes")
@@ -1058,10 +1099,18 @@ class Supervisor:
         return sized
 
     def _retried_after(self, task, head):
-        """True if the queen sent the task back after this head's review: it gets one more fix round."""
-        seen = self.store.last_event("review_finished", task=task.key, head_sha=head)
-        retry = self.store.last_event("queen_decided", task=task.key, action="retry")
-        return seen is not None and retry is not None and retry["ts"] > seen["ts"]
+        """True if the queen's `retry` or the user's send back came after this head's review: it gets one more fix
+        round. Read in the log's order, so a send back in the same second as the review still counts."""
+        for day in reversed(self.store.days()):
+            for event in reversed(self.store.events(day)):
+                if event.get("task") != task.key:
+                    continue
+                if event["type"] == "user_resumed" or (event["type"] == "queen_decided"
+                                                       and event.get("action") == "retry"):
+                    return True
+                if event["type"] == "review_finished" and event.get("head_sha") == head:
+                    return False
+        return False
 
     def _to_fix(self, task, last):
         """What a review leaves for the worker: its blockers, and the notes that stay in the PR."""
@@ -1996,12 +2045,8 @@ class Supervisor:
                 self._finish(task, BLOCKED, "pr_closed")
                 return
             reviews = review.reviews_on(pr, self.config.settings.github.account)
-            if not reviews or reviews[-1]["head_sha"] != pr["headRefOid"]:
+            if not reviews or reviews[-1]["head_sha"] != pr["headRefOid"] or self._criteria_moved(task, reviews[-1]):
                 self._review(task, pr, reviews)
-            elif self._criteria_changed(task.repo, task.number, pr["headRefOid"]):
-                self._decide(task, "criteria_changed", "the issue's acceptance criteria changed since this head's "
-                                                       "review: it is reviewed again against them")
-                self._review(task, pr, reviews, fresh=True)
             else:
                 outcome = self._outcome(task, pr, reviews)
                 if outcome is None:
@@ -2019,15 +2064,6 @@ class Supervisor:
                     return  # A merge queue took it; a later cycle sees it land.
             worked = True
             pr = self.github.pr(task.repo, pr["number"])
-
-    def _criteria_changed(self, repo, number, head):
-        """True when this head's last review read other acceptance criteria than the issue has now. A review logged
-        with no mark of its criteria, as before Kandu kept one, counts as current."""
-        reviewed = self.store.last_event("review_finished", task=f"{repo}#{number}", head_sha=head)
-        if reviewed is None or not reviewed.get("criteria"):
-            return False
-        now = sizing.criteria_list(self.github.issue_text(repo, number)["body"])
-        return review.criteria_fingerprint(now) != reviewed["criteria"]
 
     def _closed_elsewhere(self, task, pr):
         """Ends a task whose issue was closed while it was still open, and returns True if it did.
@@ -2399,6 +2435,11 @@ class Supervisor:
                 if why is not None:
                     refused.append(f"drop_blocker of {task}: {why}")
                     continue
+            if action == "defer_criterion":
+                why = self._defer_criterion(project, item, task, decision)
+                if why is not None:
+                    refused.append(f"defer_criterion of {task}: {why}")
+                    continue
             if action == "accept_split":
                 why = self._accept_split(project, task, decision)
                 if why is not None:
@@ -2519,6 +2560,27 @@ class Supervisor:
                                         reason=decision["note"]))
         return None
 
+    def _defer_criterion(self, project, item, task, decision):
+        """Her move of a criterion only a later task can meet, through the same code as the user's: it leaves the
+        task's acceptance criteria and is added to the later task's, marked as carried from the task. Code checks
+        the move first (`queen.check_move`). Returns why not, or None."""
+        on, n = decision["on"], decision["criterion"]
+        try:
+            text = queen.check_move(self.config.projects, self.github, task, on, n)
+        except queen.MoveRefused as e:
+            return str(e)
+        queen.move_criterion(self.store, self.github, project.name, task, on, n, text, {task: (project, item)}, "queen")
+        return None
+
+    def _finish_moves(self):
+        """Finishes each criterion move an edit cut short, the queen's or the user's. A move is never made twice:
+        each edit checks first."""
+        moves = queen.pending_moves(queen.all_events(self.store))
+        if moves:
+            items = {f"{item.repo}#{item.number}": (project, item) for project, item in self._board_items()}
+            for move in moves:
+                queen.finish_move(self.store, self.github, move, items)
+
     def _queen_approve(self, project, item, task, decision):
         """Her yes to one head answers its questions and its door, on a project whose switch lets it. While the switch
         is off, code refuses her yes to a head with a one-way door or a question for the user: those wait for the
@@ -2529,7 +2591,7 @@ class Supervisor:
         head = decision["head_sha"]
         reviewed = self.store.last_event("review_finished", task=task, head_sha=head)
         why = queen.why_no_approval(pr, reviewed, head)
-        if why is not None and reviewed is not None and self._criteria_changed(item.repo, item.number, head):
+        if why is not None and reviewed is not None and self._reviewed_old_criteria(item, pr):
             return f"{why}, but the issue's acceptance criteria changed since this head's review: a retry " \
                    f"reviews it again against them"
         if why is not None:
@@ -2540,6 +2602,12 @@ class Supervisor:
                 return USER_ANSWERS_ONE_WAY
         self.store.record("queen_approved", task=task, project=project.name, head_sha=head, note=decision["note"])
         return None
+
+    def _reviewed_old_criteria(self, item, pr):
+        """True when the last review of this PR judged other acceptance criteria than its issue has now."""
+        reviews = review.reviews_on(pr, self.config.settings.github.account) if pr is not None else []
+        now = sizing.criteria_list(self.github.issue_text(item.repo, item.number)["body"])
+        return bool(reviews) and review.criteria_changed(reviews[-1], review.criteria_fingerprint(now))
 
     def _accept_split(self, project, task, decision):
         """Her yes to the proposal she read is the user's yes, with all of its checks: `split.approve` refuses a task
@@ -2785,6 +2853,7 @@ class Supervisor:
                 self._close_specs()
                 self._close_closed_cards()
                 self._end_closed_waiting()
+                self._finish_moves()
                 if self.queen_held is None:
                     self._size_backlog()
                 self._watch_main()
@@ -2809,6 +2878,7 @@ class Supervisor:
         if self._stopping():
             reason = STOPPED_BY_USER  # the runs at work finished their step; the user stopped the rest
         shown = reason
+        limit_ends = self._limit_ends(reason)
         if self.queen_trouble is not None:
             reason = shown = f"{reason}; the queen could not look: {self.queen_trouble}"
         else:
@@ -2818,7 +2888,7 @@ class Supervisor:
             elif waiting and self._ask_for_next(reason, waiting):
                 self.next_wake = self.now().isoformat(timespec="seconds")
                 shown = GOES_ON
-        self.store.record("supervisor_slept", reason=reason, next_wake=self.next_wake)
+        self.store.record("supervisor_slept", reason=reason, next_wake=self.next_wake, limit_ends=limit_ends)
         self._snapshot("stopped" if self._stopping() else "asleep", shown, self.next_wake)
         return reason
 
@@ -2852,7 +2922,7 @@ class Supervisor:
         """A wake while stopped starts no cycle. The stop is recorded once, so the user hears of it once."""
         last = self.store.last_event("supervisor_slept")
         if last is None or last["reason"] != STOPPED_BY_USER:
-            self.store.record("supervisor_slept", reason=STOPPED_BY_USER, next_wake=None)
+            self.store.record("supervisor_slept", reason=STOPPED_BY_USER, next_wake=None, limit_ends=None)
         self._snapshot("stopped", STOPPED_BY_USER)
         return STOPPED_BY_USER
 

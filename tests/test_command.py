@@ -139,7 +139,7 @@ class ReadTest(Base):
     def test_task_gives_stage_pr_checks_review_merge_and_wait(self):
         self.event("task_picked")
         self.event("phase_changed", phase="review round 1")
-        self.event("review_finished", criteria=None, run_id="r-1", round=1, head_sha="abc", findings=0, blockers=0, door="two-way",
+        self.event("review_finished", run_id="r-1", round=1, head_sha="abc", findings=0, blockers=0, door="two-way",
                    criteria_met=True, wait_for_user=["Keep the old login?"], user_brief=None)
         self.event("decision", decision="merge_waits", reason="the user decides next")
         answer = self.json("task", f"{REPO}#1")
@@ -190,7 +190,7 @@ class ReadTest(Base):
         self.store.write_request({"id": "q1", "text": "A dark\nmode", "project": PROJECT})
         self.event("task_sized", task=2, run_id="r-2", size="Small", files=1, door="two-way", criteria=2, slices=[])
         self.event("task_held", task=2, areas=["migrations/"], reason="it adds a table")
-        self.event("review_finished", criteria=None, run_id="r-1", round=1, head_sha="abc", findings=0, blockers=0, door="two-way",
+        self.event("review_finished", run_id="r-1", round=1, head_sha="abc", findings=0, blockers=0, door="two-way",
                    criteria_met=True, wait_for_user=["Which font?"], user_brief=None)
         self.assertEqual(self.json("requests")["items"], [{"id": "q1", "project": PROJECT, "line": "A dark mode"}])
         self.assertEqual(self.json("held")["items"],
@@ -254,7 +254,7 @@ class OrderTest(Base):
             self.event("task_ordered", task=number, order=self.order)
 
     def waits_for_yes(self, task=1):
-        self.event("review_finished", criteria=None, task=task, run_id="r-1", round=1, head_sha="abc", findings=0, blockers=0,
+        self.event("review_finished", task=task, run_id="r-1", round=1, head_sha="abc", findings=0, blockers=0,
                    door="two-way", criteria_met=True, wait_for_user=[], user_brief=None)
         self.event("decision", task=task, decision="approved", reason="the user decides next")
 
@@ -296,7 +296,7 @@ class OrderTest(Base):
 
     def test_a_review_question_is_given_as_the_reason(self):
         self.ordered(1)
-        self.event("review_finished", criteria=None, task=1, run_id="r-1", round=1, head_sha="abc", findings=0, blockers=0,
+        self.event("review_finished", task=1, run_id="r-1", round=1, head_sha="abc", findings=0, blockers=0,
                    door="two-way", criteria_met=True, wait_for_user=["Which font?"], user_brief=None)
         self.event("decision", task=1, decision="approved", reason="the user decides next; Which font?")
         task = self.json("order", self.order)["tasks"][0]
@@ -346,7 +346,7 @@ class OrderTest(Base):
 
     def test_decisions_lists_every_point_that_waits_for_the_user(self):
         self.waits_for_yes(1)
-        self.event("review_finished", criteria=None, task=2, run_id="r-2", round=1, head_sha="def", findings=0, blockers=0,
+        self.event("review_finished", task=2, run_id="r-2", round=1, head_sha="def", findings=0, blockers=0,
                    door="two-way", criteria_met=True, wait_for_user=["Which font?"], user_brief=None)
         self.store.write_split(f"{REPO}#2", {"title": "Fix the footer", "slices": [{"title": "a"}, {"title": "b"}]})
         self.event("task_sized", task=3, run_id="r-3", size="Small", files=1, door="two-way", criteria=2, slices=[])
@@ -356,10 +356,12 @@ class OrderTest(Base):
         question = next(i for i in items if i["kind"] == "question")
         self.assertEqual({k: question[k] for k in ("task", "project", "line")},
                          {"task": f"{REPO}#2", "project": PROJECT, "line": "Which font?"})
-        self.assertEqual(question["options"], [{"option": "answer the question in words", "tool": "answer"}])
+        self.assertEqual(question["options"], [{"option": "answer the question in words", "tool": "answer"},
+                                               {"option": "move a criterion to a later task that waits on this one",
+                                                "tool": "defer_criterion"}])
         tools = {i["id"]: [o["tool"] for o in i["options"]] for i in items}
         self.assertEqual(tools, {
-            question["id"]: ["answer"],
+            question["id"]: ["answer", "defer_criterion"],
             f"merge:{REPO}#1": ["approve_merge"],
             f"split:{REPO}#2": ["split_approve", "split_change", "split_decline"],
             f"held:{REPO}#3": ["release_held"],
@@ -373,7 +375,7 @@ class OrderTest(Base):
 
     def test_a_decision_leaves_the_list_once_answered_or_its_task_ends(self):
         self.waits_for_yes(1)
-        self.event("review_finished", criteria=None, task=2, run_id="r-2", round=1, head_sha="def", findings=0, blockers=0,
+        self.event("review_finished", task=2, run_id="r-2", round=1, head_sha="def", findings=0, blockers=0,
                    door="two-way", criteria_met=True, wait_for_user=["Which font?"], user_brief=None)
         self.event("task_sized", task=3, run_id="r-3", size="Small", files=1, door="two-way", criteria=2, slices=[])
         self.event("task_held", task=3, areas=["migrations/"], reason="it adds a table")
@@ -385,7 +387,7 @@ class OrderTest(Base):
         self.event("hold_released", task=3)
         self.event("blocker_dropped", task=8, blocker=f"{REPO}#2")
         self.assertEqual(kinds(), ["stopped", "stopped"])
-        self.event("review_finished", criteria=None, task=8, run_id="r-8", round=1, head_sha="fed", findings=0, blockers=0,
+        self.event("review_finished", task=8, run_id="r-8", round=1, head_sha="fed", findings=0, blockers=0,
                    door="two-way", criteria_met=True, wait_for_user=["Which colour?"], user_brief=None)
         self.event("task_finished", task=8, outcome="issue_closed")
         self.assertEqual(kinds(), ["stopped", "stopped"])
@@ -414,7 +416,7 @@ class PrivateTest(Base):
         self.store.write_request({"id": "q1", "text": f"Deploy to {HOST}", "project": PROJECT})
         self.event("decision", decision="internal_error", reason=leaky)
         self.event("task_held", task=2, areas=["migrations/"], reason=leaky)
-        self.event("review_finished", criteria=None, run_id="r-1", round=1, head_sha="abc", findings=0, blockers=0, door="two-way",
+        self.event("review_finished", run_id="r-1", round=1, head_sha="abc", findings=0, blockers=0, door="two-way",
                    criteria_met=True, wait_for_user=[f"Use {TOKEN}?"], user_brief=None)
         self.store.record("backup_failed", reason=f"cannot write /srv/private-backups on {HOST}")
         (self.local / "brief").mkdir()

@@ -125,10 +125,15 @@ def open_release(github, repo, proposal):
                            {VERSION_PATH: f"{nxt}\n", CHANGELOG_PATH: changelog}, f"Release {nxt}", body)
 
 
-def run(github, repo, confirm, out=print, day=None, upstream=None):
-    """Prints the proposal, then opens the release PR only when `confirm()` says yes. Returns the PR's URL or None."""
+def check_target(repo, upstream):
+    """Refuses the public upstream: a release PR goes only to the private copy."""
     if upstream and upstream.lower() == repo.lower():
         raise ReleaseError(f"{repo} is the public upstream; a release PR goes only to the private copy")
+
+
+def run(github, repo, confirm, out=print, day=None, upstream=None):
+    """Prints the proposal, then opens the release PR only when `confirm()` says yes. Returns the PR's URL or None."""
+    check_target(repo, upstream)
     proposal = propose(github, repo, day or date.today())
     if not proposal["changes"]:
         out(f"No change since the last release ({proposal['version']}): nothing to propose.")

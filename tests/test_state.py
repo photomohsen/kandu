@@ -58,7 +58,7 @@ class StateTest(unittest.TestCase):
             self.assertFalse(free & set(fields), kind)  # a sent text is kept so it can be read back (notify.py)
 
     def test_review_round_is_logged_even_with_no_findings(self):
-        self.store.record("review_finished", criteria=None, now=NOW, task="o/r#1", project="site", run_id="r2", round=1,
+        self.store.record("review_finished", now=NOW, task="o/r#1", project="site", run_id="r2", round=1,
                           head_sha="abc123", findings=0, blockers=0, door="two-way", criteria_met=True,
                           wait_for_user=[], user_brief="b")
         event = self.store.events(DAY)[0]
@@ -114,7 +114,7 @@ class StateTest(unittest.TestCase):
 
     def test_text_with_a_unicode_line_separator_survives(self):
         reason = "first second"
-        self.store.record("supervisor_slept", now=NOW, reason=reason, next_wake="later")
+        self.store.record("supervisor_slept", now=NOW, reason=reason, next_wake="later", limit_ends=None)
         self.assertEqual(self.store.events(DAY)[0]["reason"], reason)
 
     def test_log_files_and_folders_are_private(self):

@@ -3,8 +3,9 @@ import unittest
 
 from kandu.review import (
     ReportError, blockers, carry_over, comment_for, fix_comment, fix_tried, update_comment, update_tried, hold_to_scope, open_after, parse_report,
-    reviews_on, validate_report,
+    reviews_on, validate_report, criteria_changed, criteria_fingerprint,
 )
+from kandu.sizing import criteria_list
 
 ACCOUNT = "kandu-owner"
 FINDING = {"n": 1, "path": "a.py", "line": 3, "blocker": True, "criterion": None, "body": "This breaks when X."}
@@ -190,3 +191,34 @@ class RecordTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CriteriaFingerprintTest(unittest.TestCase):
+    CRITERIA = ["The page loads.", "The button saves."]
+
+    def test_a_review_records_the_fingerprint_of_the_criteria_it_judged(self):
+        body = comment_for(report(), 1, [], criteria_fp=criteria_fingerprint(self.CRITERIA))
+        recorded = reviews_on(pr_with((ACCOUNT, body)), ACCOUNT)[0]["criteria_fp"]
+        self.assertEqual(recorded, criteria_fingerprint(list(self.CRITERIA)))
+        self.assertNotEqual(recorded, criteria_fingerprint(["The page loads.", "The button saves twice."]))
+
+    def test_the_issue_text_outside_the_criteria_gives_the_same_fingerprint(self):
+        def issue(goal, box=" "):
+            return (f"## Goal\n{goal}\n\n## Acceptance criteria\n- [{box}] The page loads.\n- [ ] The button saves.\n\n"
+                    "## Blocked by\nnone\n")
+        first = criteria_fingerprint(criteria_list(issue("Save forms.")))
+        self.assertEqual(first, criteria_fingerprint(criteria_list(issue("Save every form, fast."))))
+        self.assertEqual(first, criteria_fingerprint(criteria_list(issue("Save forms.", box="x"))))
+        self.assertEqual(first, criteria_fingerprint(self.CRITERIA))
+
+    def test_a_review_with_no_fingerprint_matches_any_criteria(self):
+        self.assertFalse(criteria_changed({"round": 1}, criteria_fingerprint(self.CRITERIA)))
+        self.assertFalse(criteria_changed({"criteria_fp": None}, criteria_fingerprint(self.CRITERIA)))
+        self.assertTrue(criteria_changed({"criteria_fp": criteria_fingerprint(["Other."])},
+                                         criteria_fingerprint(self.CRITERIA)))
+
+    def test_a_fix_round_before_the_last_review_of_the_head_is_not_counted(self):
+        again = comment_for(report(), 2, [], criteria_fp="f")
+        self.assertFalse(fix_tried(pr_with((ACCOUNT, comment_for(report(), 1, [FINDING])), (ACCOUNT, fix_comment("abc123")),
+                                           (ACCOUNT, again)), ACCOUNT, "abc123"))
+        self.assertTrue(fix_tried(pr_with((ACCOUNT, again), (ACCOUNT, fix_comment("abc123"))), ACCOUNT, "abc123"))

@@ -257,7 +257,7 @@ class World:
         self.reviewed(TEA, 7, review, 1, "9f3c2d8", 0, 0, "one-way", self.text["brief_7"], at=at(5.5))
         self.record("decision", at=at(5.6), task=task, project="tea-shop", decision="merge_waits",
                     reason="a one-way door waits for the user")
-        self.record("supervisor_slept", at=at(6), reason="nothing ready", next_wake=iso(at(7)))
+        self.record("supervisor_slept", at=at(6), reason="nothing ready", next_wake=iso(at(7)), limit_ends=None)
         self.store.write_current({"supervisor": "asleep", "last_reason": "nothing ready",
                                   "next_wake": iso(now() + timedelta(minutes=41)), "usage": self.usage,
                                   "workers": [], "waiting_for_machine": [], "queen_run": None})

@@ -4,22 +4,31 @@
     bin/kandu tasks --project NAME   # readable text
     bin/kandu tasks --project NAME --json
 
-Each tool only reads, and holds no logic of its own: it calls what the dashboard or the existing command already
-uses, and reads Kandu's copy of GitHub and its own records, never GitHub itself. Its answer is short: ids, states,
+A read tool holds no logic of its own: it calls what the dashboard or the existing command already uses, and reads
+Kandu's copy of GitHub and its own records, never GitHub itself. A write tool calls what Didban's command calls,
+with an idempotency key (`--key`), and logs each change with the caller's name (`--caller`, `cli` by default);
+`create_task`, the board's yeses (`split_approve`, `split_change`, `split_decline`, `release_held`, `send_back`,
+`drop_blocker`, `defer_criterion`, `approve_merge`) and `release`, `remove_project`, `bug_report`, `close_upstream_issue` and `handoff` only propose
+until given their proposal's fingerprint; the release, the report and the upstream issue reach GitHub itself, as
+Didban's commands do. Its answer is short: ids, states,
 one line, links. No answer holds a token, a host, a path or another value of the private config: each one found is
 written `<REDACTED>` before it is printed.
 """
 import argparse
+import hashlib
 import json
+import re
 import sys
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
-from . import brief, bazras, dashboard, debt, intake, privateterms, queen, questions, split, text, timer, waits
-from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
-from .github import GitHubError
-from .mirror import MIRROR_DIR, Mirror
+from . import (brief, bazras, bug_report, dashboard, debt, handoff, intake, priority, privateterms, queen, questions,
+               release, remove, sizing, split, tasks as task_module, text, timer, upstream_issues, waits)
+from .config import BOARD_FIELDS, DEFAULT_LOCAL_DIR, ConfigError, load_config
+from .flights import Flights
+from .github import GitHub, GitHubError
+from .mirror import MIRROR_DIR, Mirror, open_github
 from .runner import DEFAULT_LOGS_DIR
 from .state import StateStore
 
@@ -48,14 +57,38 @@ class Install:
     """What every tool reads: the config, the event log, the copy, and the dashboard's own functions over them."""
 
     def __init__(self, local_dir=DEFAULT_LOCAL_DIR, store=None, mirror_dir=MIRROR_DIR, logs_dir=DEFAULT_LOGS_DIR,
-                 timers=None, dashboard_answers=None):
+                 timers=None, dashboard_answers=None, writer=None, start_cycle=None, remote=None, flights=None,
+                 install_dir=release.INSTALL_DIR):
         self.local_dir = Path(local_dir)
+        self.logs_dir = logs_dir
         self.config = load_config(local_dir)
         self.store = store or StateStore()
         self.github = Mirror(NotInCopy(), mirror_dir, account=self.config.settings.github.account)
         self.api = dashboard.Api(self.config, self.store, self.github, logs_dir, local_dir=local_dir)
         self.timers = timers or timer.timers_on
         self.dashboard_answers = dashboard_answers or self._dashboard_answers
+        self._writer = writer or (lambda: open_github(self.config, mirror_dir, refresh=True))
+        self._writes = None
+        self.start_cycle = start_cycle or timer.start_cycle
+        self.remote = remote or GitHub  # GitHub itself, as Didban's release, report and upstream commands reach it
+        self._flights = flights or (lambda **how: Flights(self.config, self.store, self.logs_dir,
+                                                          local_dir=self.local_dir, **how))
+        self.install_dir = install_dir  # the install's git copy, whose remotes name the private copy and upstream
+
+    def flights(self, **how):
+        """The sessions, as Didban's commands reach them: to close a project's or hand a job to one."""
+        return self._flights(**how)
+
+    def writes(self):
+        """The copy a write tool changes GitHub through, read again first, as for any order of the user's."""
+        if self._writes is None:
+            self._writes = self._writer()
+        return self._writes
+
+    def write_api(self):
+        """The dashboard's own functions over the copy a write tool changes GitHub through: its buttons' yeses."""
+        return dashboard.Api(self.config, self.store, self.writes(), self.logs_dir, local_dir=self.local_dir,
+                             start_cycle=self.start_cycle)
 
     def project(self, name):
         found = next((p for p in self.config.projects if p.name == name), None)
@@ -328,7 +361,8 @@ def questions_(install, args):
 
 # Each kind of decision, and its options: what the user may say, and the tool that says it.
 OPTIONS = {
-    "question": [("answer the question in words", "answer")],
+    "question": [("answer the question in words", "answer"),
+                 ("move a criterion to a later task that waits on this one", "defer_criterion")],
     "merge": [("yes: merge the reviewed head", "approve_merge")],
     "split": [("approve the slices", "split_approve"), ("change the slices", "split_change"),
               ("decline the split", "split_decline")],
@@ -488,9 +522,470 @@ TOOLS = {
 }
 
 
+# Write tools: what Didban does, each change keyed and logged with the caller's name.
+
+CALLER = re.compile(r"[A-Za-z0-9][\w.-]{0,63}")
+KEY = re.compile(r"[\w.:-]{1,128}")
+NOT_INPUT = ("json", "local", "tool", "key", "caller")
+MODULE_ERRORS = (intake.IntakeError, questions.QuestionError, task_module.TaskError, brief.BriefError,
+                 split.ReportError, release.ReleaseError, remove.RemoveError, bug_report.Refused,
+                 upstream_issues.Refused, upstream_issues.ReadError, handoff.HandoffError)
+
+
+def _input_of(args, stdin_text):
+    given = {name: value for name, value in sorted(vars(args).items()) if name not in NOT_INPUT}
+    given.update(tool=args.tool, stdin=stdin_text)
+    return hashlib.sha256(json.dumps(given, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def keyed(install, args, act):
+    """Runs `act(done, partial)` once for the caller's key. The same key and input give back the first result
+    without acting again, and the same key with other input is refused. `act` calls `done(result, target,
+    finished)` once it changed something; `finished=False` keeps a change half made, and the next call with
+    the key gets it as `partial` to finish. A call that changes nothing, such as a proposal, keeps nothing."""
+    store, caller = install.store, args.caller
+    digest = _input_of(args, args.stdin_text)
+    with store.tool_keys_lock():
+        kept = store.tool_key(caller, args.key)
+        if kept is not None and (kept["tool"] != args.tool or kept["input"] != digest):
+            raise ToolError(f"the key {args.key} was used for another call ({kept['tool']}, other input): "
+                            "a new call takes a new key")
+        if kept is not None and kept["finished"]:
+            return kept["result"]
+
+        def done(result, target, finished=True):
+            if store.tool_key(caller, args.key) is None:
+                store.record("tool_called", tool=args.tool, caller=caller, target=target)
+            store.write_tool_key(caller, args.key, {"tool": args.tool, "input": digest, "result": result,
+                                                    "finished": finished})
+            return result
+
+        try:
+            return act(done, kept and kept["result"])
+        except MODULE_ERRORS as e:
+            raise ToolError(str(e)) from None
+
+
+def _text_in(args):
+    return args.stdin_text
+
+
+def order_add(install, args):
+    def act(done, partial):
+        request_id = intake.add(install.store, _text_in(args))
+        return done({"id": request_id, "line": "saved"}, request_id)
+    return keyed(install, args, act)
+
+
+def order_map(install, args):
+    if args.project:
+        install.project(args.project)
+
+    def act(done, partial):
+        intake.save_map(install.store, args.id, _text_in(args), args.project)
+        saved = intake.find_order(install.store, args.id)["map"]
+        line = ", ".join(f"{len(saved[name])} {name}" for name in intake.MARKS.values())
+        return done({"id": args.id, "line": f"map saved: {line}"}, args.id)
+    return keyed(install, args, act)
+
+
+def order_close(install, args):
+    def act(done, partial):
+        intake.close(install.store, args.id)
+        return done({"id": args.id, "line": "closed: it stays an order, and its tasks can be followed"}, args.id)
+    return keyed(install, args, act)
+
+
+def create_task(install, args):
+    """Without --fingerprint it proposes; with the proposal's fingerprint it creates, with another it refuses."""
+    config, store = install.config, install.store
+
+    def act(done, partial):
+        github = install.writes()
+        if partial is not None:  # the issue exists from an earlier call with this key; only the board steps failed
+            task_module.place_existing(config, github, partial["project"], partial["url"], *partial["fields"])
+            return _sent(github, done({k: partial[k] for k in ("id", "url")}, partial["id"]))
+        task_module.check_user_path(_text_in(args), args.criterion)
+        body = task_module.task_body(_text_in(args), args.criterion, args.blocked_by)
+        size = args.size or sizing.smallest(len(args.criterion), 0, "two-way")
+        given = (args.title, body, install.local_dir, args.priority, args.kind, size, args.deadline)
+        proposal = task_module.propose_task(config, github, args.project, args.repo, *given, store, args.order)
+        seen = split.fingerprint(proposal)
+        if args.fingerprint is None:
+            return {"proposal": proposal, "fingerprint": seen}
+        if args.fingerprint != seen:
+            raise ToolError(f"the proposal is no longer the one with fingerprint {args.fingerprint}, so nothing "
+                            f"was created: read it again (now {seen}) and confirm that one")
+        fields = [args.priority, args.kind, size, args.deadline]
+
+        def created(url):
+            key = f"{proposal['repo']}#{int(url.rstrip().rsplit('/', 1)[1])}"
+            done({"id": key, "url": url, "project": proposal["project"], "fields": fields}, key, finished=False)
+
+        url = task_module.create_task(config, github, args.project, args.repo, args.title, body,
+                                      install.local_dir, args.priority, args.kind, size, args.deadline,
+                                      created=created, store=store, order=args.order)
+        key = f"{proposal['repo']}#{int(url.rstrip().rsplit('/', 1)[1])}"
+        return _sent(github, done({"id": key, "url": url}, key))
+    return keyed(install, args, act)
+
+
+def _sent(github, answer):
+    """The card's fields go to GitHub now, as for any task the user ordered; what still waits is said."""
+    waiting = task_module.send_now(github)
+    return {**answer, "note": one_line(waiting)} if waiting else answer
+
+
+def answer(install, args):
+    def act(done, partial):
+        questions.answer(install.store, args.task, args.question, _text_in(args), install.local_dir)
+        return done({"task": args.task, "question": args.question, "line": "answered: it is in the project's memory"},
+                    args.task)
+    return keyed(install, args, act)
+
+
+def raise_priority(install, args):
+    def act(done, partial):
+        line = priority.raise_task(install.config, install.writes(), install.store, args.task)
+        return done({"id": args.task, "line": line}, args.task)
+    return keyed(install, args, act)
+
+
+def promote_debt(install, args):
+    def act(done, partial):
+        debt.promote(install.config, install.writes(), args.task, args.title, _text_in(args), install.local_dir,
+                     args.priority, args.kind, args.size, args.deadline)
+        return done({"id": args.task, "line": f"refined and moved to {split.BACKLOG}"}, args.task)
+    return keyed(install, args, act)
+
+
+def brief_add(install, args):
+    install.project(args.project)
+
+    def act(done, partial):
+        brief.add(args.project, args.section, _text_in(args), install.local_dir)
+        return done({"project": args.project, "section": args.section, "line": "added to the brief"}, args.project)
+    return keyed(install, args, act)
+
+
+# The board's yeses: what the user says yes to in Didban or with the dashboard's buttons, proposed first.
+
+def confirmed(install, args, propose, act):
+    """Without --fingerprint, gives what `propose()` reads now and its fingerprint, and changes nothing. With the
+    fingerprint of what it reads now, runs `act(proposal, done)` once for the key; with another, refuses."""
+    def keyed_act(done, partial):
+        proposal = propose()
+        seen = split.fingerprint(proposal)
+        if args.fingerprint is None:
+            return {"proposal": proposal, "fingerprint": seen}
+        if args.fingerprint != seen:
+            raise ToolError(f"the proposal is no longer the one with fingerprint {args.fingerprint}, so nothing "
+                            f"was done: read it again (now {seen}) and confirm that one")
+        return act(proposal, done)
+    return keyed(install, args, keyed_act)
+
+
+def _dashboard(step):
+    """The dashboard's button, refused with the dashboard's own reason."""
+    try:
+        return step()
+    except dashboard.ApiError as e:
+        raise ToolError(e.message) from None
+
+
+def _parts(key):
+    repo, _, number = key.partition("#")
+    owner, _, name = repo.partition("/")
+    return owner, name, number
+
+
+def _waiting_split(install, key):
+    return next((s for s in split.pending(install.store) if s["task"] == key), None)
+
+
+def split_approve(install, args):
+    def act(proposal, done):
+        children = split.approve(install.config, install.writes(), install.store, args.task, install.local_dir,
+                                 seen=args.fingerprint)
+        return done({"id": args.task, "children": children, "line": f"split into {len(children)} slices"}, args.task)
+    return confirmed(install, args, lambda: _waiting_split(install, args.task), act)
+
+
+def split_change(install, args):
+    try:
+        slices = json.loads(_text_in(args))
+    except json.JSONDecodeError as e:
+        raise ToolError(f"the slices on stdin are not JSON: {e}") from None
+
+    def propose():
+        split.check_slices(slices)
+        waiting = _waiting_split(install, args.task)
+        return {"task": args.task, "slices": slices, "was": waiting and split.fingerprint(waiting)}
+
+    def act(proposal, done):
+        children = split.approve(install.config, install.writes(), install.store, args.task, install.local_dir,
+                                 slices, seen=proposal["was"])
+        return done({"id": args.task, "children": children, "line": f"split into {len(children)} slices"}, args.task)
+    return confirmed(install, args, propose, act)
+
+
+def split_decline(install, args):
+    def act(proposal, done):
+        split.decline(install.config, install.writes(), install.store, args.task)
+        return done({"id": args.task, "line": f"declined: back to {split.BACKLOG}, to be sized again"}, args.task)
+    return confirmed(install, args, lambda: {"task": args.task, "split": _waiting_split(install, args.task),
+                                             "to": split.BACKLOG}, act)
+
+
+def release_held(install, args):
+    def propose():
+        hold = split.held(install.store, args.task)
+        return {"task": args.task, "hold": hold and {k: hold[k] for k in ("areas", "reason", "ts")}}
+
+    def act(proposal, done):
+        split.release(install.store, args.task)
+        return done({"id": args.task, "line": "released: it is sized again"}, args.task)
+    return confirmed(install, args, propose, act)
+
+
+def _card_of(install, key):
+    try:
+        _, item = split.find_item(install.config, install.github, key)
+    except task_module.TaskError:
+        return None
+    return {"title": item.title, "column": item.status}
+
+
+def send_back(install, args):
+    def act(proposal, done):
+        sent = _dashboard(lambda: install.write_api().send_back({}, *_parts(args.task)))
+        return done({"id": args.task, "to": sent["to"], "line": f"sent back to {sent['to']}",
+                     "cycle_started": sent["cycle_started"]}, args.task)
+    return confirmed(install, args, lambda: {"task": args.task, "card": _card_of(install, args.task)}, act)
+
+
+def drop_blocker(install, args):
+    def propose():
+        ask = next((a for a in queen.drop_asks(queen.all_events(install.store))
+                    if a["task"] == args.task and a["blocker"] == args.blocker), None)
+        return {"task": args.task, "blocker": args.blocker, "reason": ask and ask["reason"],
+                "asked": ask and ask["ts"]}
+
+    def act(proposal, done):
+        dropped = _dashboard(lambda: install.write_api().drop_blocker({"blocker": [args.blocker]},
+                                                                      *_parts(args.task)))
+        return done({"id": args.task, "dropped": dropped["dropped"], "line": f"blocker {args.blocker} dropped",
+                     "cycle_started": dropped["cycle_started"]}, args.task)
+    return confirmed(install, args, propose, act)
+
+
+def defer_criterion(install, args):
+    """The user's move of a criterion only a later task can meet, as an answer to a review's question: proposed with
+    both tasks and the criterion's text, done on the fingerprint through the queen's own code (`queen.check_move`,
+    `queen.move_criterion`), refused where hers is. The question it answers is then closed, and the task goes back
+    to review."""
+    config, store = install.config, install.store
+
+    def propose():
+        _pair(args.task)
+        github = install.writes()
+        try:
+            text = queen.check_move(config.projects, github, args.task, args.on, args.criterion)
+        except queen.MoveRefused as e:
+            raise ToolError(f"criterion {args.criterion} of {args.task} cannot move to {args.on}: {e}") from None
+        asked = None
+        if args.question is not None:
+            asked = next((q for q in questions.open_questions(store)
+                          if q["task"] == args.task and q["id"] == args.question), None)
+            if asked is None:
+                raise ToolError(f"{args.task} has no open question {args.question}")
+        return {"task": args.task, "task_title": github.issue_text(*_pair(args.task))["title"],
+                "on": args.on, "on_title": github.issue_text(*_pair(args.on))["title"],
+                "criterion": args.criterion, "text": text, "carried_as": queen.carried(text, args.task, _pair(args.on)[0]),
+                "question": asked and asked["question"]}
+
+    def act(proposal, done):
+        github = install.writes()
+        try:
+            project, item = split.find_item(config, github, args.task)
+            items, name = {args.task: (project, item)}, project.name
+        except task_module.TaskError:
+            items, name = {}, _project_of(install, args.task)
+        moved = queen.move_criterion(store, github, name, args.task, args.on, args.criterion, proposal["text"],
+                                     items, "user")
+        if args.question is not None:
+            said = _text_in(args).strip() or f"Move criterion {args.criterion} to {args.on}: {proposal['text']}"
+            questions.answer(store, args.task, args.question, said, install.local_dir)
+        line = (f"criterion {args.criterion} moved to {args.on}; {args.task} is reviewed again" if moved else
+                f"move of criterion {args.criterion} to {args.on} started; the next cycle finishes it")
+        return done({"id": args.task, "on": args.on, "criterion": proposal["text"], "moved": moved,
+                     "question_closed": args.question is not None, "line": line,
+                     "cycle_started": install.start_cycle()}, args.task)
+    return confirmed(install, args, propose, act)
+
+
+def _pair(key):
+    repo, _, number = key.partition("#")
+    if not repo or not number.isdigit():
+        raise ToolError(f"{key} is not a task: give it as owner/repo#12")
+    return repo, int(number)
+
+
+def approve_merge(install, args):
+    """The merge yes, through the dashboard's own approval: the supervisor merges on its own rules, as after a click."""
+    def propose():
+        seen = _dashboard(lambda: install.write_api().reviews({}, *_parts(args.task)))
+        pr = seen["pr"]
+        if pr is None:
+            return {"task": args.task, "pr": None}
+        return {"task": args.task, "pr": pr["number"], "url": pr["url"], "head": pr["head_sha"],
+                "approved": pr["approved"], "can_approve": pr["can_approve"], "why_not": pr["why_not"],
+                "holds": seen["holds"]}
+
+    def act(proposal, done):
+        approved = _dashboard(lambda: install.write_api().approve({"head": [proposal.get("head")]},
+                                                                  *_parts(args.task)))
+        return done({"id": args.task, "head": approved["approved"], "line": f"merge yes given to {approved['approved']}",
+                     "cycle_started": approved["cycle_started"]}, args.task)
+    return confirmed(install, args, propose, act)
+
+
+# The yeses of Kandu itself and of a project's removal, reports and hand-offs, proposed first as the board's are.
+
+def release_(install, args):
+    repo = args.repo or release.remote_repo(release.ORIGIN, install.install_dir)
+    if not repo:
+        raise ToolError(f"cannot tell the private copy from the {release.ORIGIN} remote; give --repo")
+
+    def propose():
+        release.check_target(repo, release.remote_repo(release.UPSTREAM, install.install_dir))
+        return {"repo": repo, **release.propose(install.remote(), repo, date.today())}
+
+    def act(proposal, done):
+        if not proposal["changes"]:
+            raise ToolError(f"no change since the last release ({proposal['version']}): nothing to release")
+        url = release.open_release(install.remote(), repo, proposal)
+        return done({"id": proposal["next"], "url": url, "line": f"release PR for {proposal['next']} opened"}, repo)
+    return confirmed(install, args, propose, act)
+
+
+def remove_project(install, args):
+    memory_pr = not args.without_memory_pr
+
+    def act(proposal, done):
+        github = install.writes()
+        try:
+            removed = remove.remove_project(args.project, install.store, install.flights(github=github),
+                                            install.local_dir, github=github, memory_pr=memory_pr)
+        except remove.MemoryPrError as e:
+            raise ToolError(f"{e}. To go on without that PR, propose again with --without-memory-pr") from None
+        return done({"id": args.project, "pr": removed["memory"]["pr"], "line": removed["memory"]["note"]},
+                    args.project)
+    return confirmed(install, args, lambda: remove.plan(args.project, install.store, install.local_dir, memory_pr),
+                     act)
+
+
+def bug_report_(install, args):
+    def propose():
+        title, body, terms, repo = bug_report.checked(args.title, _text_in(args),
+                                                      install.config.settings.upstream.remote, install.local_dir,
+                                                      install.install_dir)
+        return {"repo": repo, "title": title, "body": body, "private_terms_checked": len(terms)}
+
+    def act(proposal, done):
+        url = install.remote().create_bug_report(proposal["repo"], proposal["title"], proposal["body"])
+        return done({"url": url, "line": f"filed on {proposal['repo']}"}, url)
+    return confirmed(install, args, propose, act)
+
+
+def close_upstream_issue(install, args):
+    settings = install.config.settings.upstream
+    if not settings.issues:
+        raise ToolError("upstream.issues is off in kandu.yaml")
+
+    def propose():
+        repo = upstream_issues.upstream_repo(settings, install.install_dir)
+        return upstream_issues.close_proposal(install.remote(), install.writes(),
+                                              upstream_issues.own_project(install.config), repo, settings.branch,
+                                              args.number)
+
+    def act(proposal, done):
+        if not proposal["open"]:
+            raise ToolError(f"{proposal['issue']} is already closed; nothing was done")
+        repo = proposal["issue"].rsplit("#", 1)[0]
+        url = upstream_issues.send_close(install.remote(), repo, args.number, proposal["comment"])
+        return done({"id": proposal["issue"], "url": url, "line": "commented and closed"}, proposal["issue"])
+    return confirmed(install, args, propose, act)
+
+
+def handoff_(install, args):
+    project = install.project(args.project) if args.project else None
+
+    def propose():
+        handoff.job_message(_text_in(args), args.language)
+        return {"to": handoff.receiver(project), "language": args.language, "job": _text_in(args).strip()}
+
+    def act(proposal, done):
+        said = handoff.hand_job(install.flights(spawn=lambda work: work()), _text_in(args), args.language, project)
+        return done({"to": proposal["to"], "line": said}, args.project or "zanbourdar")
+    return confirmed(install, args, propose, act)
+
+
+ON_STDIN = {"order_add": "the request's words", "order_map": "the decision map, one marked line each",
+            "create_task": "the task's body, with its `## User path`", "answer": "the answer",
+            "defer_criterion": "the user's answer, kept in the project's memory when a question is given",
+            "promote_debt": "the task's refined body", "brief_add": "the entry",
+            "split_change": "the slices, as JSON: a list of {title, body, size, files, door}",
+            "bug_report": "the report's body", "handoff": "the job: what to do and why, ending with a \"Done when:\" line and what is true then"}
+WRITE_TOOLS = {
+    "order_add": (order_add, "save a request, with its words on stdin; the id it gives is the order's"),
+    "order_map": (order_map, "save a request's decision map, on stdin, in place of the one before"),
+    "order_close": (order_close, "close a request once its tasks exist; it stays an order"),
+    "create_task": (create_task, "propose a task, then create it on its proposal's fingerprint, with the agent label"),
+    "answer": (answer, "answer a review's question, with the answer on stdin"),
+    "raise_priority": (raise_priority, "raise a task to High: it goes next, once the work in hand ends"),
+    "promote_debt": (promote_debt, "give a parked task its refined text, on stdin, and fields, and move it to Backlog"),
+    "brief_add": (brief_add, "add one line, on stdin, to a section of a project's brief"),
+    "split_approve": (split_approve, "propose, then say yes to a split proposal: its slices become tasks"),
+    "split_change": (split_change, "propose, then split a task in Needs split into the slices given on stdin"),
+    "split_decline": (split_decline, "propose, then decline a split: the task goes to Backlog to be sized again"),
+    "release_held": (release_held, "propose, then release a held task to be sized again"),
+    "send_back": (send_back, "propose, then send a stopped task back to work, as the dashboard's button does"),
+    "drop_blocker": (drop_blocker, "propose, then drop a blocker the queen asked to drop, as the dashboard's button does"),
+    "defer_criterion": (defer_criterion, "propose, then move a criterion only a later task can meet to that task, "
+                                         "as the queen's defer_criterion does, closing the question it answers"),
+    "approve_merge": (approve_merge, "propose a task's reviewed head, then give it the merge yes, as the dashboard's "
+                                     "approve button does"),
+    "release": (release_, "propose Kandu's next version and changelog entry, then open the release PR on the private "
+                          "copy"),
+    "remove_project": (remove_project, "propose what a project's removal removes and what stays, then remove it from "
+                                       "Kandu"),
+    "bug_report": (bug_report_, "check and propose a bug report on Kandu, its body on stdin, then file it on the "
+                                "public repo"),
+    "close_upstream_issue": (close_upstream_issue, "propose the comment that closes an upstream issue whose task is "
+                                                   "Done, then post it and close the issue"),
+    "handoff": (handoff_, "propose a job, on stdin, for Zanbourdar or a project's Kanduban, then hand it over"),
+}
+YESES = ("split_approve", "split_change", "split_decline", "release_held", "send_back", "drop_blocker", "defer_criterion",
+         "approve_merge")
+PROPOSING = (*YESES, "release", "remove_project", "bug_report", "close_upstream_issue", "handoff")
+
+
 # Readable text, for a person.
 
 def _text(name, answer):
+    if name == "create_task" and "proposal" in answer:
+        proposal = answer["proposal"]
+        return [f"proposal for {proposal['project']} ({proposal['repo']}): {proposal['title']}",
+                *(f"{field}: {proposal[field]}" for field in ("priority", "kind", "size", "deadline", "order")
+                  if proposal[field]),
+                *(f"blocker rewritten: {line}" for line in proposal["rewritten"]),
+                proposal["body"], f"fingerprint: {answer['fingerprint']}"]
+    if name in PROPOSING and "proposal" in answer:
+        return [f"proposal: {json.dumps(answer['proposal'], ensure_ascii=False)}",
+                f"fingerprint: {answer['fingerprint']}"]
+    if name in WRITE_TOOLS:
+        return [" ".join(f"{value}" for key, value in answer.items() if key not in ("question",))]
     if name == "projects":
         return [f"{p['name']}: {', '.join(p['repos'])}; board {p['board'] or 'none'}"
                 + ("; paused" if p["paused"] else "") for p in answer["projects"]]
@@ -541,10 +1036,81 @@ def _order_line(each):
             f"{counts['waiting']} waiting for a decision")
 
 
+def _write_parser(tools, name, said):
+    sub = tools.add_parser(name, help=said, description=said)
+    sub.add_argument("--json", action="store_true", help="print JSON instead of text")
+    sub.add_argument("--key", required=True,
+                     help="the idempotency key: the same key and input give the first result without acting again")
+    if name in ("order_map", "order_close"):
+        sub.add_argument("id", help="the request's id, as order_add or `requests` gives it")
+    if name == "order_map":
+        sub.add_argument("--project", help="the project the request belongs to")
+    if name == "create_task":
+        sub.add_argument("--project", required=True)
+        sub.add_argument("--repo", help="needed when the project has several repos")
+        sub.add_argument("--title", required=True)
+        sub.add_argument("--criterion", action="append", default=[], required=True,
+                         help="one acceptance criterion; give it once for each")
+        sub.add_argument("--priority", required=True, choices=BOARD_FIELDS["Priority"])
+        sub.add_argument("--kind", required=True, choices=BOARD_FIELDS["Kind"])
+        sub.add_argument("--size", choices=BOARD_FIELDS["Size"], help="by default the smallest its criteria fit")
+        sub.add_argument("--deadline", help="the date it must be done by, YYYY-MM-DD")
+        sub.add_argument("--blocked-by", action="append", default=[], metavar="ISSUE",
+                         help="a task this one waits for, as #12 or owner/repo#12; give it once for each")
+        sub.add_argument("--order", metavar="ID", help="the order this task is made for")
+        sub.add_argument("--fingerprint", help="the proposal's fingerprint: create the task it names")
+    if name == "answer":
+        sub.add_argument("task", help="OWNER/REPO#NUMBER")
+        sub.add_argument("question", help="the question's id, as `questions` gives it")
+    if name in ("raise_priority", "promote_debt"):
+        sub.add_argument("task", help="OWNER/REPO#NUMBER")
+    if name == "promote_debt":
+        sub.add_argument("--title", required=True)
+        sub.add_argument("--priority", required=True, choices=BOARD_FIELDS["Priority"])
+        sub.add_argument("--kind", required=True, choices=BOARD_FIELDS["Kind"])
+        sub.add_argument("--size", required=True, choices=BOARD_FIELDS["Size"])
+        sub.add_argument("--deadline", help="the date it must be done by, YYYY-MM-DD")
+    if name in YESES:
+        sub.add_argument("task", help="OWNER/REPO#NUMBER")
+        sub.add_argument("--fingerprint", help="the proposal's fingerprint: do what it names")
+    if name == "defer_criterion":
+        sub.add_argument("--criterion", type=int, required=True, help="the criterion's number in the task's issue")
+        sub.add_argument("--on", required=True, help="the later task that takes it, as owner/repo#12")
+        sub.add_argument("--question", help="the id of the review's question it answers, as `questions` gives it")
+    if name == "drop_blocker":
+        sub.add_argument("--blocker", required=True, help="the blocker the queen asked to drop, as owner/repo#12")
+    if name == "brief_add":
+        sub.add_argument("project")
+        sub.add_argument("section", choices=list(brief.SECTIONS))
+    if name in PROPOSING and name not in YESES:
+        sub.add_argument("--fingerprint", help="the proposal's fingerprint: do what it names")
+    if name == "release":
+        sub.add_argument("--repo", help=f"owner/name of the private copy (default: the {release.ORIGIN} remote)")
+    if name == "remove_project":
+        sub.add_argument("project")
+        sub.add_argument("--without-memory-pr", action="store_true",
+                         help="remove it without the PR with its memory, once the user has decided to")
+    if name == "bug_report":
+        sub.add_argument("--title", required=True, help="the issue's title; its body is read from stdin")
+    if name == "close_upstream_issue":
+        sub.add_argument("number", type=int, help="the issue's number on the public repo")
+    if name == "handoff":
+        sub.add_argument("--project", help="the project whose Kanduban takes the job; without it, Zanbourdar")
+        sub.add_argument("--language", default="en", choices=tuple(text.languages()),
+                         help="the session's language if it is opened")
+
+
 def parser():
-    made = argparse.ArgumentParser(prog="kandu", description="Kandu's state, read only: one tool a subcommand.")
+    made = argparse.ArgumentParser(prog="kandu", description="Kandu's state, and what Didban does: one tool a "
+                                                             "subcommand.",
+                                   epilog="`kandu mcp --caller NAME` serves the same tools over MCP's stdio transport, "
+                                          "and `kandu mcp key-line NAME --key FILE` prints a caller's authorized_keys "
+                                          "line: docs/MCP.md.")
     made.add_argument("--local", default=DEFAULT_LOCAL_DIR, help=argparse.SUPPRESS)
+    made.add_argument("--caller", default="cli", help="who calls, as the event log names each change (default: cli)")
     tools = made.add_subparsers(dest="tool", required=True, metavar="TOOL")
+    for name, (_, said) in WRITE_TOOLS.items():
+        _write_parser(tools, name, said)
     for name, (_, said) in TOOLS.items():
         sub = tools.add_parser(name, help=said, description=said)
         sub.add_argument("--json", action="store_true", help="print JSON instead of text")
@@ -565,15 +1131,27 @@ def parser():
     return made
 
 
-def run(argv, install_for=Install, out=sys.stdout, err=sys.stderr):
+def run(argv, install_for=Install, out=sys.stdout, err=sys.stderr, stdin=None):
+    if argv[:1] == ["mcp"]:  # the same tools for an outside system, over MCP (kandu/mcp.py)
+        from . import mcp
+        return mcp.run(argv[1:], stdin=stdin, stdout=out, err=err, install_for=install_for)
     args = parser().parse_args(argv)
+    if not CALLER.fullmatch(args.caller):
+        print("kandu: --caller is a name of letters, digits, '.', '_' and '-'", file=err)
+        return 1
+    if args.tool in WRITE_TOOLS:
+        if not KEY.fullmatch(args.key):
+            print("kandu: --key is up to 128 letters, digits, '.', '_', ':' and '-'", file=err)
+            return 1
+        args.stdin_text = (stdin or sys.stdin).read() if args.tool in ON_STDIN else ""
+    tool = (TOOLS.get(args.tool) or WRITE_TOOLS[args.tool])[0]
     try:
         install = install_for(args.local)
     except ConfigError as e:
         print(f"kandu: {len(e.problems)} problem(s) in config; run: python -m kandu.config", file=err)
         return 1
     try:
-        answer = redacted(TOOLS[args.tool][0](install, args), install.private_values())
+        answer = redacted(tool(install, args), install.private_values())
     except ToolError as e:
         print(f"kandu: {e}", file=err)
         return 1
@@ -592,4 +1170,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Run as `python -m kandu.command`, this file is `__main__`; the MCP server imports `kandu.command`, a second copy
+    # with its own classes. Run the imported one, so a tool's ToolError is the class the command catches.
+    from kandu.command import main as imported_main
+    sys.exit(imported_main())

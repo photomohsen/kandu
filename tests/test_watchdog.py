@@ -167,7 +167,7 @@ class EarlyCycleTest(Base):
         now = NOON + timedelta(minutes=minutes)
         self.clock.now.return_value = now
         self.store.record("supervisor_woke", now=now)
-        self.store.record("supervisor_slept", now=now, reason=reason, next_wake=None)
+        self.store.record("supervisor_slept", now=now, reason=reason, next_wake=None, limit_ends=None)
 
     def look(self, minutes=0):
         self.clock.now.return_value = now = NOON + timedelta(minutes=minutes)
@@ -696,7 +696,7 @@ class MainTest(Base):
         home.mkdir()
         login = home / ".credentials.json"
         login.write_text('{"claudeAiOauth": {"accessToken": "x"}}', encoding="utf-8")
-        self.store.record("supervisor_slept", now=NOON, next_wake=None, reason=REFUSED)
+        self.store.record("supervisor_slept", now=NOON, next_wake=None, reason=REFUSED, limit_ends=None)
         with mock.patch.dict("os.environ", {"CLAUDE_CONFIG_DIR": str(home)}):
             for section in ({"enabled": True}, {"enabled": "perhaps"}):
                 self.configure(section)
@@ -710,7 +710,7 @@ class MainTest(Base):
 
     def test_lasting_trouble_is_told_and_tried_again_by_the_command_itself(self):
         for minutes in (0, 5):
-            self.store.record("supervisor_slept", now=NOON + timedelta(minutes=minutes), next_wake=None, reason=NO_BOARDS)
+            self.store.record("supervisor_slept", now=NOON + timedelta(minutes=minutes), next_wake=None, reason=NO_BOARDS, limit_ends=None)
         for minutes in range(10, 70, 10):
             self.assertEqual(self.run_main(minutes), (0, ""))
         self.assertEqual(self.systemctl.asked, [("start", SERVICE)] * 3)

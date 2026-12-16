@@ -194,6 +194,15 @@ class Upstream:
 
 
 @dataclass
+class Mcp:
+    """The door for an outside system: `kandu mcp` serves the `kandu` command's tools over stdio, through SSH
+    (DESIGN §13). Off until the user turns it on. Each caller is a name here, reached with its own SSH key, whose
+    authorized_keys line `kandu mcp key-line NAME` prints; Kandu writes no key anywhere itself."""
+    enabled: bool = False
+    callers: list[str] = field(default_factory=list)
+
+
+@dataclass
 class Rules:
     allow: list[str] = field(default_factory=list)
     deny: list[str] = field(default_factory=list)
@@ -350,6 +359,7 @@ class Settings:
     backup: Backup = field(default_factory=Backup)
     watchdog: Watchdog = field(default_factory=Watchdog)
     upstream: Upstream = field(default_factory=Upstream)
+    mcp: Mcp = field(default_factory=Mcp)
 
 
 @dataclass
@@ -687,6 +697,17 @@ def _check_upstream(s, projects, problems):
         project = next((p for p in projects if p.name == u.project), None)
         if project is None or project.board is None:
             problems.append(f"upstream.project: must name a project with a board, Kandu's own repo, got {u.project!r}")
+
+
+MCP_CALLER = re.compile(r"[A-Za-z0-9][\w.-]{0,63}")  # the name `--caller` takes, as the event log writes it
+
+
+def _check_mcp(m, problems):
+    for name in m.callers:
+        if not isinstance(name, str) or not MCP_CALLER.fullmatch(name):
+            problems.append(f"mcp.callers: a caller is a name of letters, digits, '.', '_' and '-', got {name!r}")
+    if len(set(map(str, m.callers))) != len(m.callers):
+        problems.append("mcp.callers: each caller is named once")
 
 
 def set_weekly_pace(enabled, local_dir=DEFAULT_LOCAL_DIR):
@@ -1509,6 +1530,7 @@ INSTALL_SETTINGS = {
     "upstream.branch": ("git", None),
     "upstream.every_hours": ("int", None),
     "upstream.project": ("text", None),
+    "mcp.enabled": ("bool", None),
     "dashboard.bind": ("address", None),
     "dashboard.port": ("int", None),
 }
@@ -1756,6 +1778,7 @@ def load_config(local_dir=DEFAULT_LOCAL_DIR):
     _check_settings(settings, problems)
     _check_projects(registry.projects, settings, problems)
     _check_upstream(settings, registry.projects, problems)
+    _check_mcp(settings.mcp, problems)
     if problems:
         raise ConfigError(problems)
     for project in registry.projects:

@@ -1751,6 +1751,7 @@ const INSTALL_GROUPS = [
   ["ins_group_queen", ["supervisor.queen", "supervisor.queen_max_retries", "supervisor.queen_daily_token_limit"]],
   ["ins_group_work", ["supervisor.max_parallel_sizers", "supervisor.auto_merge", "supervisor.auto_revert", "supervisor.unreachable_alert_hours", "bazras.at", "watchdog.enabled"]],
   ["ins_group_upstream", ["upstream.enabled", "upstream.remote", "upstream.branch", "upstream.every_hours", "upstream.project"]],
+  ["ins_group_mcp", ["mcp.enabled"]],
   ["ins_group_dashboard", ["dashboard.bind", "dashboard.port"]],
 ];
 let insOwners = null;  // the owners GitHub listed, once "Choose from GitHub" asked
@@ -2258,7 +2259,7 @@ async function openFlight(button) {
   const project = target.startsWith("kanduban:") ? target.slice("kanduban:".length) : null;
   const shown = project && kandubanOf(project);
   if (shown?.status === "open") { if (shown.url) window.open(shown.url, "_blank", "noopener"); return; }  // One per project: its link.
-  if (shown) return;  // still opening
+  if (shown?.status === "opening") return;  // still opening; one that failed is asked for anew
   const path = project ? `/flights/kanduban/${encodeURIComponent(project)}`
     : ["didban", "zanbourdar"].includes(target) ? `/flights/${target}` : `/flights/tasks/${target.replace("#", "/")}`;
   const focus = button.dataset.focus ? `&project=${encodeURIComponent(button.dataset.focus)}` : "";

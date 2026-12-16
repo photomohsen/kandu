@@ -42,7 +42,7 @@ class Base(unittest.TestCase):
         self.store.listeners[:] = [Notifier(self.store, self.adapter, events, language).on_event]
 
     def slept(self, reason):
-        self.store.record("supervisor_slept", reason=reason, next_wake=None)
+        self.store.record("supervisor_slept", reason=reason, next_wake=None, limit_ends=None)
 
     def finished(self, outcome):
         self.store.record("task_finished", task=TASK, project="site", outcome=outcome)
@@ -298,7 +298,7 @@ class LastingTroubleTest(Base):
 
     def ends(self, minutes, reason):
         FixedClock.at = datetime(2026, 12, 10, 12, tzinfo=timezone.utc) + timedelta(minutes=minutes)
-        self.store.record("supervisor_slept", reason=reason, next_wake=None)
+        self.store.record("supervisor_slept", reason=reason, next_wake=None, limit_ends=None)
 
     def test_it_is_told_once_when_it_still_stands_after_50_minutes(self):
         for reason in (UNREADABLE, NO_BOARDS, "tasks ran out; the queen could not look: GitHubError",
@@ -361,7 +361,8 @@ SAMPLE = {"task": TASK, "project": "site", "note": "Approve PR #53?", "blocker":
           "percent": "88", "limit": "80", "resumes": "2026-12-10T18:00:00+01:00", "next": "2026-12-10T17:00:00+01:00",
           "repo": "acme/site", "tests": "test_a", "failing": ["acme/site"], "live_down": True, "machine": "m1",
           "since": "2026-12-10 10:00", "unit": "kandu.timer", "waiting": "o/r#7", "slices": "o/r#8, o/r#9", "old": "o/r#5", "new": "o/r#9",
-          "behind": 1, "ahead": 69, "upstream": "upstream/main", "loop": [TASK, "o/r#5"]}
+          "behind": 1, "ahead": 69, "upstream": "upstream/main", "loop": [TASK, "o/r#5"],
+          "on": "o/r#7"}
 TEXTS = [k for k in notify.messages("en") if k not in ("stuck", "your_turn", "heads_up", "done", "for_your_info")
          and not k.startswith(("tg_", "check_", "usage_", "line_", "digest_"))]
 
@@ -561,7 +562,7 @@ class WhatTheTextSaysTest(Base):
     def test_a_usage_page_kandu_could_not_read_is_not_told_as_a_login_failure(self):
         for minutes in (60, 0):
             self.store.record("supervisor_slept", now=datetime.now().astimezone() - timedelta(minutes=minutes),
-                              reason=UNREADABLE, next_wake="2026-12-10T02:31:56+01:00")
+                              reason=UNREADABLE, next_wake="2026-12-10T02:31:56+01:00", limit_ends=None)
         said = self.adapter.sent[0]
         self.assertTrue(said.startswith("🟡"))
         self.assertNotIn("ورود به حساب از کار افتاده", said)
@@ -618,6 +619,46 @@ class WhatTheTextSaysTest(Base):
                "note": "r", "blocker": "o/r#5"}
         row = digest.markup([ask], "fa")["inline_keyboard"][0]
         self.assertEqual([b["callback_data"] for b in row], [f"d:{TASK}:#5", f"k:{TASK}:#5"])
+
+
+class LimitMessageTest(Base):
+    """The text of a usage limit says when work resumes from the end the stop event keeps (`limit_ends`)."""
+    def setUp(self):
+        super().setUp()
+        self.use(list(NOTIFY_EVENTS), "en")
+
+    def slept_at(self, reason, limit_ends):
+        self.store.record("supervisor_slept", reason=reason, next_wake=None, limit_ends=limit_ends)
+
+    def test_each_limit_names_itself_and_when_it_ends(self):
+        for reason, ends, words in (
+                ("5-hour usage at 90%, limit 70%", "2026-10-30T18:20:00+01:00", "5-hour"),
+                ("weekly usage at 90%, limit 60%", "2026-11-05T20:00:00+01:00", "weekly usage limit"),
+                ("weekly usage at 40%, day 2 of 7 allows 17% until 2026-10-31T20:00:00+01:00",
+                 "2026-10-31T20:00:00+01:00", "today's share")):
+            self.slept_at(reason, ends)
+            self.assertIn(words, self.adapter.sent[-1], reason)
+            self.assertIn(f"Work resumes: {notify._clock(ends)}", self.adapter.sent[-1])
+        self.assertEqual(len(self.adapter.sent), 3)
+
+    def test_a_limit_with_no_known_end_says_so(self):
+        self.slept_at("5-hour usage at 90%, limit 70%", None)
+        self.assertIn("When work resumes is not known.", self.adapter.sent[0])
+
+    def test_switching_limits_sends_one_message_and_the_same_limit_none(self):
+        self.slept_at("5-hour usage at 90%, limit 70%", "2026-10-30T18:20:00+01:00")
+        self.slept_at("5-hour usage at 95%, limit 70%", "2026-10-30T18:20:00+01:00")
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.slept_at("weekly usage at 90%, limit 60%", "2026-11-05T20:00:00+01:00")
+        self.slept_at("weekly usage at 91%, limit 60%", "2026-11-05T20:00:00+01:00")
+        self.assertEqual(len(self.adapter.sent), 2)
+
+    def test_the_theme_names_the_queen(self):
+        self.store.listeners[:] = [Notifier(self.store, self.adapter, list(NOTIFY_EVENTS), "en",
+                                            theme="plain").on_event]
+        self.slept_at("the queen reached her daily token limit", "2026-10-31T00:00:00+01:00")
+        self.assertIn("orchestrator", self.adapter.sent[0])
+        self.assertNotIn("queen reached", self.adapter.sent[0])
 
 
 class NotifierForTest(Base):

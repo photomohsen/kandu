@@ -201,11 +201,8 @@ def offer_memory(project, github, local_dir, memory_pr=True):
                                "It is archived on the brain too."}
 
 
-def remove_project(name, store, flights=None, local_dir=DEFAULT_LOCAL_DIR, github=None, memory_pr=True,
-                   wait=STOP_WAIT_SECONDS, sleep=time.sleep, runner=None):
-    """Offers the project's memory to its repo, stops its work, removes Kandu's worktrees for it, cuts its entry out
-    of `projects.yaml`, then archives its memory. Returns what was done."""
-    local_dir = Path(local_dir)
+def _checked(name, local_dir):
+    """The config, the project, and `projects.yaml`'s path and text without it, once that text passes the check."""
     config = load_config(local_dir)
     project = next((p for p in config.projects if p.name == name), None)
     if project is None:
@@ -216,6 +213,38 @@ def remove_project(name, store, flights=None, local_dir=DEFAULT_LOCAL_DIR, githu
         _validate_copy(local_dir, projects_text=text)
     except AddError as e:
         raise RemoveError(f"the config would not pass its check without {name}: {e}") from None
+    return config, project, path, text
+
+
+def plan(name, store, local_dir=DEFAULT_LOCAL_DIR, memory_pr=True):
+    """What `remove_project` would remove and what stays, changing nothing. Raises RemoveError as it would before
+    anything stops: an unknown project, or a config that would not pass its check without it."""
+    local_dir = Path(local_dir)
+    _, project, _, _ = _checked(name, local_dir)
+    sessions = sorted(r.get("task") or r["key"] for r in store.flights()
+                      if r.get("kind") == "task" and r.get("project") == name)
+    work = sorted(w.get("task", "?") for w in _running(store, name))
+    if memory.offered_text(local_dir, name) is None:
+        kept = "Kandu has no memory of this project"
+    elif memory_pr:
+        kept = f"its memory and brief are offered as a PR to {project.repos[0]} unless it is public, then archived"
+    else:
+        kept = "its memory and brief are archived on the brain, with no PR to its repo"
+    return {"project": name, "memory_pr": memory_pr,
+            "removes": [f"its running work: {', '.join(work) or 'none'}",
+                        f"its task sessions: {', '.join(sessions) or 'none'}",
+                        f"Kandu's worktrees for it on {project.machine}", "its entry in projects.yaml"],
+            "memory": kept,
+            "stays": [f"its copy on {project.machine}", f"its repos: {', '.join(project.repos)}",
+                      "its board" if project.board else "no board", "its issues"]}
+
+
+def remove_project(name, store, flights=None, local_dir=DEFAULT_LOCAL_DIR, github=None, memory_pr=True,
+                   wait=STOP_WAIT_SECONDS, sleep=time.sleep, runner=None):
+    """Offers the project's memory to its repo, stops its work, removes Kandu's worktrees for it, cuts its entry out
+    of `projects.yaml`, then archives its memory. Returns what was done."""
+    local_dir = Path(local_dir)
+    config, project, path, text = _checked(name, local_dir)
     kept = offer_memory(project, github, local_dir, memory_pr)
     was_paused = name in store.paused_projects()
     store.pause_project(name)  # nothing new starts on it while it is taken out
