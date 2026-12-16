@@ -153,6 +153,8 @@ What makes a task good:
 - each acceptance criterion can be checked on its own,
 - "out of scope" stops the worker from growing the task.
 
+`Blocked by` may name an issue or a PR. The task waits until the issue is closed or the PR is merged. If the PR was closed without a merge, or the number does not exist, only that task waits, and Kandu asks you once: Drop takes the number out, Keep leaves it, and after Keep you are not asked about it again on that task.
+
 Check: the task is on the board in `Backlog`, with the label `agent`.
 
 ## 8. Start the hive

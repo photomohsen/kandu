@@ -51,7 +51,7 @@ EVENT_FIELDS = {
     "blocker_rewritten": TASK_FIELDS + ("old", "new", "when"),
     "blocker_drop_asked": TASK_FIELDS + ("blocker", "reason"),
     "blocker_dropped": TASK_FIELDS + ("blocker",),
-    "blocker_kept": TASK_FIELDS + ("blocker",),  # the user said no to her ask: she asks no more that day
+    "blocker_kept": TASK_FIELDS + ("blocker",),  # the user said no: that blocker of that task is asked about no more
     "blocker_loop_found": TASK_FIELDS + ("blocker", "loop"),  # tasks that wait for each other; the offer: task's blocker
     "split_declined": TASK_FIELDS,
     "task_held": TASK_FIELDS + ("areas", "reason"),

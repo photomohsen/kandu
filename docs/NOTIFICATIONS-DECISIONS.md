@@ -14,7 +14,7 @@ The user agreed to every decision below, and asked for them to be built in one c
 | 2 | Colours: a question or a blocker-drop ask is 🟡 (your turn). Only a real stop is 🔴. |
 | 3 | When Kandu cannot read the usage page, the text says so in 🟡 with the time it tries again. It never says the login may have failed. Built without the fix task: the log shows the page unreadable for one cycle at a time (2026-12-03, 12-08, 12-10), each time read fine at the next try, so a task would chase a passing hitch. |
 | 4 | A usage limit sends one text when work stops: which limit, the percent, and the time work resumes. No text when work resumes. A stop the user made himself sends nothing. |
-| 5 | A blocker-drop ask carries two buttons: Drop and Keep. Keep stops the queen asking about that task again the same day. |
+| 5 | A blocker-drop ask carries two buttons: Drop and Keep. Keep ends the question about that blocker on that task, on later days too. |
 | 6 | Every text names the project and the task title. Its one link goes where the answer is given (the dashboard or Didban), not only to the issue. |
 | 7 | Every text ends with a footer: `⏱ Kandu · <sender>` and `💻 <machine> · <date time CET>`. The machine name comes from the install's settings. |
 | 8 | Every sent text is written into the event log (`notification_sent` gets its rendered `text`), so texts can be reviewed later. |

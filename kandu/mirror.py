@@ -21,11 +21,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import DEADLINE_FIELD
-from .github import (AGENT_LABEL, BREAKING_DESCRIPTION, BREAKING_LABEL, BY_HAND_LABEL, TOKENS_LABEL, BoardItem, GitHub,
-                     GitHubError, closure, for_assignee, is_breaking, is_companion, transient)
+from .github import (AGENT_LABEL, BREAKING_DESCRIPTION, BREAKING_LABEL, BY_HAND_LABEL, NOT_THERE, TOKENS_LABEL, BoardItem,
+                     GitHub, GitHubError, Missing, closure, for_assignee, is_breaking, is_companion, transient)
 
 MIRROR_DIR = Path(__file__).resolve().parent.parent / "state" / "mirror"
 FRESH_SECONDS = 60            # a copy younger than this is not read again: a burst of wakes costs GitHub one read
+MISSING_SECONDS = 600         # a number or repo GitHub does not have is not asked for again before this
 SINCE_MARGIN_SECONDS = 120    # issues are read from a little before the last read, so a clock apart loses nothing
 SEND_PAUSE_SECONDS = 1.0      # between two sent changes, below GitHub's limit on content made per minute
 CARDS_PER_REQUEST = 20
@@ -60,6 +61,12 @@ class Mirror:
         self.account = account
         self.clock = clock
         self.pause = pause
+        self._missing = {}  # (repo, kind, number) -> when GitHub said there is none
+
+    def _is_missing(self, *what):
+        """True when GitHub said a short while ago that there is no such thing. The copy is always looked at first."""
+        seen = self._missing.get(what)
+        return seen is not None and 0 <= self.clock() - seen < MISSING_SECONDS
 
     # Files. Each copy has its own lock; the queue's lock is always taken after a copy's, never before.
 
@@ -211,6 +218,18 @@ class Mirror:
             data = self._load(path)
         return data
 
+    def _repo_of_number(self, repo):
+        """The repo's copy, for a look at one number in it: Missing when GitHub has no such repo."""
+        if self._is_missing(repo) and not self._path("repos", repo).exists():
+            raise Missing(f"{repo}: no such repo")
+        try:
+            return self._repo(repo)
+        except GitHubError as e:
+            if NOT_THERE not in str(e):
+                raise
+            self._missing[(repo,)] = self.clock()
+            raise Missing(str(e)) from e
+
     def refresh_repo(self, repo, max_age=0):
         path = self._path("repos", repo)
         with self._locked(path):
@@ -266,10 +285,15 @@ class Mirror:
             self._store(path, data)
 
     def _issue(self, repo, number):
-        issue = self._repo(repo)["issues"].get(str(number))
-        if issue is None:  # older than the copy, or in a repo Kandu does not watch
+        """The issue, or None when the number is a PR's or nothing's."""
+        data = self._repo_of_number(repo)
+        issue = data["issues"].get(str(number))
+        if issue is None and str(number) not in data["prs"] and not self._is_missing(repo, "issue", number):
+            # older than the copy, or in a repo Kandu does not watch
             self._put(repo, "issues", number, self.remote.read_issue(repo, number))
             issue = self._repo(repo)["issues"].get(str(number))
+            if issue is None:
+                self._missing[(repo, "issue", number)] = self.clock()
         return issue
 
     def issue_text(self, repo, number):
@@ -305,7 +329,7 @@ class Mirror:
     def issue_is_open(self, repo, number):
         issue = self._issue(repo, number)
         if issue is None:
-            raise GitHubError(f"{repo}#{number}: no such issue")
+            raise Missing(f"{repo}#{number}: no such issue")
         return issue["state"] == "OPEN"
 
     def issue_closure(self, repo, number):
@@ -348,12 +372,15 @@ class Mirror:
         return self.pr(repo, max(numbers)) if numbers else None
 
     def pr(self, repo, number):
-        pr = self._repo(repo)["prs"].get(str(number))
+        pr = self._repo_of_number(repo)["prs"].get(str(number))
+        if pr is None and self._is_missing(repo, "pr", number):
+            raise Missing(f"{repo}#{number}: no such PR")
         if pr is None or pr.get("stale"):
             self.refresh_pr(repo, number)
             pr = self._repo(repo)["prs"].get(str(number))
         if pr is None:
-            raise GitHubError(f"{repo}#{number}: no such PR")
+            self._missing[(repo, "pr", number)] = self.clock()
+            raise Missing(f"{repo}#{number}: no such PR")
         return pr
 
     def review_threads(self, repo, number):

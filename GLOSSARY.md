@@ -80,7 +80,7 @@ One word for each concept. Use these words in code, docs, prompts and issues. A 
 | **Stopping** | Kandu after Stop while runs still finish their step: nothing new starts, and once the last run ends it is stopped |
 | **Live check** | Seeing the result in the deployed software, not only in tests |
 | **Check** | A read-only run the queen sends to find one thing out about a task; the run is the checker |
-| **Drop ask** | The queen's question to the user to drop one task from another's `Blocked by`, with her reason; only the user's yes on the dashboard takes it out of the issue. Off until the user turns it on |
+| **Drop ask** | The question to the user to drop one blocker from a task's `Blocked by`, with the reason; only the user's yes on the dashboard takes it out of the issue. The queen asks it, and so does code, once, about a blocker that can never be done: a PR closed without a merge, or a number that is no issue and no PR. Only the queen's own asks are off until the user turns them on |
 | **Loop guard** | The per-task limit on each of the queen's steps; past it the task stops for the user |
 | **Look** | The dashboard's appearance. The dashboard has one look, Classic new, on every address; a theme changes its words and picture, never the look. Avoid: template, skin |
 | **Theme** | The install's choice of vocabulary, colors, logo and overview picture for every page and message the user sees; the logic never changes with it. Avoid: skin, template |

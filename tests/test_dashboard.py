@@ -19,7 +19,7 @@ from kandu import flights, dashboard, queen, review, sessions, split, version
 from tests.words import words
 from kandu.config import load_config
 from kandu.dashboard import Api, actions_in, dispatch, make_handler, new_events, recommendation
-from kandu.github import BoardItem, GitHubError
+from kandu.github import BoardItem, GitHubError, Missing
 from kandu.state import EVENT_FIELDS, StateStore
 from kandu.tasks import TaskError
 from tests.example_config import copy_kandu_yaml
@@ -1345,6 +1345,14 @@ class HeldByBlockerTest(Base):
         self.open -= {f"{REPO}#2"}
         self.assertEqual(self.queued()["blockers"], [])
         self.assertEqual(self.page()["blockers"], [])
+
+    def test_a_blocker_that_is_a_merged_pr_holds_nothing_and_any_other_pr_is_shown(self):
+        self.github.issue_is_open.side_effect = Missing("no such issue")
+        for state, held in (("MERGED", []), ("OPEN", [f"{REPO}#2"]), ("CLOSED", [f"{REPO}#2"])):
+            self.github.pr.return_value = {"number": 2, "state": state}
+            self.assertEqual([b["task"] for b in self.page()["blockers"]], held)
+        self.github.pr.side_effect = Missing("no such PR")
+        self.assertEqual([b["task"] for b in self.page()["blockers"]], [f"{REPO}#2"])
 
     def test_a_split_blocker_shows_its_slices_and_their_columns(self):
         self.split_blocker()

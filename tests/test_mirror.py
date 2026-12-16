@@ -5,8 +5,8 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 from kandu.config import Board
-from kandu.github import BoardItem, GitHubError
-from kandu.mirror import PUSH_SETTLE_TRIES, FRESH_SECONDS, MISSING_CARD_TRIES, Mirror
+from kandu.github import BoardItem, GitHubError, Missing
+from kandu.mirror import PUSH_SETTLE_TRIES, FRESH_SECONDS, MISSING_CARD_TRIES, MISSING_SECONDS, Mirror
 from kandu.state import StateStore
 from kandu.sync import sync
 from kandu.tasks import label_by_hand
@@ -259,6 +259,53 @@ class MirrorTest(unittest.TestCase):
         self.assertFalse(self.mirror.issue_is_open(REPO, 4))
         self.assertFalse(self.open().issue_is_open(REPO, 4))
         self.assertEqual(self.names(), ["read_repo", "read_issue"])
+
+    def test_a_number_that_is_a_pr_in_the_copy_is_no_issue_and_is_not_asked_for(self):
+        self.remote.prs = {7: pr(7, state="MERGED")}
+        with self.assertRaises(Missing):
+            self.mirror.issue_is_open(REPO, 7)
+        self.assertEqual(self.mirror.pr(REPO, 7)["state"], "MERGED")
+        self.assertEqual(self.names(), ["read_repo"])
+
+    def test_a_number_that_is_nothing_is_asked_for_once_in_a_while(self):
+        def look():
+            with self.assertRaises(Missing):
+                self.mirror.issue_is_open(REPO, 99)
+            with self.assertRaises(Missing):
+                self.mirror.pr(REPO, 99)
+        look()
+        look()
+        self.assertEqual(self.names(), ["read_repo", "read_issue", "read_pr"])
+        self.now += MISSING_SECONDS
+        self.remote.issues[99] = dict(self.remote.issues[3], number=99)
+        self.assertTrue(self.mirror.issue_is_open(REPO, 99))
+
+    def test_a_repo_that_is_not_there_is_missing_and_a_failed_read_is_not(self):
+        def fail(name, args):
+            raise GitHubError(self.says)
+        self.remote.fail = fail
+        self.says = "gh api graphql: HTTP 502"
+        with self.assertRaises(GitHubError) as seen:
+            self.mirror.issue_is_open(REPO, 99)
+        self.assertNotIsInstance(seen.exception, Missing)
+        self.says = "gh api graphql: Could not resolve to a Repository with the name 'acme/app'."
+        for read in (self.mirror.issue_is_open, self.mirror.pr, self.mirror.issue_is_open):
+            with self.assertRaises(Missing):
+                read(REPO, 99)
+        self.assertEqual(self.names(), ["read_repo", "read_repo"])
+
+    def test_a_failed_read_of_a_number_is_not_missing_and_is_tried_again(self):
+        self.mirror.default_branch(REPO)
+
+        def fail(name, args):
+            raise GitHubError("gh api graphql: rate limit")
+        self.remote.fail = fail
+        with self.assertRaises(GitHubError) as seen:
+            self.mirror.issue_is_open(REPO, 99)
+        self.assertNotIsInstance(seen.exception, Missing)
+        self.remote.fail = None
+        self.remote.issues[99] = dict(self.remote.issues[3], number=99)
+        self.assertTrue(self.mirror.issue_is_open(REPO, 99))
 
     def test_a_missing_issue_is_an_error(self):
         with self.assertRaises(GitHubError):

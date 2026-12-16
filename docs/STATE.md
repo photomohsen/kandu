@@ -70,7 +70,8 @@ state/
 | `task_sized` | `task`, `project`, `run_id`, `size`, `files`, `door`, `criteria`, `slices` |
 | `slice_created` | `task`, `project`, `parent` |
 | `task_split` | `task`, `project`, `children` |
-| `blocker_drop_asked` | `task`, `project`, `blocker`, `reason`: the queen asks the user to drop this blocker from the task's issue; nothing changes until the user says yes |
+| `blocker_drop_asked` | `task`, `project`, `blocker`, `reason`: the queen, or code for a blocker that can never be done (a PR closed without a merge, or no issue and no PR), asks the user to drop this blocker from the task's issue; nothing changes until the user says yes |
+| `blocker_kept` | `task`, `project`, `blocker`: the user said no, the blocker stays, and it is not asked about again on that task |
 | `blocker_dropped` | `task`, `project`, `blocker`: the user said yes, and the blocker left the issue's `## Blocked by` |
 | `blocker_rewritten` | `task`, `project`, `old`, `new`, `when` (`split` or `defined`) |
 | `split_declined` | `task`, `project` |

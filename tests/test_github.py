@@ -299,6 +299,13 @@ class GitHubTest(unittest.TestCase):
             raise GitHubError("gh api graphql: Could not resolve to a PullRequest with the number of 3.")
         self.assertIsNone(GitHub(gh).read_pr("o/r", 3))
 
+    def test_a_host_that_does_not_resolve_is_no_missing_number(self):
+        def gh(args):
+            raise GitHubError("gh api graphql: Could not resolve host: api.github.com")
+        for read in (GitHub(gh).read_issue, GitHub(gh).read_pr):
+            with self.assertRaises(GitHubError):
+                read("o/r", 3)
+
     def test_an_issue_is_created_through_rest(self):
         gh = FakeGh(None, {"html_url": "https://github.com/o/r/issues/5"})
         self.assertEqual(GitHub(gh).create_issue("o/r", "T", "B"), "https://github.com/o/r/issues/5")

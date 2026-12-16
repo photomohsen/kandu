@@ -845,7 +845,7 @@
   "tg_drop": "✅ Drop it",
   "tg_keep": "Keep it",
   "tg_dropped": "The blocker was dropped. The next cycle checks the merge again.",
-  "tg_kept": "The blocker stays. The {{queen}} does not ask about it again today.",
+  "tg_kept": "The blocker stays. You are not asked about it again on this task.",
   "tg_not_dropped": "Not dropped: {reason}",
   "heads_up": "Heads-up: nothing to do now",
   "digest_title": "Daily digest: what waits for you",

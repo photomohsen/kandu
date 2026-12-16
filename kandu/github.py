@@ -114,6 +114,8 @@ CHANGE_QUERY = costed(f"""query($owner: String!, $name: String!, $number: Int!) 
 REPO_ISSUE_LIMIT = 500
 OPEN_PR_LIMIT = 100
 UPSTREAM_ISSUE_LIMIT = 100
+NOT_THERE = "Could not resolve to a"  # GitHub's words for no such issue, PR or repo; not those of a failed connection
+BLOCKER_OPEN, BLOCKER_DONE, BLOCKER_PR_CLOSED, BLOCKER_MISSING = "open", "done", "pr_closed", "missing"
 CONTENT_QUERY = costed("query($url: URI!) { resource(url: $url) { ... on Issue { id } ... on PullRequest { id } } }")
 ADD_ITEM = ("mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: {projectId: $project, contentId: $content}) "
             "{ item { id } } }")
@@ -121,6 +123,10 @@ ADD_ITEM = ("mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input
 
 class GitHubError(Exception):
     pass
+
+
+class Missing(GitHubError):
+    """GitHub answered that there is no such issue, PR or repo. A call that failed on its way is never this."""
 
 
 def for_assignee(board, items):
@@ -297,6 +303,32 @@ def task_blockers(body, repo, blocked_by=()):
     return list(pairs.values())
 
 
+def blocker_state(github, repo, number):
+    """What a task's blocker is now, as `BLOCKER_OPEN`, `BLOCKER_DONE`, `BLOCKER_PR_CLOSED` or `BLOCKER_MISSING`.
+
+    An issue is done once it is closed and a PR once it is merged. The last two never end by themselves: a PR closed
+    without a merge, and a number that is no issue and no PR. A read that fails on its way to GitHub raises
+    GitHubError, so it is never taken for any of them.
+    """
+    try:
+        return BLOCKER_OPEN if github.issue_is_open(repo, number) else BLOCKER_DONE
+    except Missing:
+        pass  # it may be a PR's number
+    try:
+        state = github.pr(repo, number)["state"]
+    except Missing:
+        return BLOCKER_MISSING
+    return {"OPEN": BLOCKER_OPEN, "MERGED": BLOCKER_DONE}.get(state, BLOCKER_PR_CLOSED)
+
+
+def blocker_is_done(github, repo, number):
+    """False for a blocker that could not be read: it holds its own task until a later look, and no other."""
+    try:
+        return blocker_state(github, repo, number) == BLOCKER_DONE
+    except GitHubError:
+        return False
+
+
 def _branch_slug(branch):
     match = re.fullmatch(r"kandu/\d+-(.+)", branch)
     return match.group(1) if match else None
@@ -404,7 +436,7 @@ class GitHub:
         try:
             node = self._graphql(ISSUE_QUERY, owner=owner, name=name, number=number)["data"]["repository"]["issue"]
         except GitHubError as e:
-            if "Could not resolve" in str(e):
+            if NOT_THERE in str(e):
                 return None
             raise
         return _issue(node) if node else None
@@ -415,7 +447,7 @@ class GitHub:
         try:
             node = self._graphql(PR_QUERY, owner=owner, name=name, number=number)["data"]["repository"]["pullRequest"]
         except GitHubError as e:
-            if "Could not resolve" in str(e):
+            if NOT_THERE in str(e):
                 return None
             raise
         return _pr(node, True) if node else None

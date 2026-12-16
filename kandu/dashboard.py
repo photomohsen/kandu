@@ -28,7 +28,7 @@ from .config import (DEFAULT_LOCAL_DIR, INSTALL_SETTINGS, NOTIFY_EVENTS, PACE_SE
                      TECHNICAL_DEBT, ConfigError, Inspect, MODEL, load_config, set_project_model, set_backup, set_clean_merged, set_drop_blockers, set_weekly_pace, set_pace_today, set_reference_copy, set_run_tmp, set_inspect, add_to_watch_list, set_limits, set_pace,
                      set_notify_events, set_parallel, set_project_values, set_show_requests,
                      set_telegram_buttons)
-from .github import AGENT_LABEL, GitHubError, reachable_owners, task_blockers
+from .github import AGENT_LABEL, GitHubError, blocker_is_done, reachable_owners, task_blockers
 from . import telegram_bot
 from .notify import notifier_for
 from .usage import pace as pace_now
@@ -904,11 +904,8 @@ class Api:
             key = f"{repo}#{number}"
             last = tasks.last_slice(self.store, key) or key
             last_repo, _, last_number = last.rpartition("#")
-            try:
-                if not self.github.issue_is_open(last_repo, int(last_number)):
-                    continue
-            except GitHubError:
-                pass  # the copy does not know it: the merge gate cannot pass it either
+            if blocker_is_done(self.github, last_repo, int(last_number)):
+                continue
             split_ = self.store.last_event("task_split", task=key)
             slices = [{"task": child, "column": columns.get(child)} for child in (split_ or {}).get("children", [])]
             held.append({"task": key, "column": columns.get(key), "slices": slices})
@@ -1416,7 +1413,7 @@ class Api:
             raise telegram_bot.Refused(e.message) from None
 
     def _keep_from_telegram(self, task, blocker):
-        """The user's no to her ask: the blocker stays, and she does not ask about it again that day."""
+        """The user's no to the ask: the blocker stays, and it is not asked about again on that task."""
         repo, number = task.split("#")
         owner, name = repo.split("/")
         try:
@@ -1443,9 +1440,9 @@ class Api:
             raise telegram_bot.Refused(e.message) from None
 
     def keep_blocker(self, query, owner, repo, number):
-        """The user's no to her ask to drop a blocker: nothing on GitHub changes, the ask leaves the dashboard, and
-        code refuses the same ask again that day. A no to a blocker loop's offer answers it: the loop is not told
-        again until it changes."""
+        """The user's no to the ask to drop a blocker: nothing on GitHub changes, the ask leaves the dashboard, and
+        that blocker is not asked about again on that task, on any day. A no to a blocker loop's offer answers it:
+        the loop is not told again until it changes."""
         task = self._split_task(owner, repo, number)
         blocker = query.get("blocker", [""])[0]
         ask = self._drop_ask_for(task, blocker)
