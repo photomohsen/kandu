@@ -299,6 +299,40 @@ class TaskCommandTest(unittest.TestCase):
         self.assertTrue(self.github.create_issue.call_args.args[2].startswith("Spec: #4\n"))
         self.assertEqual(self.store.last_event("spec_named", task="o/r#1")["spec"], "o/r#4")
 
+    def move(self, url, column):
+        with mock.patch("sys.argv", ["tasks", "--move", url, "--column", column]), \
+                mock.patch("sys.stdout"), mock.patch("sys.stderr") as err:
+            code = tasks.main()
+        return code, "".join(c.args[0] for c in err.write.call_args_list)
+
+    def test_move_sends_the_card_to_its_column_at_once(self):
+        url = "https://github.com/o/r/issues/1"
+        self.github.board_items.return_value = [mock.Mock(url=url)]
+        self.assertEqual(self.move(url, "Technical debt")[0], 0)
+        self.assertEqual(self.github.set_status.call_args.args[1:], (url, "Technical debt"))
+        self.github.send.assert_called_once()
+        self.github.create_issue.assert_not_called()
+
+    def test_move_refuses_what_it_cannot_move(self):
+        url = "https://github.com/o/r/issues/1"
+        self.github.board_items.return_value = []
+        for at, column, said in ((url, "Parked", "unknown column"), (url, "Backlog", "has no card"),
+                                 ("https://github.com/x/y/issues/1", "Backlog", "no project with a board"),
+                                 ("o/r#1", "Backlog", "takes the issue's URL")):
+            code, err = self.move(at, column)
+            self.assertEqual(code, 1)
+            self.assertIn(said, err)
+        self.github.set_status.assert_not_called()
+        self.github.send.assert_not_called()
+
+    def test_a_move_that_still_waits_is_no_success(self):
+        url = "https://github.com/o/r/issues/1"
+        self.github.board_items.return_value = [mock.Mock(url=url)]
+        self.github.send.return_value = (0, 1, 0)
+        code, err = self.move(url, "Backlog")
+        self.assertEqual(code, 1)
+        self.assertIn("still wait", err)
+
     def test_place_refuses_an_issue_of_another_project(self):
         code, _, err = self.run_command("--place", "https://github.com/x/y/issues/1")
         self.assertEqual(code, 1)

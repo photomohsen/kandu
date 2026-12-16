@@ -11,7 +11,7 @@ from datetime import date
 from pathlib import Path
 
 from . import intake, sizing
-from .config import BOARD_FIELDS, DEFAULT_LOCAL_DIR, DEADLINE_FIELD, ConfigError, load_config
+from .config import BOARD_COLUMNS, BOARD_FIELDS, DEFAULT_LOCAL_DIR, DEADLINE_FIELD, ConfigError, load_config
 from .github import (BLOCKED_BY, BY_HAND_DESCRIPTION, BY_HAND_LABEL, HTML_COMMENT, ISSUE_REFERENCE, GitHubError,
                      blockers_in)
 from .mirror import open_github
@@ -341,6 +341,43 @@ def place_existing(config, github, project_name, url, priority, kind, size, dead
     return url
 
 
+def move_card(config, github, url, column):
+    """Moves the card of the issue at `url` to `column`, one of Kandu's column names. The project is found by its repo,
+    so the caller needs no id of the board, the card, the field or the option."""
+    match = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/issues/\d+", url)
+    if match is None:
+        raise TaskError("--move takes the issue's URL")
+    if column not in BOARD_COLUMNS:
+        raise TaskError(f"unknown column {column!r}; one of: {', '.join(BOARD_COLUMNS)}")
+    boards = [p.board for p in config.projects if match.group(1) in p.repos and p.board is not None]
+    if not boards:
+        raise TaskError(f"no project with a board has the repo {match.group(1)}")
+    board = next((b for b in boards if any(item.url == url for item in github.board_items(b))), None)
+    if board is None:
+        raise TaskError(f"{url} has no card on its project's board: put it there with --place first")
+    github.set_status(board, url, column)
+
+
+def move(args):
+    """`--move`: one card to another column, sent to GitHub now."""
+    try:
+        config = load_config(args.local)
+        github = open_github(config, refresh=True)
+        move_card(config, github, args.move, args.column)
+    except ConfigError as e:
+        print(f"tasks: {len(e.problems)} problem(s) in config; run: python -m kandu.config", file=sys.stderr)
+        return 1
+    except (TaskError, GitHubError) as e:
+        print(f"tasks: {e}", file=sys.stderr)
+        return 1
+    waiting = send_now(github)
+    if waiting:
+        print(waiting, file=sys.stderr)
+        return 1
+    print(f"{args.move} is in {args.column}")
+    return 0
+
+
 def label_by_hand(config, github, store):
     """Gives each open by-hand task of a registered board the `by-hand` label, once, and returns their keys.
 
@@ -405,6 +442,8 @@ def main():
     parser.add_argument("--title")
     parser.add_argument("--body-file")
     parser.add_argument("--place", metavar="URL", help="put an existing issue on the board, with these fields")
+    parser.add_argument("--move", metavar="URL", help="move an issue's card to --column; needs no other option")
+    parser.add_argument("--column", help="the column --move puts the card in, by Kandu's name for it")
     parser.add_argument("--spec-issue", action="store_true",
                         help="make the spec issue of a request of several tasks: no fields, no card")
     parser.add_argument("--spec", metavar="ISSUE", help="the spec issue this task belongs to, as #12 or owner/repo#12")
@@ -423,6 +462,10 @@ def main():
     args = parser.parse_args()
     if args.label_by_hand:
         return label_existing(args)
+    if bool(args.move) != bool(args.column):
+        parser.error("--move and --column go together")
+    if args.move:
+        return move(args)
     if not args.project:
         parser.error("the following arguments are required: --project")
     if not args.place and not (args.title and args.body_file):
