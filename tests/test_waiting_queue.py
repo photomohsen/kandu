@@ -119,9 +119,9 @@ class DailyDigestTest(QueueBase):
         self.ask_split(1)
         self.adapter.send = mock.Mock(side_effect=OSError("down"))
         self.assertEqual(self.api.digest_tick(at(9)), "failed")
-        self.assertIsNone(self.api.digest_tick(datetime.now().astimezone() + timedelta(minutes=5)))
+        self.assertIsNone(self.api.digest_tick(at(9, 5)))
         self.adapter.send = Adapter().send
-        self.assertEqual(self.api.digest_tick(datetime.now().astimezone() + timedelta(minutes=31)), "sent")
+        self.assertEqual(self.api.digest_tick(at(9, 31)), "sent")
 
 
 class GroupTest(unittest.TestCase):

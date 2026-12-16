@@ -136,7 +136,7 @@ def tick(store, notify, read_queue, adapter=None, language="en", theme=themes.DE
         adapter.send(text, buttons) if buttons else adapter.send(text)
     except Exception as e:
         reason = str(e) if isinstance(e, NotifyError) else type(e).__name__
-        store.record("notification_failed", kind=DIGEST, key=key_for(day), reason=reason)
+        store.record("notification_failed", now=now, kind=DIGEST, key=key_for(day), reason=reason)
         return "failed"
     store.record("notification_sent", kind=DIGEST, key=key_for(day), text=text)
     return "sent"
