@@ -14,6 +14,7 @@ import argparse
 import subprocess
 import sys
 
+from . import intake
 from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
 from .github import GitHub, GitHubError
 from .privateterms import all_terms
@@ -75,6 +76,7 @@ def report(title, body, terms, repo):
 
 
 def main(argv=None, local_dir=DEFAULT_LOCAL_DIR, install_dir=INSTALL_DIR, out=print, github=None):
+    intake.hold_in_review_run("report a bug", "bug_report")
     parser = argparse.ArgumentParser(
         description="Prepare a bug report on Kandu for its public repo; it sends nothing without --yes.")
     parser.add_argument("--title", required=True, help="the issue's title; its body is read from stdin")

@@ -41,6 +41,7 @@ NEWS_ON_A_TASK = MOVED_ON + USER_ACTED + ("review_finished", "worker_pushed", "q
 OWN_BOOKKEEPING = ("queen_refused",)  # her own record of a look: nothing new on the task
 STOPPED_IN, REVIEWED_AGAIN_IN = "Blocked", "In review"  # a moved criterion sends a stopped task back to review
 COULD_NOT_FINISH = "The queen could not finish this look"
+TASKLESS_NOISE = ("run_finished", "project_inspected", "check_due", "check_deferred")  # a project's events with no task that are no news of its tasks
 PROMPT_EVENTS = ("task_finished", "decision", "project_checked", "review_finished", "deployed", "run_finished",
                  "queen_step_done")
 
@@ -173,6 +174,55 @@ def stopped_tasks(news, waiting):
     """The tasks she must see through: each that stopped since her last look, and each that waits."""
     return sorted({e["task"] for e in news if e["type"] == "task_finished" and e["outcome"] in NEEDS_A_LOOK}
                   | set(waiting))
+
+
+def in_full(before, news, stopped, today, project_of=None):
+    """The stopped or waiting tasks whose issue, PR and last run she is given in full: each with news since her last
+    look that read them, and all of them in her first look of the day. Every other one she saw in full earlier today
+    and nothing has happened to it since; it costs her prompt one line. Without this each look sent every waiting
+    task's texts again, which was most of what she cost.
+
+    A look that could not finish read nothing, so it does not count. News of a project with no task, such as a
+    changed setting or a red `main`, is news of each of its tasks: `project_of` gives each task's project."""
+    events = before + news
+    looks = [i for i, e in enumerate(events)
+             if e["type"] == "queen_finished" and not str(e.get("brief", "")).startswith(COULD_NOT_FINISH)]
+    if not looks or not events[looks[-1]]["ts"].startswith(today):
+        return set(stopped)
+    since = events[looks[-1] + 1:]
+    moved = {e.get("task") for e in since}
+    projects = {e["project"] for e in since
+                if e.get("project") and not e.get("task") and e["type"] not in TASKLESS_NOISE}
+    project_of = project_of or {}
+    return {task for task in stopped if task in moved or project_of.get(task) in projects}
+
+
+USER_ANSWERS = ("user_approved", "question_answered", "user_resumed")  # the user's word on a task
+
+
+def her_open_ask(events, task, head):
+    """Her newest `ask_user` on `task` since its review of `head`, while the user has not answered: None if there is
+    none. A question she put to the user is the user's to answer, so her own yes on that head is refused until then.
+    A new head is reviewed again, and a question about the old one no longer holds it."""
+    reviewed = max((i for i, e in enumerate(events)
+                    if e["type"] == "review_finished" and e.get("task") == task and e.get("head_sha") == head),
+                   default=-1)
+    asked = None
+    for e in events[reviewed + 1:]:
+        if e.get("task") != task:
+            continue
+        if e["type"] == "queen_decided" and e.get("action") == "ask_user":
+            asked = e
+        elif e["type"] in USER_ANSWERS:
+            asked = None
+    return asked
+
+
+def last_note(events, task):
+    """Her note on her newest decision on `task`, or None: what a one-line entry carries, as she keeps no memory of
+    her earlier looks."""
+    return next((e.get("note") for e in reversed(events)
+                 if e["type"] == "queen_decided" and e.get("task") == task and e.get("note")), None)
 
 
 def last_run(events, task):

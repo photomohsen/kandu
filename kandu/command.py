@@ -17,14 +17,16 @@ written `<REDACTED>` before it is printed.
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 import urllib.request
 from datetime import date, datetime
 from pathlib import Path
 
-from . import (brief, bazras, bug_report, dashboard, debt, handoff, intake, priority, privateterms, queen, questions,
-               release, remove, sizing, split, tasks as task_module, text, timer, upstream_issues, waits)
+from . import (brief, bazras, bug_report, dashboard, debt, handoff, intake, order_final, order_review, priority,
+               privateterms, queen,
+               questions, release, remove, sizing, split, tasks as task_module, text, timer, upstream_issues, waits)
 from .config import BOARD_FIELDS, DEFAULT_LOCAL_DIR, ConfigError, load_config
 from .flights import Flights
 from .github import GitHub, GitHubError
@@ -58,7 +60,7 @@ class Install:
 
     def __init__(self, local_dir=DEFAULT_LOCAL_DIR, store=None, mirror_dir=MIRROR_DIR, logs_dir=DEFAULT_LOGS_DIR,
                  timers=None, dashboard_answers=None, writer=None, start_cycle=None, remote=None, flights=None,
-                 install_dir=release.INSTALL_DIR):
+                 install_dir=release.INSTALL_DIR, start_review=None):
         self.local_dir = Path(local_dir)
         self.logs_dir = logs_dir
         self.config = load_config(local_dir)
@@ -74,6 +76,8 @@ class Install:
         self._flights = flights or (lambda **how: Flights(self.config, self.store, self.logs_dir,
                                                           local_dir=self.local_dir, **how))
         self.install_dir = install_dir  # the install's git copy, whose remotes name the private copy and upstream
+        # How an order's review run starts: detached, so `order_add` answers at once (kandu/order_review.py).
+        self.start_review = start_review or (lambda order_id: order_review.detach(order_id, self.local_dir))
 
     def flights(self, **how):
         """The sessions, as Didban's commands reach them: to close a project's or hand a job to one."""
@@ -133,6 +137,33 @@ def redacted(answer, values):
     if isinstance(answer, list):
         return [redacted(item, values) for item in answer]
     return answer
+
+
+def unredacted(args, install):
+    """Gives back an id Kandu's own answer wrote with `<REDACTED>` in it, such as `<REDACTED>/site#3` when the
+    repo's owner is a private value: a caller can only pass on the ids it was given. Each written form stands for
+    one registered repo, or it is left as it is."""
+    values, forms = install.private_values(), {}
+    for project in install.config.projects + install.config.archived:
+        for repo in project.repos:
+            form = redacted(repo, values)
+            if form != repo:
+                forms.setdefault(form, set()).add(repo)
+    found = [(re.compile(re.escape(form) + r"(?![\w.-])"), repo) for form, (repo, *more) in
+             sorted(forms.items(), key=lambda pair: len(pair[0]), reverse=True) if not more]
+
+    def given_back(value):
+        if isinstance(value, list):
+            return [given_back(each) for each in value]
+        if not isinstance(value, str) or REDACTED not in value:
+            return value
+        for pattern, repo in found:
+            value = pattern.sub(lambda _: repo, value)
+        return value
+
+    for name, value in vars(args).items():
+        if name != "stdin_text":
+            setattr(args, name, given_back(value))
 
 
 def one_line(said):
@@ -338,13 +369,17 @@ def requests(install, args):
 
 
 def splits(install, args):
+    unread = set()
+    cards = _cards(install, unread)
     return {"items": [{"id": s["task"], "line": one_line(f"{s['title']} ({len(s['slices'])} slices)")}
-                      for s in split.pending(install.store)]}
+                      for s in _waiting_splits(install, cards, unread)]}
 
 
 def held(install, args):
+    unread = set()
+    cards = _cards(install, unread)
     return {"items": [{"id": h["task"], "line": one_line(f"needs {', '.join(h['areas'])} ({h['reason']})")}
-                      for h in split.holds(install.store)]}
+                      for h in _waiting_holds(install, cards, unread)]}
 
 
 def debt_(install, args):
@@ -375,8 +410,9 @@ BLOCKED_COLUMNS = (*STOPPED_COLUMNS, split.NEEDS_SPLIT)
 NOT_FINE = ("problem", "error", "stuck")
 
 
-def _cards(install):
-    """Each task on a registered board, by its id: its project and its card. A board the copy lacks is skipped."""
+def _cards(install, unread=None):
+    """Each task on a registered board, by its id: its project and its card. A board the copy lacks is skipped,
+    and its repos are added to `unread`, if given."""
     cards = {}
     for project in install.config.projects:
         if project.board is None:
@@ -384,6 +420,8 @@ def _cards(install):
         try:
             items = install.github.board_items(project.board)
         except GitHubError:
+            if unread is not None:
+                unread.update(project.repos)
             continue
         cards.update({f"{i.repo}#{i.number}": (project.name, i) for i in items if i.repo in project.repos})
     return cards
@@ -391,6 +429,28 @@ def _cards(install):
 
 def _ended(card):
     return card is not None and (card.status == dashboard.DONE or bool(card.closed_at))
+
+
+def _unknown(key, unread):
+    """True when the task's board could not be read: what waits on it is kept, never dropped on a guess."""
+    return key.partition("#")[0] in unread
+
+
+def _waiting_splits(install, cards, unread):
+    """The split proposals the user can still answer: each one's card is open in Needs split, as the dashboard and
+    `split_approve` require. A proposal whose issue was closed, or whose card left the board, waits for nobody."""
+    def open_in_needs_split(key):
+        card = (cards.get(key) or (None, None))[1]
+        return card is not None and card.status == split.NEEDS_SPLIT and not card.closed_at
+    return [s for s in split.pending(install.store) if open_in_needs_split(s["task"]) or _unknown(s["task"], unread)]
+
+
+def _waiting_holds(install, cards, unread):
+    """The held tasks the user can still release: each one's card is on its board and not ended."""
+    def open_on_board(key):
+        card = (cards.get(key) or (None, None))[1]
+        return card is not None and not _ended(card)
+    return [h for h in split.holds(install.store) if open_on_board(h["task"]) or _unknown(h["task"], unread)]
 
 
 def _project_of(install, key):
@@ -403,7 +463,7 @@ def _decision(kind, ident, task, project, line):
             "options": [{"option": said, "tool": tool} for said, tool in OPTIONS[kind]]}
 
 
-def _decisions(install, cards, marks, events):
+def _decisions(install, cards, marks, events, unread=frozenset()):
     """Every point that waits for the user, from the log, the state and the copy. One whose task ended is gone."""
     store, found = install.store, []
     for q in questions.open_questions(store, events):
@@ -412,11 +472,11 @@ def _decisions(install, cards, marks, events):
         status = mark.get("status") or {}
         if (status.get("wait") or {}).get("on") == waits.YES:
             found.append(_decision("merge", key, key, _project_of(install, key), status_line(status)))
-    for proposal in split.pending(store):
+    for proposal in _waiting_splits(install, cards, unread):
         key = proposal["task"]
         found.append(_decision("split", key, key, _project_of(install, key),
                                f"{proposal['title']} ({len(proposal['slices'])} slices)"))
-    for hold in split.holds(store):
+    for hold in _waiting_holds(install, cards, unread):
         found.append(_decision("held", hold["task"], hold["task"], hold["project"],
                                f"needs {', '.join(hold['areas'])} ({hold['reason']})"))
     for key, (project, card) in cards.items():
@@ -463,9 +523,10 @@ class _Follow:
     def __init__(self, install):
         self.install = install
         self.events = queen.all_events(install.store)
-        self.cards = _cards(install)
+        unread = set()
+        self.cards = _cards(install, unread)
         self.marks = install.api._open_marks(dashboard.flower_marks(install.store))
-        self.decisions = _decisions(install, self.cards, self.marks, self.events)
+        self.decisions = _decisions(install, self.cards, self.marks, self.events, unread)
         self.columns = {key: card.status for key, (_, card) in self.cards.items()}
 
     def order(self, found):
@@ -479,6 +540,22 @@ class _Follow:
                 "closed": bool(found.get("closed")), "counts": counts, "tasks": tasks_}
 
 
+def order_status(install, args):
+    """A reviewed order's one stage, for the caller that placed it alone (`mcp.order_review`)."""
+    if not install.config.settings.mcp.order_review:
+        raise ToolError("mcp.order_review is off in kandu.yaml: orders have no stage")
+    try:
+        found = intake.callers_order(install.store, args.id, args.caller)
+    except intake.IntakeError as e:
+        raise ToolError(str(e)) from None
+    return _status(install, found)
+
+
+def _status(install, found):
+    """An order's stage; after a reply, when to check again comes from past replies (`order_review.check_after`)."""
+    return intake.status(found, *([order_review.check_after(install.store)] if intake.replied(found) else []))
+
+
 def order(install, args):
     found = intake.find_order(install.store, args.id)
     if found is None:
@@ -487,7 +564,10 @@ def order(install, args):
 
 
 def orders(install, args):
-    """The open orders: a request not closed yet, or one with a task not done."""
+    """The open orders: a request not closed yet, or one with a task not done. For an MCP caller while
+    `mcp.order_review` is on, its own open reviewed orders alone, each with its stage and age."""
+    if _reviews_orders_of(install, args.caller):
+        return {"orders": intake.callers_open(install.store, args.caller)}
     follow = _Follow(install)
     shown = []
     for found in install.store.orders():
@@ -501,6 +581,8 @@ def decisions(install, args):
     if args.project:
         install.project(args.project)
     found = _Follow(install).decisions
+    if _reviews_orders_of(install, args.caller):  # an option no tool it is served can answer is not shown to it
+        found = [{**d, "options": [o for o in d["options"] if o["tool"] not in UNREVIEWED_TOOLS]} for d in found]
     return {"decisions": [d for d in found if not args.project or d["project"] == args.project]}
 
 
@@ -517,8 +599,13 @@ TOOLS = {
     "debt": (debt_, "tasks parked in Technical debt"),
     "questions": (questions_, "open questions reviews left for the user"),
     "order": (order, "one order: its tasks with their column, status and why each is blocked, and its counts"),
-    "orders": (orders, "the open orders, each with how many of its tasks are done, in progress, blocked or waiting"),
+    "orders": (orders, "the open orders, each with how many of its tasks are done, in progress, blocked or waiting; "
+                       "while orders are reviewed, an MCP caller's own open orders alone, each with its stage and age"),
     "decisions": (decisions, "every point that waits for the user, each with its task, options and the tool that answers"),
+    "order_status": (order_status, "one of your orders' stage: reviewing, with when to check again, question, with "
+                                   "each question's id, error, with what went wrong and who can fix it, final, "
+                                   "with the whole text it would create and its fingerprint, or done, with the "
+                                   "issues created, or withdrawn"),
 }
 
 
@@ -529,7 +616,8 @@ KEY = re.compile(r"[\w.:-]{1,128}")
 NOT_INPUT = ("json", "local", "tool", "key", "caller")
 MODULE_ERRORS = (intake.IntakeError, questions.QuestionError, task_module.TaskError, brief.BriefError,
                  split.ReportError, release.ReleaseError, remove.RemoveError, bug_report.Refused,
-                 upstream_issues.Refused, upstream_issues.ReadError, handoff.HandoffError)
+                 upstream_issues.Refused, upstream_issues.ReadError, handoff.HandoffError, intake.InReviewRun,
+                 order_final.Refused)
 
 
 def _input_of(args, stdin_text):
@@ -570,10 +658,79 @@ def _text_in(args):
     return args.stdin_text
 
 
+def _reviews_orders_of(install, caller):
+    """Whether this caller's order is a reviewed order: `mcp.order_review` is on, and it is an MCP caller."""
+    mcp = install.config.settings.mcp
+    return mcp.order_review and caller in mcp.callers
+
+
 def order_add(install, args):
     def act(done, partial):
+        if _reviews_orders_of(install, args.caller):
+            order_id, new = intake.add_reviewed(install.store, _text_in(args), args.caller)
+            if new:
+                order_review.start(install.store, order_id, install.start_review)
+            return done(intake.status(intake.find_order(install.store, order_id)), order_id)
         request_id = intake.add(install.store, _text_in(args))
         return done({"id": request_id, "line": "saved"}, request_id)
+    return keyed(install, args, act)
+
+
+def order_reply(install, args):
+    """The caller's answers to its order's questions, on stdin: its own run goes on with them (DESIGN §13)."""
+    if not install.config.settings.mcp.order_review:
+        raise ToolError("mcp.order_review is off in kandu.yaml: orders have no questions to reply to")
+
+    def act(done, partial):
+        intake.accept_reply(install.store, args.id, args.caller, _text_in(args))
+        install.store.record("order_replied", order=args.id, caller=args.caller)
+        order_review.start(install.store, args.id, install.start_review)
+        return done(_status(install, intake.find_order(install.store, args.id)), args.id)
+    return keyed(install, args, act)
+
+
+def order_approve(install, args):
+    """The caller's yes to its order's final text, by its fingerprint: the spec and tasks are created in order, and
+    the order is `done` (DESIGN §13). A retry finishes what a failure left, and makes no issue twice."""
+    if not install.config.settings.mcp.order_review:
+        raise ToolError("mcp.order_review is off in kandu.yaml: orders have no final text to say yes to")
+
+    def act(done, partial):
+        github = install.writes()
+        stage = order_final.approve(install.config, github, install.store, install.local_dir, args.id, args.caller,
+                                    args.fingerprint)
+        return _sent(github, done(stage, args.id))
+    return keyed(install, args, act)
+
+
+def order_withdraw(install, args):
+    """The caller takes its order back before its yes: its review run stops, its stage is `withdrawn`, and the order
+    is kept, with nothing created (DESIGN §13)."""
+    if not install.config.settings.mcp.order_review:
+        raise ToolError("mcp.order_review is off in kandu.yaml: orders have no stage to withdraw from")
+
+    def act(done, partial):
+        return done(intake.withdraw(install.store, args.id, args.caller), args.id)
+    return keyed(install, args, act)
+
+
+def _run():
+    """The token of the order's run that calls, from its environment: a caller over the MCP cannot set it."""
+    return os.environ.get(RUN_TOKEN)
+
+
+def order_stage(install, args):
+    try:
+        stage = json.loads(_text_in(args))
+    except json.JSONDecodeError as e:
+        raise ToolError(f"the stage on stdin is not JSON: {e}") from None
+
+    def check_final(final):  # a final text is checked now, as `create_task` would check each of its parts
+        return order_final.check(install.config, install.writes(), install.store, install.local_dir, args.id, final)
+
+    def act(done, partial):
+        intake.set_stage(install.store, args.id, stage, _run(), check_final)
+        return done({"id": args.id, "stage": stage["stage"], "line": f"stage set: {stage['stage']}"}, args.id)
     return keyed(install, args, act)
 
 
@@ -582,7 +739,7 @@ def order_map(install, args):
         install.project(args.project)
 
     def act(done, partial):
-        intake.save_map(install.store, args.id, _text_in(args), args.project)
+        intake.save_map(install.store, args.id, _text_in(args), args.project, run=_run())
         saved = intake.find_order(install.store, args.id)["map"]
         line = ", ".join(f"{len(saved[name])} {name}" for name in intake.MARKS.values())
         return done({"id": args.id, "line": f"map saved: {line}"}, args.id)
@@ -932,6 +1089,11 @@ def handoff_(install, args):
 
 
 ON_STDIN = {"order_add": "the request's words", "order_map": "the decision map, one marked line each",
+            "order_stage": "the stage, as JSON: {stage: question, questions: [{id, text}]}, "
+                           "{stage: error, line, fixed_by: call or owner} or {stage: final, project, spec: {title, "
+                           "body} or null, tasks: [{title, body, criteria, priority, kind, size, deadline, by_hand, "
+                           "tokens, breaking, blocked_by}]}",
+            "order_reply": "your answers to the order's questions, each with its question's id",
             "create_task": "the task's body, with its `## User path`", "answer": "the answer",
             "defer_criterion": "the user's answer, kept in the project's memory when a question is given",
             "promote_debt": "the task's refined body", "brief_add": "the entry",
@@ -941,6 +1103,13 @@ WRITE_TOOLS = {
     "order_add": (order_add, "save a request, with its words on stdin; the id it gives is the order's"),
     "order_map": (order_map, "save a request's decision map, on stdin, in place of the one before"),
     "order_close": (order_close, "close a request once its tasks exist; it stays an order"),
+    "order_stage": (order_stage, "set a reviewed order's stage, on stdin; only the order's own run may"),
+    "order_reply": (order_reply, "answer your order's questions, on stdin, while it is in stage question; its "
+                                 "review goes on, and the answer says when to check again"),
+    "order_approve": (order_approve, "say yes to your order's final text, by its fingerprint: its spec and tasks are "
+                                     "created in order, and the order is done, listing them"),
+    "order_withdraw": (order_withdraw, "take your order back before your yes: its review stops, its stage is "
+                                       "withdrawn, the order is kept and nothing is created"),
     "create_task": (create_task, "propose a task, then create it on its proposal's fingerprint, with the agent label"),
     "answer": (answer, "answer a review's question, with the answer on stdin"),
     "raise_priority": (raise_priority, "raise a task to High: it goes next, once the work in hand ends"),
@@ -966,6 +1135,17 @@ WRITE_TOOLS = {
                                                    "Done, then post it and close the issue"),
     "handoff": (handoff_, "propose a job, on stdin, for Zanbourdar or a project's Kanduban, then hand it over"),
 }
+# Served over the MCP only while mcp.order_review is on.
+REVIEW_TOOLS = ("order_status", "order_reply", "order_approve", "order_withdraw")
+# The paths that make a task, hand over a job or change a split with no review: not served over the MCP while
+# mcp.order_review is on, so the review is the only way an order becomes tasks; the CLI on the brain keeps them.
+UNREVIEWED_TOOLS = ("create_task", "handoff", "promote_debt", "split_change", "order_map", "order_close")
+RUN_TOOLS = ("order_stage",)  # called by an order's own run on the brain, never served over the MCP
+RUN_TOKEN = intake.RUN_TOKEN  # the environment variable that holds an order run's token
+# The paths that skip an order's review: refused in code to its review run, and to anything it starts (DESIGN §13).
+REVIEW_RUN_REFUSED = {"create_task": "create a task", "handoff": "hand over a job",
+                      "remove_project": "remove a project", "release": "release Kandu", "bug_report": "report a bug",
+                      "order_approve": "say yes to an order"}
 YESES = ("split_approve", "split_change", "split_decline", "release_held", "send_back", "drop_blocker", "defer_criterion",
          "approve_merge")
 PROPOSING = (*YESES, "release", "remove_project", "bug_report", "close_upstream_issue", "handoff")
@@ -1018,7 +1198,29 @@ def _text(name, answer):
                                         + (f"; waits: {', '.join(t['decisions'])}" if t["decisions"] else "")
                                         for t in answer["tasks"]]
     if name == "orders":
-        return [_order_line(o) for o in answer["orders"]] or ["none"]
+        return [_order_line(o) if "counts" in o else _own_order_line(o) for o in answer["orders"]] or ["none"]
+    if name == "order_status":
+        if answer["stage"] == intake.QUESTION:
+            return [f"{answer['id']}: question"] + [f"{q['id']}: {q['text']}" for q in answer["questions"]]
+        if answer["stage"] == intake.ERROR:
+            return [f"{answer['id']}: error, fixed by the {answer['fixed_by']}: {answer['line']}"]
+        if answer["stage"] == intake.FINAL:
+            return [f"{answer['id']}: final, for {answer['project']}",
+                    *([f"spec: {answer['spec']['title']}"
+                       + (f" (repo: {answer['spec']['repo']})" if answer["spec"].get("repo") else ""),
+                       answer["spec"]["body"]] if answer["spec"] else []),
+                    *(line for place, t in enumerate(answer["tasks"], 1) for line in (
+                        f"task @{place}: {t['title']}",
+                        ", ".join(f"{f}: {t[f]}" for f in ("repo", "priority", "kind", "size", "deadline", "by_hand",
+                                                          "tokens", "breaking") if t[f] is not None),
+                        *(f"criterion: {c}" for c in t["criteria"]),
+                        f"blocked by: {', '.join(t['blocked_by']) or 'none'}", t["body"])),
+                    f"fingerprint: {answer['fingerprint']}"]
+        if answer["stage"] == intake.DONE:
+            return [f"{answer['id']}: done"] + [f"{i['id']} {i['title']}: {i['url']}" for i in answer["issues"]]
+        if answer["stage"] == intake.WITHDRAWN:
+            return [f"{answer['id']}: withdrawn"]
+        return [f"{answer['id']}: {answer['stage']}; check again after {answer['check_after_seconds']} seconds"]
     if name == "decisions":
         return [f"{d['id']} ({d['project'] or '-'}): {d['line']} -> "
                 + ", ".join(f"{o['option']} [{o['tool']}]" for o in d["options"]) for d in answer["decisions"]] \
@@ -1027,6 +1229,11 @@ def _text(name, answer):
     if name == "brief" and not answer["brief"]:
         items = [{"id": "-", "line": f"No brief for {answer['project']} yet."}, *items]
     return [f"{i['id']}: {i['line']}" for i in items] or ["none"]
+
+
+def _own_order_line(each):
+    age = each["age_seconds"]
+    return f"{each['id']}: {each['stage']}" + (f", placed {age // 60} minutes ago" if age is not None else "")
 
 
 def _order_line(each):
@@ -1041,10 +1248,12 @@ def _write_parser(tools, name, said):
     sub.add_argument("--json", action="store_true", help="print JSON instead of text")
     sub.add_argument("--key", required=True,
                      help="the idempotency key: the same key and input give the first result without acting again")
-    if name in ("order_map", "order_close"):
+    if name in ("order_map", "order_close", "order_stage", "order_reply", "order_approve", "order_withdraw"):
         sub.add_argument("id", help="the request's id, as order_add or `requests` gives it")
     if name == "order_map":
         sub.add_argument("--project", help="the project the request belongs to")
+    if name == "order_approve":
+        sub.add_argument("--fingerprint", required=True, help="the final text's fingerprint, as order_status gave it")
     if name == "create_task":
         sub.add_argument("--project", required=True)
         sub.add_argument("--repo", help="needed when the project has several repos")
@@ -1126,6 +1335,8 @@ def parser():
             sub.add_argument("project")
         elif name == "order":
             sub.add_argument("id", help="the order's id: its request's, as `requests` or `orders` gives it")
+        elif name == "order_status":
+            sub.add_argument("id", help="the order's id, as order_add gave it")
         elif name == "decisions":
             sub.add_argument("--project", help="only this project's decisions")
     return made
@@ -1145,12 +1356,17 @@ def run(argv, install_for=Install, out=sys.stdout, err=sys.stderr, stdin=None):
             return 1
         args.stdin_text = (stdin or sys.stdin).read() if args.tool in ON_STDIN else ""
     tool = (TOOLS.get(args.tool) or WRITE_TOOLS[args.tool])[0]
+    if args.tool in REVIEW_RUN_REFUSED and intake.in_review_run():
+        print(f"kandu: an order's review run may not {REVIEW_RUN_REFUSED[args.tool]}: "
+              "it only reads and checks its order", file=err)
+        return 1
     try:
         install = install_for(args.local)
     except ConfigError as e:
         print(f"kandu: {len(e.problems)} problem(s) in config; run: python -m kandu.config", file=err)
         return 1
     try:
+        unredacted(args, install)
         answer = redacted(tool(install, args), install.private_values())
     except ToolError as e:
         print(f"kandu: {e}", file=err)

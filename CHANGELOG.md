@@ -1,5 +1,51 @@
 # Changelog
 
+## 3.0.0 - 2026-12-19
+
+### Breaking
+- Close every MCP path that makes a task without review while orders are reviewed (#326)
+
+### Features
+- MCP orders keep a caller and a stage behind mcp.order_review (#319)
+- Each MCP order starts a headless review run of its own, with every permission but the paths that skip review (#320)
+- The MCP caller answers an order's questions, and its own review run goes on (#321)
+- An MCP order's review shows its final text, and the caller's yes creates its tasks (#322)
+- Every MCP order is kept in its stage, and the dashboard and Didban show the open ones (#323)
+- An MCP caller lists its own open orders and withdraws one before its yes (#324)
+- Name an MCP order left waiting for its caller over 7 days once on Telegram (#325)
+
+### Other
+- MCP: drop split and hold decisions whose task closed, and take back ids written <REDACTED>
+- Merge pull request #304 from 25mordad/fix/mcp-stale-splits-redacted-ids
+- Handoff: open a session claude can start from an MCP call, and say when it ends at once
+- Merge pull request #305 from 25mordad/fix/handoff-claude-on-path
+- Didban starts at once: list parked tasks from the copy, and read the log once for waiting splits
+- Merge pull request #306 from 25mordad/fix/didban-fast-start
+
+## 2.5.1 - 2026-12-17
+
+**Update required:** this release fixes bugs in earlier versions.
+
+### Fixes
+- Fixes from a critical review: cut-off runs, cycle deadline, forbidden areas, queen and sync cost (#302)
+
+## 2.5.0 - 2026-12-16
+
+### Features
+- Bug fixes reach other installs: required-update badge and auto release of fixes (#300)
+
+## 2.4.0 - 2026-12-16
+
+### Features
+- Let the queen move a criterion only a later task can meet (#292)
+- Let the user's answer move a criterion to a later task (#294)
+- Make each slice criterion name where it comes from (#296)
+
+### Fixes
+- Refuse any blocker that would close a loop (#295)
+- Let the reviewer defer a criterion to a task that waits on this one (#297)
+- Bound review rounds: carry a review over a clean base merge, review a resolved merge alone, cap a PR's reviews (#298)
+
 ## 2.3.0 - 2026-12-16
 
 ### Features

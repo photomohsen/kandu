@@ -74,7 +74,9 @@ def main():
     args = parser.parse_args()
     try:
         config = load_config(args.local)
-        github = open_github(config, refresh=True)
+        # A list reads the copy the supervisor keeps fresh: Didban's start waits for it, and a read of GitHub took
+        # seconds and spent the hourly limit. A change reads GitHub first.
+        github = open_github(config, refresh=args.command != "list")
         if args.command == "list":
             for item in parked(config, github):
                 print(f"{item.repo}#{item.number}: {item.title}")

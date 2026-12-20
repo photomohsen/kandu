@@ -21,6 +21,27 @@ def _thread_reasons(threads):
     return reasons
 
 
+FORBIDDEN = "the PR changes a forbidden area"
+FILES_UNSEEN = "the PR changes more files than Kandu can read, so a forbidden area may be among them"
+
+
+def _in_area(path, area):
+    return path.startswith(area) if area.endswith("/") else path == area
+
+
+def forbidden_reasons(forbidden, pr):
+    """Why a PR may not merge because of the files it changes: an agent's deny rule on a forbidden area holds back
+    its Edit tool only, not a shell command, so the gate checks the PR's files itself. A PR whose files Kandu cannot
+    all read waits too: an area it cannot see may be among them."""
+    if not forbidden:
+        return []
+    paths = [f["path"] for f in pr.get("files") or []]
+    reasons = [FORBIDDEN] if any(_in_area(path, area) for area in forbidden for path in paths) else []
+    if (pr.get("changedFiles") or 0) > len(paths):
+        reasons.append(FILES_UNSEEN)
+    return reasons
+
+
 def merge_waits(project, pr, reviewed, threads, unreviewed_companions, approved=False, open_questions=()):
     """Returns why this head may not merge alone. `reviewed` comes from the local log, never from a comment.
 
@@ -45,6 +66,7 @@ def merge_waits(project, pr, reviewed, threads, unreviewed_companions, approved=
         reasons.append(f"CI is {ci}")
     if project.frozen:
         reasons.append("the project is frozen")
+    reasons += forbidden_reasons(project.forbidden, pr)  # no yes answers it: the user merges such a PR by hand
     reasons += [f"companion {name} is open and unreviewed" for name in unreviewed_companions]
     return reasons + _thread_reasons(threads)
 

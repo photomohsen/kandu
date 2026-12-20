@@ -260,9 +260,14 @@ class FakeRunner:
         self.heads_at_merge = {}
         self.failure_names = []  # what the failing test run's log names
         self.test_output = ""  # what every test run's log holds
+        self.before_command = None
+        self.stopped_all = False
 
     def test_failures(self, log_name):
         return list(self.failure_names)
+
+    def stop_all(self):
+        self.stopped_all = True
 
     def log_text(self, log_name):
         return self.test_output
@@ -694,7 +699,37 @@ class QueenStepsTest(Base):
         self.runner.steps = [self.reply_none()]
         self.cycle()
         self.assertIn("the pre-push hook failed on main", self.runner.runs[0].prompt)
-        self.assertIn('"stopped_for_a_loop": false', self.runner.runs[0].prompt)
+        self.assertIn('"stopped_for_a_loop":false', self.runner.runs[0].prompt)
+
+    def test_a_waiting_task_with_nothing_new_is_one_line_after_her_first_look_of_the_day(self):
+        stopped = [KEY, "acme-org/website#2"]
+        today = self.store.today()
+        look = {"type": "queen_finished", "ts": f"{today}T08:00:00+00:00"}
+        news = [{"type": "decision", "task": "acme-org/website#2"}]
+        self.assertEqual(queen.in_full([look], news, stopped, today), {"acme-org/website#2"})
+        self.assertEqual(queen.in_full([], news, stopped, today), set(stopped))  # never looked: all in full
+        yesterday = dict(look, ts="2000-01-01T08:00:00+00:00")
+        self.assertEqual(queen.in_full([yesterday], news, stopped, today), set(stopped))  # first look of the day
+        texts = agents._queen_texts([], [{"task": KEY, "last_note": "Waits for\nthe user."}])
+        self.assertIn(f"- {KEY}: your last note: Waits for the user.", texts)
+        self.assertNotIn("## Stopped and waiting tasks", texts)
+
+    def test_a_look_that_could_not_finish_read_no_texts(self):
+        today = self.store.today()
+        good = {"type": "queen_finished", "ts": f"{today}T08:00:00+00:00", "brief": "All fine."}
+        moved = {"type": "decision", "task": KEY}
+        failed = {"type": "queen_finished", "ts": f"{today}T09:00:00+00:00", "brief": f"{queen.COULD_NOT_FINISH}: x."}
+        self.assertEqual(queen.in_full([good, moved, failed], [], [KEY], today), {KEY})
+
+    def test_news_of_a_project_with_no_task_is_news_of_its_tasks(self):
+        today = self.store.today()
+        look = {"type": "queen_finished", "ts": f"{today}T08:00:00+00:00", "brief": "All fine."}
+        changed = {"type": "project_setting_changed", "project": "website", "setting": "s", "old": 1, "new": 2}
+        noise = {"type": "check_due", "project": "website"}
+        stopped = [KEY, "acme-org/other#1"]
+        owners = {KEY: "website", "acme-org/other#1": "other"}
+        self.assertEqual(queen.in_full([look], [changed], stopped, today, owners), {KEY})
+        self.assertEqual(queen.in_full([look], [noise], stopped, today, owners), set())
 
     def test_a_blocker_is_added_under_its_heading(self):
         self.assertEqual(queen.with_blocker("## Blocked by\nnone\n\n## Notes\nx", REPO, f"{REPO}#4"),
@@ -830,6 +865,7 @@ class PausedOnTheDashboardTest(Base):
 
     def test_it_gets_no_end_check(self):
         self.sup.merged["website"] = 2
+        self.store.record("check_due", project="website")
         self.sup._check_project = mock.Mock(return_value=[])
         self.store.pause_project("website")
         self.sup._end_checks()
@@ -1288,6 +1324,26 @@ class QueenTest(Base):
                 self.assertEqual(refused, [f"approve of {REPO}#1: the user answers this project's one-way merges"])
         self.assertIsNone(self.store.last_event("queen_approved"))
 
+    def test_her_yes_waits_for_the_users_answer_to_her_own_question_on_that_head(self):
+        self.answers_one_way()
+        self.github.open_pr(REPO, 1, SHA1)
+        self.reviewed()
+        self.store.record("queen_decided", task=f"{REPO}#1", project="website", action="ask_user", note="Approve?")
+        refused, _ = self.sup._carry_out([self.approve()], [])
+        self.assertEqual(len(refused), 1)
+        self.assertIn("you asked the user about this head", refused[0])
+        self.assertIsNone(self.store.last_event("queen_approved"))
+        self.store.record("user_resumed", task=f"{REPO}#1", project="website", to="In review")
+        refused, _ = self.sup._carry_out([self.approve()], [])
+        self.assertEqual(refused, [])  # the user answered
+
+    def test_a_new_head_frees_her_yes_from_a_question_on_the_old_one(self):
+        events = [{"type": "review_finished", "task": "t", "head_sha": "a"},
+                  {"type": "queen_decided", "task": "t", "action": "ask_user", "ts": "x"},
+                  {"type": "review_finished", "task": "t", "head_sha": "b"}]
+        self.assertIsNone(queen.her_open_ask(events, "t", "b"))
+        self.assertIsNotNone(queen.her_open_ask(events[:2], "t", "a"))
+
     def test_while_it_is_off_her_yes_to_a_head_with_nothing_for_the_user_is_kept(self):
         self.github.open_pr(REPO, 1, SHA1)
         self.store.record("review_finished", task=f"{REPO}#1", project="website", run_id="r", round=1,
@@ -1732,7 +1788,7 @@ class QueenTest(Base):
         self.cycle()
         self.assertIsNone(self.runner.runs[0].allowed)
         self.assertEqual((self.runner.runs[1].allowed, self.runner.runs[1].denied),
-                         (["Read", agents.SHOW_RULE], ["Edit"]))
+                         (["Read", agents.SHOW_RULE], ["Edit", *agents.KANDU_FILES]))
 
 
 class QueenByHandTest(Base):
@@ -2881,6 +2937,82 @@ class FirstRunTest(Base):
         self.cycle()
         self.assertEqual(self.github.status(1), "In review")
 
+    def test_a_run_cut_off_after_most_of_the_cycle_is_a_try(self):
+        def long_run():
+            self.clock[0] += timedelta(minutes=self.config.settings.supervisor.max_cycle_minutes + 1)
+            return AgentResult(stopped=True)
+        for _ in range(supervisor.INTERNAL_TRIES - 1):
+            self.clock[0] = NOW
+            self.runner.steps = [long_run]
+            self.assertEqual(self.cycle(), supervisor.CUT_OFF)
+            self.assertEqual(self.github.status(1), "In progress")
+        self.assertEqual(len(self.decisions("internal_error")), supervisor.INTERNAL_TRIES - 1)
+        self.clock[0] = NOW
+        self.runner.steps = [long_run]
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Blocked")  # the queen looks: the step does not fit in a cycle
+        self.assertIn("cut off", self.decisions("failed")[0]["reason"])
+        self.assertIn("3 of the last 3 tries were cut off; the step may not fit", self.decisions("failed")[0]["reason"])
+
+    def test_no_merge_deploy_or_test_starts_past_the_deadline(self):
+        self.sup.deadline = NOW
+        self.clock[0] = NOW + timedelta(seconds=1)
+        with self.assertRaises(supervisor.CycleStop):
+            self.sup._before_command()
+        self.sup.deadline = NOW + timedelta(minutes=5)
+        self.sup._before_command()  # time left: it may start, and systemd leaves it its whole timeout
+
+    def test_a_cycle_systemd_ends_is_logged_and_told(self):
+        notifier = mock.Mock()
+        self.sup.deadline = NOW
+        self.clock[0] = NOW + timedelta(seconds=supervisor.COMMAND_TIMEOUT_SECONDS + 60)
+        self.runner.stop_all = mock.Mock()
+        with mock.patch("kandu.supervisor.os._exit") as exit_:
+            supervisor._killed(self.sup, notifier)
+        self.assertEqual(self.events("supervisor_slept")[-1]["reason"], supervisor.KILLED)
+        notifier.crashed.assert_called_once_with()
+        self.runner.stop_all.assert_called_once_with()  # its runs live in scopes systemd's end does not reach
+        self.assertEqual(self.store.read_current()["supervisor"], "asleep")
+        exit_.assert_called_once()
+
+    def test_a_stop_or_a_shutdown_before_the_timeout_is_no_crash(self):
+        notifier = mock.Mock()
+        self.sup.deadline = NOW + timedelta(minutes=10)
+        self.runner.stop_all = mock.Mock()
+        with mock.patch("kandu.supervisor.os._exit"):
+            supervisor._killed(self.sup, notifier)
+        self.assertEqual(self.events("supervisor_slept")[-1]["reason"], supervisor.ENDED)
+        notifier.crashed.assert_not_called()
+        self.runner.stop_all.assert_called_once_with()
+
+    def test_the_runner_asks_before_each_command(self):
+        self.assertEqual(self.runner.before_command, self.sup._before_command)
+
+    def test_a_pr_that_changes_a_forbidden_area_never_merges(self):
+        from kandu import merge
+        pr = {"files": [{"path": "data/live.json"}, {"path": "src/a.py"}], "changedFiles": 2}
+        self.assertEqual(merge.forbidden_reasons(["data/", "notes.md"], pr), [merge.FORBIDDEN])
+        self.assertIn(merge.FORBIDDEN, supervisor.waits.MERGE_PROBLEMS)  # no yes answers it
+        self.assertEqual(merge.forbidden_reasons(["notes.md"], {"files": [{"path": "notes.md.bak"}]}), [])
+        self.assertEqual(merge.forbidden_reasons([], pr), [])
+        self.assertEqual(len(merge.forbidden_reasons(["data/"], {"files": [], "changedFiles": 120})), 1)
+
+    def test_a_run_cut_off_soon_after_it_started_is_no_try(self):
+        def short_run():
+            self.clock[0] += timedelta(minutes=2)
+            return AgentResult(stopped=True)
+        self.runner.steps = [short_run]
+        self.assertEqual(self.cycle(), supervisor.CUT_OFF)
+        self.assertEqual(self.decisions("internal_error"), [])
+
+    def test_no_agent_starts_in_the_last_minutes_of_the_cycle(self):
+        def late(*args, **kwargs):
+            self.clock[0] = NOW + timedelta(minutes=self.config.settings.supervisor.max_cycle_minutes - 3)
+            return "/work"
+        self.runner.prepare_worktree = late
+        self.assertEqual(self.cycle(), supervisor.TIME_UP)
+        self.assertEqual(self.runner.runs, [])
+
     def test_stopping_one_worker_blocks_its_task_and_the_cycle_goes_on(self):
         self.github.add(2)
         def stopped():
@@ -2983,6 +3115,42 @@ class ReviewRoundsTest(Base):
         self.github.statuses[self.github.items[0].url] = "Ready"
         self.cycle()
         self.assertEqual(len(self.runner.runs), 4)  # no resume since: no worker runs again on that head
+        self.assertEqual(self.github.status(1), "Blocked")
+
+    def evidence_then_sent_back(self):
+        """The second review leaves a blocker only a run by hand can settle; the user posts its output on the PR
+        and presses «Back to work»; the fix round has nothing to change."""
+        self.stuck_then_sent_back()
+        self.comments().append({"author": {"login": "someone"}, "body": "Ran it by hand on this head: it fails."})
+        self.runner.steps = [lambda: '{"status": "blocked", "reason": "only evidence was missing"}']
+
+    def test_evidence_on_the_pr_after_a_round_that_pushed_nothing_gets_the_items_reviewed_again(self):
+        self.evidence_then_sent_back()
+        self.runner.steps.append(report(SHA1, earlier=[{"n": 1, "result": "fixed", "body": "the comment shows it"}]))
+        self.cycle()
+        reviews = self.events("review_finished")
+        self.assertEqual([e["head_sha"] for e in reviews], [SHA1, SHA1])
+        self.assertEqual(reviews[-1]["blockers"], 0)
+        self.assertIn("This breaks.", self.runner.runs[-1].prompt)  # the open item, as a second review
+        self.assertIn(supervisor.RECHECK, [e["decision"] for e in self.events("decision")])
+        self.assertNotEqual(self.github.status(1), "Blocked")
+
+    def test_items_still_open_after_that_review_block_the_task_and_nothing_runs_again(self):
+        self.evidence_then_sent_back()
+        self.runner.steps.append(report(SHA1, earlier=[{"n": 1, "result": "not_fixed", "body": "no output"}]))
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Blocked")
+        runs = len(self.runner.runs)
+        self.github.statuses[self.github.items[0].url] = "Ready"  # moved by hand, with no send back
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), runs)
+        self.assertEqual(self.github.status(1), "Blocked")
+
+    def test_kandus_own_comments_are_not_evidence(self):
+        self.stuck_then_sent_back()
+        self.runner.steps = [lambda: '{"status": "blocked", "reason": "still waits"}']
+        self.cycle()
+        self.assertEqual(len(self.events("review_finished")), 1)
         self.assertEqual(self.github.status(1), "Blocked")
 
     def test_a_fix_round_may_replace_the_description(self):
@@ -3644,7 +3812,7 @@ class MergeTest(Base):
         self.conflict_held_by_blocker()
         self.cycle()
         self.github.open_issues.discard((REPO, 2))
-        self.runner.steps = [self.resolves(), report(SHA2), self.PASS]
+        self.runner.steps = [self.resolves(), report(SHA2, earlier=self.MERGE_FIXED), self.PASS]
         self.cycle()
         self.assertEqual(self.runner.merged, [("/worktree", "main")])
         self.assertIn("stopped at conflicts in `a.py`", self.runner.runs[1].prompt)
@@ -3930,10 +4098,12 @@ class MergeTest(Base):
             return '{"status": "pushed"}'
         return step
 
+    MERGE_FIXED = [{"n": 1, "result": "fixed", "body": "both sides kept"}]
+
     def test_a_conflict_goes_to_a_worker_and_the_new_head_is_reviewed(self):
         self.github.prs[(REPO, 1)]["mergeable"] = "CONFLICTING"
         self.runner.conflicts = ["a.py"]
-        self.runner.steps = [report(SHA1), self.resolves(), report(SHA2), self.PASS]
+        self.runner.steps = [report(SHA1), self.resolves(), report(SHA2, earlier=self.MERGE_FIXED), self.PASS]
         self.cycle()
         self.assertEqual(self.runner.merged, [("/worktree", "main")])
         worker = self.runner.runs[1]
@@ -3942,15 +4112,89 @@ class MergeTest(Base):
         self.assertEqual(worker.cwd, "/worktree")
         self.assertEqual(self.github.merges, [SHA2])
 
+    def test_a_resolved_merge_gets_a_review_of_the_merge_alone(self):
+        self.github.prs[(REPO, 1)]["mergeable"] = "CONFLICTING"
+        self.runner.conflicts = ["a.py"]
+        self.runner.steps = [report(SHA1), self.resolves(), report(SHA2, earlier=self.MERGE_FIXED), self.PASS]
+        self.cycle()
+        reviewer = self.runner.runs[2]
+        self.assertIn("# Second review", reviewer.prompt)
+        self.assertIn(f"resolved its conflicts in `a.py`. Read `git diff {SHA1} {SHA2}`", reviewer.prompt)
+        last = review.reviews_on(self.github.prs[(REPO, 1)], ACCOUNT)[-1]
+        self.assertEqual((last["round"], last["second"], last["open"]), (2, True, []))
+
+    def test_a_merge_left_unresolved_stops_the_task(self):
+        self.github.prs[(REPO, 1)]["mergeable"] = "CONFLICTING"
+        self.runner.conflicts = ["a.py"]
+        self.runner.steps = [report(SHA1), self.resolves(),
+                             report(SHA2, earlier=[{"n": 1, "result": "not_fixed", "body": "a side was dropped"}])]
+        self.cycle()
+        self.assertEqual(self.github.merges, [])
+        self.assertEqual(self.github.status(1), "Blocked")
+
     def test_a_clean_merge_of_the_base_is_pushed_with_no_agent(self):
         self.github.prs[(REPO, 1)]["mergeable"] = "CONFLICTING"
         self.runner.on_push = lambda: self.github.prs[(REPO, 1)].update(headRefOid=SHA2, mergeable="MERGEABLE")
-        self.runner.steps = [report(SHA1), report(SHA2), self.PASS]
+        self.runner.steps = [report(SHA1), self.PASS]
         self.cycle()
-        self.assertEqual(len(self.runner.runs), 3)  # two reviews and the live check: no worker
+        self.assertEqual(len(self.runner.runs), 2)  # one review and the live check: no worker, no second review
         self.assertEqual(self.github.merges, [SHA2])
         self.assertIn("base_merged", [e["decision"] for e in self.events("decision")])
         self.assertRegex(self.runner.merge_message, r"^Merge main into kandu/1-\S+\n\nKandu-Run: \S+$")
+
+    def test_a_clean_merge_carries_the_review_over_to_its_head(self):
+        self.github.prs[(REPO, 1)]["mergeable"] = "CONFLICTING"
+        self.runner.on_push = lambda: self.github.prs[(REPO, 1)].update(headRefOid=SHA2, mergeable="MERGEABLE")
+        self.runner.steps = [report(SHA1), self.PASS]
+        self.cycle()
+        reviews = review.reviews_on(self.github.prs[(REPO, 1)], ACCOUNT)
+        self.assertEqual([(r["head_sha"], r["round"], r.get("carried", False)) for r in reviews],
+                         [(SHA1, 1, False), (SHA2, 1, True)])
+        self.assertEqual(len(review.own_reviews(reviews)), 1)
+        self.assertEqual([e["head_sha"] for e in self.events("review_finished")], [SHA1, SHA2])
+        self.assertIn("review_carried", [e["decision"] for e in self.events("decision")])
+        self.assertIn(("npm test", False), self.runner.commands[1:])  # the gate tests the new head
+
+    def test_a_carried_review_keeps_only_the_questions_left_open(self):
+        self.github.prs[(REPO, 1)]["mergeable"] = "CONFLICTING"
+        self.runner.on_push = lambda: self.github.prs[(REPO, 1)].update(headRefOid=SHA2, mergeable="MERGEABLE")
+        self.runner.steps = [report(SHA1, wait=["Keep the old name?", "Ship on Friday?"])]
+        self.store.record("question_answered", task=KEY, project="website", head_sha=SHA1,
+                          question="Keep the old name?", answer="yes")
+        self.cycle()
+        carried = self.events("review_finished")[-1]
+        self.assertEqual((carried["head_sha"], carried["wait_for_user"]), (SHA2, ["Ship on Friday?"]))
+
+    def capped(self):
+        """A PR with REVIEW_CAP reviews of SHA1, the last with a blocker open, and a new head pushed since."""
+        for n in range(1, supervisor.REVIEW_CAP + 1):
+            self.marked(review.comment_for(json.loads(report(SHA1, [BLOCKER] if n == supervisor.REVIEW_CAP else [])),
+                                           n, [BLOCKER] if n == supervisor.REVIEW_CAP else []))
+        self.github.prs[(REPO, 1)]["headRefOid"] = SHA2
+
+    def test_a_pr_at_the_review_cap_waits_for_the_user(self):
+        self.capped()
+        self.cycle()
+        self.assertEqual(self.runner.runs, [])
+        self.assertEqual(self.github.status(1), "Blocked")
+        self.assertIn("review_cap", [e["decision"] for e in self.events("decision")])
+        self.assertIn("«Back to work» buys one more round", self.github.prs[(REPO, 1)]["comments"][-1]["body"])
+
+    def test_back_to_work_buys_one_more_review_past_the_cap(self):
+        self.capped()
+        self.store.record("user_resumed", task=KEY, project="website", to="In review")
+        self.runner.steps = [report(SHA2, earlier=[{"n": 1, "result": "not_fixed", "body": "still"}])]
+        self.cycle()
+        self.assertEqual(len(self.runner.runs), 1)
+        self.assertIn("review round 4", [e["phase"] for e in self.events("phase_changed")])
+        self.assertEqual(self.github.status(1), "Blocked")
+
+    def test_a_fix_round_past_the_cap_waits_for_the_user_too(self):
+        for n in range(1, supervisor.REVIEW_CAP + 1):
+            self.marked(review.comment_for(json.loads(report(SHA1, [BLOCKER])), n, [BLOCKER]))
+        self.cycle()
+        self.assertEqual(self.runner.runs, [])
+        self.assertIn("review_cap", [e["decision"] for e in self.events("decision")])
 
     def test_a_clean_merge_that_pushes_nothing_is_not_tried_again(self):
         self.github.prs[(REPO, 1)]["mergeable"] = "CONFLICTING"
@@ -3968,7 +4212,7 @@ class MergeTest(Base):
         self.marked("Kandu: the fix round changed no code on `aaaaaaaa`.\n\n<!-- kandu-fix aaaaaaaa -->")
         self.github.prs[(REPO, 1)]["mergeable"] = "CONFLICTING"
         self.runner.on_push = lambda: self.github.prs[(REPO, 1)].update(headRefOid=SHA2, mergeable="MERGEABLE")
-        self.runner.steps = [report(SHA1), report(SHA2), self.PASS]
+        self.runner.steps = [report(SHA1), self.PASS]
         self.cycle()
         self.assertEqual(len(self.runner.merged), 1)
         self.assertEqual(self.github.merges, [SHA2])
@@ -4053,7 +4297,7 @@ class MergeTest(Base):
         def resolves_and_rewrites():
             self.github.prs[(REPO, 1)] |= {"headRefOid": SHA2, "mergeable": "MERGEABLE"}
             return '{"status": "pushed", "pr_body": "Now merged with main."}'
-        self.runner.steps = [report(SHA1), resolves_and_rewrites, report(SHA2), self.PASS]
+        self.runner.steps = [report(SHA1), resolves_and_rewrites, report(SHA2, earlier=self.MERGE_FIXED), self.PASS]
         self.cycle()
         self.assertEqual(self.github.merges, [SHA2])
         self.assertIn("pr_body_not_edited", [e["decision"] for e in self.events("decision")])
@@ -4081,7 +4325,7 @@ class MergeTest(Base):
     def test_a_base_that_moved_into_a_conflict_goes_to_an_update_round(self):
         self.base_moves(lambda pr: pr.update(mergeable="CONFLICTING"))
         self.runner.conflicts = ["a.py"]
-        self.runner.steps = [report(SHA1), self.resolves(), report(SHA2), self.PASS]
+        self.runner.steps = [report(SHA1), self.resolves(), report(SHA2, earlier=self.MERGE_FIXED), self.PASS]
         self.cycle()
         self.assertIn("stopped at conflicts in `a.py`", self.runner.runs[1].prompt)
         self.assertEqual(self.github.merges, [SHA2])
@@ -4187,6 +4431,7 @@ class MergeTest(Base):
 
     def merged_twice(self):
         self.sup.merged["website"] = 2
+        self.store.record("check_due", project="website")
         self.sup._check_project = mock.Mock(return_value=["tests fail in o/r"])
 
     def test_a_machine_that_does_not_answer_gets_no_check(self):
@@ -4196,6 +4441,21 @@ class MergeTest(Base):
         self.sup._check_project.assert_not_called()
         self.assertEqual(self.events("project_checked"), [])
         self.assertEqual(self.events("check_skipped")[-1]["project"], "website")
+
+    def test_a_check_the_cycle_has_no_time_for_waits_for_the_next_cycle(self):
+        self.merged_twice()
+        self.sup.deadline = NOW
+        self.clock[0] = NOW + timedelta(seconds=1)
+        self.sup._end_checks()
+        self.sup._check_project.assert_not_called()
+        self.assertEqual(self.events("check_deferred")[-1]["project"], "website")
+        self.sup.merged.clear()  # the next cycle: no merge of its own
+        self.sup.deadline = self.clock[0] + timedelta(minutes=30)
+        self.sup._end_checks()
+        self.sup._check_project.assert_called_once()
+        self.assertEqual(len(self.events("project_checked")), 1)
+        self.sup._end_checks()  # done: no longer due
+        self.sup._check_project.assert_called_once()
 
     def test_a_connection_dropped_during_the_check_is_no_failure(self):
         self.merged_twice()
@@ -5936,8 +6196,74 @@ class DeferCriterionTest(Base):
         self.cycle()
         prompt = self.runner.runs[1].prompt
         listed = prompt.split("## Tasks that wait on this one\n")[1].split("\n## ")[0]
-        self.assertEqual(listed.splitlines()[:3], [f"- {REPO}#2: Task 2", f"- {REPO}#3: Task 3", f"- {REPO}#4: Task 4"])
+        self.assertEqual(listed.splitlines()[:6], [f"- {REPO}#2: Task 2", "  1. Slice 2 works.",
+                                                   f"- {REPO}#3: Task 3", "  1. Slice 3 works.",
+                                                   f"- {REPO}#4: Task 4", "  1. The guide is written."])
+        self.assertEqual(listed.splitlines()[6], "  2. The guide links every form.")
         self.assertNotIn(f"{REPO}#5", listed)
+
+    def reviewed_with_a_deferral(self, on, *after, deferred_ns=(6,)):
+        """#1 is a slice with three tasks after it (#2, #3, #4); its first review judges criterion 6 (or each of
+        `deferred_ns`) `deferred` to `on`. `after` are the runs that follow that review."""
+        self.github.items = [i for i in self.github.items if i.number != 1]
+        del self.github.prs[(REPO, 1)]
+        self.github.add(1, body=chain_body(SIX))
+        self.config.projects[0].auto_merge = True
+        deferred = json.loads(six_report(SHA1))
+        for n in deferred_ns:
+            deferred["criteria"][n - 1] = {"criterion": SIX[n - 1], "result": "deferred", "to": on}
+        self.runner.steps = [self.worker_makes_pr(), json.dumps(deferred), *after]
+        self.cycle()
+        return review.reviews_on(self.github.prs[(REPO, 1)], ACCOUNT)
+
+    def test_the_whole_path_a_review_defers_a_criterion_to_the_task_that_builds_it_and_the_slice_merges(self):
+        reviews = self.reviewed_with_a_deferral(f"{REPO}#4", '{"result": "pass", "summary": "seen"}')
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX[:5])
+        self.assertEqual(sizing.criteria_list(self.body(4)), self.LAST + [self.MOVED])
+        moved = self.events("criterion_moved")
+        self.assertEqual([(e["task"], e["on"], e["criterion"], e["by"]) for e in moved],
+                         [(KEY, f"{REPO}#4", SIX[5], "reviewer")])
+        self.assertEqual([(e["round"], e["blockers"], e["criteria_met"]) for e in self.events("review_finished")],
+                         [(1, 0, True)])  # the move does not send the head back to review
+        self.assertEqual(reviews[-1]["open"], [])
+        comment = self.github.prs[(REPO, 1)]["comments"][-1]["body"]
+        self.assertIn(f"- {SIX[5]}: deferred to {REPO}#4", comment)
+        self.assertEqual(self.github.merges, [SHA1])
+        self.assertEqual(self.github.status(1), "Done")
+        message = notify.message_for(moved[0], True)
+        self.assertEqual((message.kind, message.values),
+                         ("task_done", {"task": KEY, "project": "website", "on": f"{REPO}#4"}))
+
+    def test_one_review_may_defer_two_criteria_and_both_move(self):
+        reviews = self.reviewed_with_a_deferral(f"{REPO}#4", '{"result": "pass", "summary": "seen"}',
+                                                deferred_ns=(5, 6))
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX[:4])
+        self.assertEqual(sorted(sizing.criteria_list(self.body(4))[2:]),
+                         sorted(f"{c} (carried from #1)" for c in SIX[4:]))
+        self.assertEqual(sorted(e["criterion"] for e in self.events("criterion_moved")), sorted(SIX[4:]))
+        self.assertEqual([(e["blockers"], e["criteria_met"]) for e in self.events("review_finished")], [(0, True)])
+        self.assertEqual(reviews[-1]["open"], [])
+        self.assertEqual(self.github.merges, [SHA1])
+
+    def refused(self, on, why):
+        reviews = self.reviewed_with_a_deferral(on, lambda: '{"status": "blocked", "reason": "only #4 writes it"}')
+        self.assertEqual([(e["blockers"], e["criteria_met"]) for e in self.events("review_finished")], [(1, False)])
+        [blocker] = reviews[-1]["open"]
+        self.assertEqual((blocker["criterion"], blocker["blocker"]), (6, True))
+        self.assertIn(f"may not move to {on}: {why}", blocker["body"])
+        self.assertEqual(reviews[-1]["criteria"][5], {"criterion": SIX[5], "result": "not_met"})
+        self.assertEqual(sizing.criteria_list(self.body(1)), SIX)
+        self.assertEqual(self.events("criterion_move_started"), [])
+        self.assertEqual(self.github.merges, [])
+
+    def test_a_deferral_to_a_task_that_does_not_wait_on_this_one_is_a_blocker(self):
+        self.refused(f"{REPO}#5", f"{REPO}#5 does not wait on {KEY}")
+        self.assertEqual(sizing.criteria_list(self.body(5)), ["Unrelated."])
+
+    def test_a_deferral_to_a_closed_task_is_a_blocker(self):
+        self.github.open_issues.discard((REPO, 4))
+        self.refused(f"{REPO}#4", f"{REPO}#4 is closed")
+        self.assertEqual(sizing.criteria_list(self.body(4)), self.LAST)
 
     def test_the_whole_path_a_review_question_answered_with_a_move_through_the_command_merges(self):
         """#1 is slice one of three (#1, #2, #3), and #4 comes after the last slice. The review stops #1 on criterion 6

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import jobcheck, sessions
 from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
-from . import text as language_files
+from . import intake, text as language_files
 from .didban import REPO_DIR
 from .flights import DIDBAN, WAIT_SECONDS, ZANBOURDAR, Flights, KandubanError, api_url, kanduban_key
 from .runner import DEFAULT_LOGS_DIR, Runner, repo_path
@@ -38,6 +38,7 @@ INTERIM = ("This is an interim report: Kandu's job check did not run on it. The 
 CHECKING = "a separate agent checks the report against the job now: the report reaches Didban with its verdict"
 MAX_CHARS = 8000
 POLL_SECONDS = 2
+SETTLE_SECONDS = 5  # A session whose claude does not start ends within this, its tmux with it.
 
 
 class HandoffError(Exception):
@@ -81,6 +82,7 @@ def hand_job(flights, text, language, project=None, sleep=time.sleep, clock=time
     """Delivers a job into Zanbourdar's session, or into `project`'s Kanduban, opening one first if none is open.
 
     Returns what it did."""
+    intake.refuse_in_review_run("hand over a job")
     message = job_message(text, language)
     job = _text(text, "job")
     key, name, open_it = _target(flights, language, project, message)
@@ -106,6 +108,10 @@ def _deliver_job(flights, key, name, open_it, message, sleep, clock):
             opened = flights.store.flight(key)
             if opened is None or opened["error"]:
                 raise HandoffError(f"{name} did not start: {(opened or {}).get('error') or 'no record'}")
+            sleep(SETTLE_SECONDS)  # tmux is up at once even when claude is not found or fails: it ends soon after.
+            if not flights.alive(key):
+                raise HandoffError(f"{name} ended as soon as it was opened: the job was not taken. "
+                                   "Its machine may not find claude on the PATH Kandu gives it")
             return f"{name} was not open: it was opened, with the job as its first message"
         if flights.ready(key):
             if not flights.type_into(key, message):
@@ -228,6 +234,8 @@ def main():
     parser.add_argument("--language", default="en", choices=tuple(language_files.languages()), help="the session's language if it is opened")
     parser.add_argument("--local", default=DEFAULT_LOCAL_DIR, help="config directory (default: local/)")
     args = parser.parse_args()
+    if args.command == "job":
+        intake.hold_in_review_run("hand over a job", "handoff")
     store = StateStore()
     if args.command == "take":
         for line in take_reports(store):

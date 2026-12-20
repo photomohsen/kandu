@@ -39,6 +39,7 @@ EVENT_FIELDS = {
     "review_finished": TASK_FIELDS + ("run_id", "round", "head_sha", "findings", "blockers", "door", "criteria_met",
                                       "wait_for_user", "user_brief"),
     "notes_sized": TASK_FIELDS + ("run_id", "head_sha", "notes"),
+    "base_resolved": TASK_FIELDS + ("head_sha", "from_sha", "files"),  # an update round resolved a merge of the base
     "debt_reported": TASK_FIELDS + ("finding", "title", "body", "size", "reason"),
     "debt_parked": TASK_FIELDS + ("finding", "url", "note"),
     "user_approved": TASK_FIELDS + ("head_sha",),
@@ -55,7 +56,7 @@ EVENT_FIELDS = {
     "blocker_dropped": TASK_FIELDS + ("blocker",),
     "blocker_kept": TASK_FIELDS + ("blocker",),  # the user said no: that blocker of that task is asked about no more
     "blocker_loop_found": TASK_FIELDS + ("blocker", "loop"),  # tasks that wait for each other; the offer: task's blocker
-    "criterion_move_started": TASK_FIELDS + ("on", "n", "criterion", "by"),  # by: "queen" or "user"
+    "criterion_move_started": TASK_FIELDS + ("on", "n", "criterion", "by"),  # by: "queen", "reviewer" or "user"
     "criterion_moved": TASK_FIELDS + ("on", "criterion", "by"),
     "split_declined": TASK_FIELDS,
     "task_held": TASK_FIELDS + ("areas", "reason"),
@@ -67,12 +68,22 @@ EVENT_FIELDS = {
     "task_ordered": TASK_FIELDS + ("order",),  # the task was created for this order: a request, by its id
     "tool_called": ("tool", "caller", "target"),  # a write tool of the kandu command changed something, by a caller
     "mcp_called": ("tool", "caller", "outcome"),  # a caller called a tool through `kandu mcp`: ok or refused
+    "order_review_started": ("order", "caller", "run_id"),  # a reviewed order's own run started
+    "order_review_ended": ("order", "run_id", "stage", "reason"),  # it set its stage, or Kandu set error, and why
+    "order_replied": ("order", "caller"),  # its caller answered its questions, and its run goes on
+    "order_approved": ("order", "caller", "fingerprint"),  # its caller said yes to this version of its final text
+    "order_done": ("order", "caller", "issues"),  # every issue of its final text exists, and the order closed
+    "order_left_waiting": ("order", "caller", "stage", "since"),  # waited for its caller over 7 days; told once
+    "order_withdrawn": ("order", "caller", "stage"),  # its caller took it back before its yes, from this stage
+    "order_needs_owner": ("order", "caller", "reason"),  # its stage is an error only the owner can fix, and why
     "spec_closed": TASK_FIELDS,
     "deployed": TASK_FIELDS + ("run_id",),
     "task_finished": TASK_FIELDS + ("outcome",),
     "card_stuck": TASK_FIELDS + ("reason",),  # a card the loop cannot drive: the user hears once
     "project_checked": ("project", "passed", "detail"),
     "check_skipped": ("project", "machine"),  # the machine did not answer, so the end check did not run
+    "check_due": ("project",),  # enough merges for an end check; it stays due until a `project_checked`
+    "check_deferred": ("project",),  # the cycle's time ran out before a due end check; the next cycle runs it
     "project_inspected": ("project", "run_id", "passed", "findings", "judged"),
     "inspect_changed": ("project", "enabled", "at"),
     "project_paused": ("project",),
@@ -155,7 +166,7 @@ EVENT_FIELDS = {
     "machine_removed": ("machine",),
     "upstream_checked": ("remote", "branch", "behind", "ahead"),
     "upstream_check_failed": ("remote", "branch", "reason"),
-    "release_read": ("repo", "tag", "url"),
+    "release_read": ("repo", "tag", "url", "fixes"),  # fixes: the tags read whose release fixes a bug
     "release_read_failed": ("repo", "reason"),
     "upstream_task_created": TASK_FIELDS + ("url", "behind"),
     "upgrade_read": ("version",),  # the user marked the upgrade notice as read, up to this version
@@ -174,7 +185,7 @@ def is_project_setting(setting, value):
     return any(value == allowed and type(value) is type(allowed) for allowed in PROJECT_SETTINGS.get(setting, ()))
 
 
-NO_TASK_ROLES = ("supervisor", "queen", "bazras", "job_check")
+NO_TASK_ROLES = ("supervisor", "queen", "bazras", "job_check", "order_review")
 # The usage view counts their runs as Kandu itself: sizing (the splitter's) names a task but is not its work.
 KANDU_ROLES = ("supervisor", "queen", "bazras", "job_check", "splitter")
 TOKEN_KINDS = ("input", "output", "cache_read", "cache_creation")
@@ -199,6 +210,67 @@ def usage_from_result(result):
         "duration_ms": result.get("duration_ms", 0),
         "is_error": bool(result.get("is_error", False)),
     }
+
+
+OUTPUT_CHARS_PER_TOKEN = 1.4  # visible output characters per output token, thinking included; measured on Kandu's own runs
+
+
+class StreamUsage:
+    """A run's tokens from its `stream-json` lines, for a run that ends with no `result` event: one killed at the
+    cycle's deadline or by a stop. Without this a killed run's tokens would count as none.
+
+    Each assistant message carries its usage, and a message spread over several lines is counted once. Its input
+    and cache counts are exact. Its `output_tokens` is not: Claude Code writes the count from the message's start,
+    a handful of tokens, and never the final one. So the output is estimated from the text, tool input and thinking
+    the run wrote, at `OUTPUT_CHARS_PER_TOKEN`, and the larger of the two counts. Thinking is mostly not written out,
+    and the ratio takes it in. Checked on 187 runs that did end with a `result`: 9 in 10 estimates fell between 0.64
+    and 1.4 times the real count, and all of them together came 9% over it."""
+
+    def __init__(self):
+        self._messages = {}
+        self._chars = {}
+
+    def add(self, line):
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, TypeError):
+            return
+        if not isinstance(event, dict) or event.get("type") != "assistant":
+            return
+        message = event.get("message") or {}
+        usage = message.get("usage")
+        if not isinstance(usage, dict):
+            return
+        key = message.get("id") or f"line-{len(self._messages)}"
+        self._messages[key] = (message.get("model") or "unknown", usage)
+        self._chars[key] = self._chars.get(key, 0) + _written(message.get("content"))
+
+    def models(self):
+        models = {}
+        for key, (model, usage) in self._messages.items():
+            tokens = models.setdefault(model, {kind: 0 for kind in TOKEN_KINDS})
+            tokens["input"] += usage.get("input_tokens", 0)
+            tokens["output"] += max(usage.get("output_tokens", 0), round(self._chars[key] / OUTPUT_CHARS_PER_TOKEN))
+            tokens["cache_read"] += usage.get("cache_read_input_tokens", 0)
+            tokens["cache_creation"] += usage.get("cache_creation_input_tokens", 0)
+        return models
+
+
+def _written(content):
+    """The characters an assistant line wrote: its text, its thinking and its tool calls' input."""
+    if not isinstance(content, list):
+        return 0
+    chars = 0
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text":
+            chars += len(block.get("text") or "")
+        elif block.get("type") == "thinking":
+            chars += len(block.get("thinking") or "")
+        elif block.get("type") == "tool_use":
+            chars += len(json.dumps(block.get("input"), ensure_ascii=False))
+    return chars
 
 
 def _empty_tokens():

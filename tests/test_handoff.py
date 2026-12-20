@@ -187,6 +187,13 @@ class HandoffTest(unittest.TestCase):
         with self.assertRaisesRegex(handoff.HandoffError, "Zanbourdar did not start: no bus"):
             self.hand()
 
+    def test_a_zanbourdar_that_ends_as_soon_as_it_is_opened_is_reported_not_said_to_be_opened(self):
+        def sleep(seconds):  # claude was not found: the shell ends, and tmux with it.
+            self.time[0] += seconds
+            self.host.running.discard(ZANBOURDAR)
+        with self.assertRaisesRegex(handoff.HandoffError, "Zanbourdar ended as soon as it was opened"):
+            handoff.hand_job(self.flights, JOB, "en", sleep=sleep, clock=lambda: self.time[0])
+
     def test_a_job_tmux_does_not_take_is_reported(self):
         self.open_session(ZANBOURDAR, lambda: self.flights.open_zanbourdar("en"))
         real = self.host.__call__

@@ -38,7 +38,7 @@ Each call is in Kandu's event log as `mcp_called`, with the caller's name, the t
 
 ## The tools
 
-Each tool is the same as its command, `bin/kandu TOOL … --json` on the brain. Run `bin/kandu TOOL --help` for its arguments. Answers are short: ids, states, one line, links. They never hold a whole page, a token, a secret or a value of the install's private config: each one found is written `<REDACTED>`.
+Each tool is the same as its command, `bin/kandu TOOL … --json` on the brain. Run `bin/kandu TOOL --help` for its arguments. Answers are short: ids, states, one line, links. They never hold a whole page, a token, a secret or a value of the install's private config: each one found is written `<REDACTED>`. An id given back as written, such as `<REDACTED>/site#3` where a repo's owner is a private value, is a good input to every tool, as long as it stands for one registered repo.
 
 ### Reading
 
@@ -51,8 +51,8 @@ Each tool is the same as its command, `bin/kandu TOOL … --json` on the brain. 
 | `health` | `kandu health` | the timers, the dashboard, whether Kandu is stopped, and the week's usage |
 | `brief` | `kandu brief P` | a project's brief, one item a line, and Bazras's reports not read yet |
 | `requests` | `kandu requests` | requests not yet tasks |
-| `splits` | `kandu splits` | split proposals that wait for the user |
-| `held` | `kandu held` | tasks held for a forbidden area |
+| `splits` | `kandu splits` | split proposals that wait for the user: each one's card is open in Needs split |
+| `held` | `kandu held` | tasks held for a forbidden area, while their card is open |
 | `debt` | `kandu debt` | tasks parked in Technical debt |
 | `questions` | `kandu questions` | open questions reviews left for the user |
 | `order` | `kandu order ID` | one order: its tasks with their column, status and why each is blocked, and its counts |
@@ -118,6 +118,41 @@ One `criterion` must say that the whole path is walked once with real input. The
 ## Following an order
 
 An order is a request kept with its tasks. `order_add` gives its id; give it as `order` to each `create_task` made for it, and `order_close` it once its tasks exist. `order ID` then follows it: each task's column and state (done, in progress, blocked, or waiting for a decision), why a blocked one is blocked, and which decisions it waits for, with the counts of each. `orders` gives every open order with its counts. `decisions` lists every point that waits for the user, each with its options and the tool that answers it. `changes`, called again with the cursor it gave, gives only what happened since.
+
+## Orders under review
+
+With `mcp.order_review` on in the install (off by default), an order you place is kept with your caller's name and a stage. `order_add` then answers at once with the order's id, which starts with your caller's name, the stage `reviewing` and `check_after_seconds` (300). Poll it with `order_status`:
+
+| Tool | Command | What it does |
+|---|---|---|
+| `order_status` | `kandu order_status ID` | the order's one stage, for the caller that placed it alone; another caller is refused as for an order that does not exist |
+| `order_reply` | `kandu order_reply --key K ID` | answers the order's questions, your answers in `stdin`, each with its question's id; taken only while the order is in stage `question` |
+| `order_approve` | `kandu order_approve --key K --fingerprint F ID` | your yes to the order's final text, by its fingerprint: its spec and tasks are created, and the order is `done` |
+| `order_withdraw` | `kandu order_withdraw --key K ID` | takes your order back before your yes: its review run stops, its stage is `withdrawn`, the order is kept and nothing is created; after your yes, or in stage `done`, it is refused |
+
+`order_status` answers with exactly one stage:
+- `reviewing`, with `check_after_seconds`: call again after that long.
+- `question`, with `questions`: a list of `{id, text}`, each with its own id.
+- `error`, with `line`, one line on what went wrong, and `fixed_by`: `call` when a call of yours can fix it, `owner` when it needs the install's owner.
+- `final`, with the whole text it would create and its `fingerprint`: `project`, `spec` (`{title, body}`, or null) and `tasks`, each with `title`, `body`, `criteria`, `priority`, `kind`, `size`, `deadline`, `by_hand`, `tokens`, `breaking`, `repo` and `blocked_by`, where `@N` is this order's own task at place N.
+- `done`, with `issues`: each created issue's `id`, `title` and `url`, the spec first.
+- `withdrawn`: you took the order back with `order_withdraw`; nothing was created.
+
+Each new order starts its own review run on the brain at once, which reads and checks it and sets its stage. A run that sets none, or runs past 20 minutes, leaves the order in `error`, and so does an order placed while the owner has Kandu stopped; each of these needs the owner (`fixed_by` `owner`). The run can create no task: a task comes only from your yes.
+
+Answer an order in stage `question` with `order_reply`. Its review run goes on from where it stopped, with your answers marked as yours, and the order goes back to `reviewing`; the answer gives `check_after_seconds`, the median time a reply took to be reviewed in past orders, never under 60, or 300 before any. A reply in another stage is refused and names the stage; one for another caller's order is refused as for an order that does not exist. Sent again with the same `key`, a reply reaches the run once and gives back the same answer. The resumed run is held to the same rules as the first: 20 minutes, a stage it must report, and Kandu's hard stop.
+
+Say yes to a final text with `order_approve` and the fingerprint `order_status` gave. Kandu creates the spec, then each task in order, each through the same checks as `create_task`, with each `@N` written as that task's issue; a fingerprint that is not the current one's is refused and names the current one, and the run checked every part before it showed you the text. Each issue is kept on the order as soon as it exists, so after a failure the same call, sent again, finishes the rest and makes no issue twice. Once all exist the order is `done` and closes. Your yes is final: no other yes is asked, and the weekly usage limit does not stop it. While two orders of one project are under review, each run sees the other's final text as open tasks to compare with.
+
+While the switch is on, `orders` gives you your own open orders alone, oldest first, each with its `stage`, `placed_at` and `age_seconds` since it was placed; another caller's are never among them, and a `done` or `withdrawn` order is not open. So a new session finds an order it left waiting.
+
+Only the order's own run on the brain sets its stage, with `kandu order_stage --key K ID` and the stage as JSON on stdin, and writes its map; Kandu refuses a stage in any other shape and a write from anyone else. `order_stage` is never served over MCP, and with the switch off `order_status`, `order_reply`, `order_approve` and `order_withdraw` are not served either, so the tools are as they were.
+
+### Paths closed while orders are reviewed
+
+While `mcp.order_review` is on, the review is the only way an order becomes tasks. `create_task`, `handoff`, `promote_debt`, `split_change`, `order_map` and `order_close` are not in `tools/list`, and a call to one is refused with `isError: true`, naming `order_add`, `order_status`, `order_reply`, `order_approve` and `order_withdraw` instead. `decisions` names none of them as an option: a split offers `split_approve` and `split_decline` alone. The yes tools stay, `split_approve`, `split_decline`, `approve_merge` and the rest, as do `answer`, `raise_priority` and `brief_add`. The `kandu` command on the brain keeps every tool. With the switch off, every tool is served as before.
+
+**Breaking for callers:** a caller that turns `mcp.order_review` on can no longer create a task, hand over a job, promote a parked task, change a split's slices, or write and close an order's map over MCP. It places an order and says yes to its final text.
 
 ## What is never offered
 

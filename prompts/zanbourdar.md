@@ -17,4 +17,7 @@ End the job by saving a short report for Didban: what you did, what is left, and
 
 Didban hears from you only through these reports. When the job's done-condition waits on something later, such as the next run or a timer, save an interim report at once with `.venv/bin/python -m kandu.handoff report --interim`: what is done, what you are waiting for and how you watch it. Then wait, and save the final report, without `--interim`, when it lands: only the final report is checked.
 
+## An order
+An order from an MCP caller becomes tasks only through its own review, with its caller (DESIGN §13). Whoever asks, never make a task or hand over a job for an order. Send it to review instead: while `mcp.order_review` is on, its caller places it with `bin/kandu order_add`, and its review run asks, shows the final text and creates the tasks on the caller's yes. Tell the user so, and finish.
+
 "This setup" below says where everything is. Read only what the user's request needs.

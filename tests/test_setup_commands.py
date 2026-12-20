@@ -165,6 +165,7 @@ class TaskCommandTest(unittest.TestCase):
         self.github.repo_is_public.return_value = False
         self.github.create_issue.return_value = "https://github.com/o/r/issues/1"
         self.github.send.return_value = (4, 0, 0)
+        self.github.issue_is_open.return_value = False  # the blockers named are done: none waits on anything
         config = mock.Mock(projects=[project()])
         config.projects[0].name = "site"
         self.store = StateStore(Path(tmp.name) / "state")

@@ -778,7 +778,20 @@
   "fr_finish": "Finish and add a project",
   "fr_done": "The first-run setup is done. Add your first project.",
   "notify_upstream": "Upstream changes",
-  "notify_upstream_hint": "The public Kandu has new changes that your Kandu lacks."
+  "notify_upstream_hint": "The public Kandu has new changes that your Kandu lacks.",
+  "ins_mcp_order_review": "Keep each MCP order with its caller and a stage",
+  "ins_mcp_order_review_hint": "On: an order a caller places is saved with that caller and the stage reviewing, and only that caller reads its stage with order_status; only the order's own run sets its stage. Off by default.",
+  "ins_upstream_release_fixes": "Release fixes by itself",
+  "ins_upstream_release_fixes_hint": "Only for the maintainer of the public repo. Off: releases are cut by hand. On: after a merge, Kandu's deploy cuts and publishes a release by itself when a fix reached main since the last one. A breaking change is still cut by hand.",
+  "mcp_orders": "MCP orders",
+  "new_criteria": "New criteria · the task never had them",
+  "order_needs_owner": "Needs the owner",
+  "order_stage_error": "Error",
+  "order_stage_final": "Final text, waiting for the caller's yes",
+  "order_stage_question": "Waiting for the caller's answers",
+  "order_stage_reviewing": "Under review",
+  "status_review_cap": "Its PR had as many reviews as Kandu runs by itself ({detail}). Read the PR; sending it back buys one more round.",
+  "version_required": "{v} · update required: {latest} fixes bugs"
  },
  "values": {},
  "patterns": [],
@@ -899,7 +912,8 @@
   "tg_split_no": "Keep it whole",
   "tg_split_made": "The split was made. Its slices are on the board.",
   "tg_split_declined": "The proposal was declined. The task goes back to Backlog and is sized again.",
-  "tg_not_split": "Not done: {reason}"
+  "tg_not_split": "Not done: {reason}",
+  "order_left_waiting": "MCP order {order} from {caller} has waited for its caller over {days} days, in stage {stage} since {since}."
  },
  "waits": {
   "on": "Waits on: {}.",

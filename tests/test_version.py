@@ -24,7 +24,7 @@ class Installed(Base):
         super().setUp()
         (self.install / "VERSION").write_text("1.0.0\n", encoding="utf-8")
         git(self.install, "remote", "set-url", "upstream", PUBLIC)
-        self.github.latest_release.return_value = {"tag": "v1.0.0", "url": "https://github.com/example-org/kandu/releases/tag/v1.0.0"}
+        self.github.releases.return_value = [{"tag": "v1.0.0", "url": "https://github.com/example-org/kandu/releases/tag/v1.0.0"} | {"body": ""}]
         self.turn_on()
 
     def badge(self):
@@ -39,14 +39,14 @@ class UpToDateTest(Installed):
         self.tick()
         shown = self.badge()
         self.assertEqual((shown["installed"], shown["latest"], shown["up_to_date"]), ("1.0.0", "v1.0.0", True))
-        self.github.latest_release.assert_called_once_with("example-org/kandu")
+        self.github.releases.assert_called_once_with("example-org/kandu")
 
     def test_the_page_reads_the_release_from_kandu_never_from_github(self):
         self.tick()
-        self.github.latest_release.reset_mock()
+        self.github.releases.reset_mock()
         for _ in range(3):
             self.badge()
-        self.github.latest_release.assert_not_called()
+        self.github.releases.assert_not_called()
 
     def test_a_page_read_runs_no_git(self):
         self.tick()
@@ -58,7 +58,7 @@ class UpToDateTest(Installed):
 
 class BehindTest(Installed):
     def test_the_badge_names_the_newer_version_and_links_its_changes(self):
-        self.github.latest_release.return_value = {"tag": "v1.2.0", "url": RELEASE}
+        self.github.releases.return_value = [{"tag": "v1.2.0", "url": RELEASE} | {"body": ""}]
         self.tick()
         shown = self.badge()
         self.assertEqual((shown["installed"], shown["latest"], shown["up_to_date"], shown["url"]),
@@ -70,7 +70,7 @@ class BehindTest(Installed):
         self.assertFalse(version.is_newer("1.0.0", "1.0.0"))
 
     def test_nothing_updates_the_install(self):
-        self.github.latest_release.return_value = {"tag": "v1.2.0", "url": RELEASE}
+        self.github.releases.return_value = [{"tag": "v1.2.0", "url": RELEASE} | {"body": ""}]
         head = git(self.install, "rev-parse", "HEAD")
         self.tick()
         self.badge()
@@ -85,7 +85,7 @@ class NoUpstreamTest(Installed):
         (self.local / "kandu.yaml").write_text(text, encoding="utf-8")
         self.make_api()
         self.tick()
-        self.github.latest_release.assert_not_called()
+        self.github.releases.assert_not_called()
         shown = self.badge()
         self.assertEqual((shown["installed"], shown["upstream"], shown["latest"], shown["up_to_date"], shown["tried_at"]),
                          ("1.0.0", None, None, None, None))
@@ -93,7 +93,7 @@ class NoUpstreamTest(Installed):
     def test_a_remote_that_is_not_on_github_is_no_upstream(self):
         git(self.install, "remote", "set-url", "upstream", "https://git.example.com/kandu.git")
         self.tick()
-        self.github.latest_release.assert_not_called()
+        self.github.releases.assert_not_called()
         self.assertIsNone(self.badge()["latest"])
 
     def test_the_github_remotes_name_its_repo(self):
@@ -105,7 +105,7 @@ class NoUpstreamTest(Installed):
 
 class FailedReadTest(Installed):
     def test_a_failed_read_shows_only_the_installs_version_and_when_it_last_tried(self):
-        self.github.latest_release.side_effect = GitHubError("gh api repos/example-org/kandu/releases/latest: HTTP 404")
+        self.github.releases.side_effect = GitHubError("gh api repos/example-org/kandu/releases/latest: HTTP 404")
         self.tick()
         shown = self.badge()
         self.assertEqual((shown["installed"], shown["latest"], shown["up_to_date"], shown["failed"]), ("1.0.0", None, None, True))
@@ -113,7 +113,7 @@ class FailedReadTest(Installed):
 
     def test_a_good_read_before_a_failed_one_is_not_shown_as_the_latest(self):
         self.tick()
-        self.github.latest_release.side_effect = GitHubError("gh api: network down")
+        self.github.releases.side_effect = GitHubError("gh api: network down")
         self.tick(NOW + timedelta(days=1))
         self.assertIsNone(self.badge()["latest"])
 
@@ -123,30 +123,70 @@ class OnceADayTest(Installed):
         self.tick()
         self.tick(NOW + timedelta(hours=1))
         self.tick(NOW + timedelta(hours=23, minutes=59))
-        self.assertEqual(self.github.latest_release.call_count, 1)
+        self.assertEqual(self.github.releases.call_count, 1)
         self.tick(NOW + timedelta(hours=24, minutes=1))
-        self.assertEqual(self.github.latest_release.call_count, 2)
+        self.assertEqual(self.github.releases.call_count, 2)
 
     def test_a_failed_read_waits_a_day_too(self):
-        self.github.latest_release.side_effect = GitHubError("gh api: network down")
+        self.github.releases.side_effect = GitHubError("gh api: network down")
         self.tick()
         self.tick(NOW + timedelta(hours=5))
-        self.assertEqual(self.github.latest_release.call_count, 1)
+        self.assertEqual(self.github.releases.call_count, 1)
 
     def test_the_kept_read_outlives_a_restart(self):
         self.tick()
         self.make_api()
         self.tick(NOW + timedelta(hours=2))
-        self.assertEqual(self.github.latest_release.call_count, 1)
+        self.assertEqual(self.github.releases.call_count, 1)
         self.assertEqual(self.badge()["latest"], "v1.0.0")
 
 
 class GitHubCallTest(unittest.TestCase):
-    def test_it_asks_for_the_newest_release_and_keeps_its_tag_and_page(self):
+    def test_it_reads_the_published_releases_with_their_text(self):
         calls = []
-        gh = GitHub(run=lambda args: calls.append(args) or json.dumps({"tag_name": "v1.2.0", "html_url": RELEASE, "body": "x"}))
-        self.assertEqual(gh.latest_release("example-org/kandu"), {"tag": "v1.2.0", "url": RELEASE})
-        self.assertEqual(calls, [["api", "repos/example-org/kandu/releases/latest"]])
+        listed = [{"tag_name": "v1.3.0", "html_url": "u3", "body": "b", "draft": True},
+                  {"tag_name": "v1.2.0", "html_url": RELEASE, "body": None},
+                  {"tag_name": "v1.2.0-rc1", "html_url": "u", "body": "", "prerelease": True}]
+        gh = GitHub(run=lambda args: calls.append(args) or json.dumps(listed))
+        self.assertEqual(gh.releases("example-org/kandu"), [{"tag": "v1.2.0", "url": RELEASE, "body": ""}])
+        self.assertEqual(calls, [["api", "repos/example-org/kandu/releases?per_page=30"]])
+
+
+def release(tag, fixes=False):
+    body = f"## {tag[1:]} - 2026-12-01\n\n" + ("### Fixes\n- A fix (#3)\n" if fixes else "### Features\n- A switch (#4)\n")
+    return {"tag": tag, "url": f"https://github.com/example-org/kandu/releases/tag/{tag}", "body": body}
+
+
+class RequiredTest(Installed):
+    """A newer release that fixes a bug makes the update required; features alone only offer it."""
+
+    def test_a_newer_release_with_fixes_makes_the_update_required(self):
+        self.github.releases.return_value = [release("v1.2.0"), release("v1.1.0", fixes=True), release("v1.0.0", fixes=True)]
+        self.tick()
+        shown = self.badge()
+        self.assertEqual((shown["latest"], shown["up_to_date"], shown["required"], shown["fixed_in"]),
+                         ("v1.2.0", False, True, ["v1.1.0"]))
+
+    def test_features_alone_offer_the_update_without_requiring_it(self):
+        self.github.releases.return_value = [release("v1.2.0"), release("v1.0.0", fixes=True)]
+        self.tick()
+        shown = self.badge()
+        self.assertEqual((shown["up_to_date"], shown["required"], shown["fixed_in"]), (False, False, []))
+
+    def test_an_install_on_the_newest_needs_nothing(self):
+        self.github.releases.return_value = [release("v1.0.0", fixes=True)]
+        self.tick()
+        self.assertEqual((self.badge()["up_to_date"], self.badge()["required"]), (True, False))
+
+    def test_the_newest_counts_by_its_number_not_its_place_in_the_list(self):
+        self.github.releases.return_value = [release("v1.1.0", fixes=True), release("v1.10.0")]
+        self.tick()
+        self.assertEqual(self.badge()["latest"], "v1.10.0")
+
+    def test_a_repo_with_no_release_is_a_failed_read(self):
+        self.github.releases.return_value = []
+        self.tick()
+        self.assertEqual((self.badge()["latest"], self.badge()["failed"], self.badge()["required"]), (None, True, False))
 
 
 class RepoTest(unittest.TestCase):
@@ -169,7 +209,7 @@ class PageTest(unittest.TestCase):
     def test_every_look_has_the_badges_words_in_both_languages(self):
         for look, path in PAGES.items():
             text = words()
-            for key in ("version_latest", "version_newer", "version_unknown", "version_never_tried", "version_tried"):
+            for key in ("version_latest", "version_newer", "version_required", "version_unknown", "version_never_tried", "version_tried"):
                 self.assertIn(key, text["en"], f"{look}: {key}")
                 self.assertIn(key, text["fa"], f"{look}: {key}")
 

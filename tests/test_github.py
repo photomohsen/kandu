@@ -110,6 +110,17 @@ class GitHubTest(unittest.TestCase):
         self.assertEqual((items[0].body, items[0].size, items[0].deadline), ("b", "Small", "2026-01-02"))
         self.assertEqual(gh.calls[1][-2:], ["-f", "after=c"])
 
+    def test_a_probe_marks_many_repos_in_one_request_and_names_them_as_data(self):
+        node = {"defaultBranchRef": {"name": "main"}, "issues": {"nodes": []}, "closed": {"nodes": []},
+                "open": {"totalCount": 0, "nodes": []}}
+        gh = FakeGh({"data": {"r0": node, "r1": node | {"defaultBranchRef": {"name": "dev"}}}})
+        marks = GitHub(gh).probe_repos(["o/a", 'o/b"x'])
+        self.assertEqual(len(gh.calls), 1)
+        self.assertIn('owner: "o", name: "b\\"x"', gh.calls[0][-1])  # a name is a JSON string, never query text
+        self.assertNotEqual(marks["o/a"], marks['o/b"x'])
+        with self.assertRaises(GitHubError):
+            GitHub(FakeGh({"data": {"r0": None}})).probe_repos(["o/a"])
+
     def test_set_status(self):
         gh = FakeGh()
         GitHub(gh).set_status(BOARD, "https://x/1", "In progress")

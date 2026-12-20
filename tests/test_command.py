@@ -348,7 +348,7 @@ class OrderTest(Base):
         self.waits_for_yes(1)
         self.event("review_finished", task=2, run_id="r-2", round=1, head_sha="def", findings=0, blockers=0,
                    door="two-way", criteria_met=True, wait_for_user=["Which font?"], user_brief=None)
-        self.store.write_split(f"{REPO}#2", {"title": "Fix the footer", "slices": [{"title": "a"}, {"title": "b"}]})
+        self.store.write_split(f"{REPO}#7", {"title": "Rework the shop", "slices": [{"title": "a"}, {"title": "b"}]})
         self.event("task_sized", task=3, run_id="r-3", size="Small", files=1, door="two-way", criteria=2, slices=[])
         self.event("task_held", task=3, areas=["migrations/"], reason="it adds a table")
         self.event("blocker_drop_asked", task=8, blocker=f"{REPO}#2", reason="it is not needed")
@@ -363,7 +363,7 @@ class OrderTest(Base):
         self.assertEqual(tools, {
             question["id"]: ["answer", "defer_criterion"],
             f"merge:{REPO}#1": ["approve_merge"],
-            f"split:{REPO}#2": ["split_approve", "split_change", "split_decline"],
+            f"split:{REPO}#7": ["split_approve", "split_change", "split_decline"],
             f"held:{REPO}#3": ["release_held"],
             f"stopped:{REPO}#5": ["send_back"],
             f"stopped:{REPO}#6": ["send_back"],
@@ -391,6 +391,27 @@ class OrderTest(Base):
                    door="two-way", criteria_met=True, wait_for_user=["Which colour?"], user_brief=None)
         self.event("task_finished", task=8, outcome="issue_closed")
         self.assertEqual(kinds(), ["stopped", "stopped"])
+
+    def test_a_split_or_hold_whose_task_closed_or_left_the_board_waits_for_nobody(self):
+        slices = [{"title": "a"}, {"title": "b"}]
+        for number, title in ((7, "Rework the shop"), (2, "Fix the footer"), (4, "Add a logo"), (9, "Gone")):
+            self.store.write_split(f"{REPO}#{number}", {"task": f"{REPO}#{number}", "title": title, "slices": slices})
+        for number in (2, 4, 9):
+            self.event("task_sized", task=number, run_id=f"r-{number}", size="Small", files=1, door="two-way",
+                       criteria=2, slices=[])
+            self.event("task_held", task=number, areas=["migrations/"], reason="it adds a table")
+        # 7 waits in Needs split; 2 is in Backlog, 4 is closed and 9 left the board: none of these can be answered.
+        self.assertEqual([i["id"] for i in self.json("splits")["items"]], [f"{REPO}#7"])
+        self.assertEqual([i["id"] for i in self.json("held")["items"]], [f"{REPO}#2"])
+        self.assertEqual(sorted(d["id"] for d in self.json("decisions")["decisions"] if d["kind"] in ("split", "held")),
+                         [f"held:{REPO}#2", f"split:{REPO}#7"])
+
+    def test_a_split_on_a_board_the_copy_lacks_is_kept(self):
+        slices = [{"title": "a"}, {"title": "b"}]
+        self.store.write_split(f"{REPO}#9", {"task": f"{REPO}#9", "title": "Gone", "slices": slices})
+        from kandu.github import GitHubError
+        with mock.patch("kandu.mirror.Mirror.board_items", side_effect=GitHubError("no copy")):
+            self.assertEqual([i["id"] for i in self.json("splits")["items"]], [f"{REPO}#9"])
 
     def test_the_tools_read_no_github_and_print_text(self):
         self.ordered(4, 5, 9)  # 9 is not in the copy
@@ -436,6 +457,28 @@ class PrivateTest(Base):
             self.assertNotIn(value, everything)
         self.assertIn(command.REDACTED, everything)  # the leaky texts were there, and were hidden
 
+
+
+class RedactedIdTest(Base):
+    """An owner that is also a private value is written `<REDACTED>`: the id Kandu gave is still a good input."""
+
+    def setUp(self):
+        super().setUp()
+        settings = self.local / "kandu.yaml"
+        owner = REPO.partition("/")[0]
+        settings.write_text(settings.read_text(encoding="utf-8").replace(f"{USER}@{HOST}", f"{owner}@{HOST}"),
+                            encoding="utf-8")
+
+    def test_a_task_id_kandu_gave_reaches_its_task(self):
+        given = self.json("tasks", "--project", PROJECT)["tasks"][0]["id"]
+        self.assertEqual(given, f"{command.REDACTED}/website#1")
+        task = self.json("task", given)
+        self.assertEqual((task["id"], task["title"]), (given, "Add a login page"))
+
+    def test_a_longer_repo_name_is_not_taken_for_a_shorter_one(self):
+        code, _, err = self.run_tool("task", f"{command.REDACTED}/website-old#1", "--json")
+        self.assertEqual(code, 1)
+        self.assertIn("is not a task of a registered project", err)
 
 if __name__ == "__main__":
     unittest.main()

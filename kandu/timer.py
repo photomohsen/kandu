@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
+from .runner import COMMAND_TIMEOUT_SECONDS
 
 UNIT_NAME = "kandu"
 UNITS_DIR = Path.home() / ".config" / "systemd" / "user"
@@ -31,7 +32,10 @@ def _systemd_path(path):
 
 def render_service(config):
     install = _systemd_path(config.settings.brain.install_dir).rstrip("/")
-    limit = config.settings.supervisor.max_cycle_minutes + EXTRA_STOP_MINUTES
+    # A merge's tests or a deploy that started just before the deadline may run its whole timeout after it. A cycle
+    # already running when a deploy changes this takes the new value at the deploy's `daemon-reload`: tried on a user
+    # unit, a start job past its old timeout ran on to the new one.
+    limit = config.settings.supervisor.max_cycle_minutes + COMMAND_TIMEOUT_SECONDS // 60 + EXTRA_STOP_MINUTES
     return f"""[Unit]
 Description=Kandu supervisor cycle
 

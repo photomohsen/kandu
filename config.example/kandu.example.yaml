@@ -88,10 +88,17 @@ upstream:                      # optional; how far this install's main is from t
                                # "Bring in updates" puts one task on its board, worked and merged like any other
   issues: false                # only for the public repo's maintainer: Didban's start lists its open issues not yet
                                # marked seen; one becomes a task only on your yes. Works with `enabled` off too
+  release_fixes: false         # only for the public repo's maintainer: after a merge, the deploy of `project` runs
+                               # `python -m kandu.release --auto`, which cuts a release by itself when a fix reached main
 
 mcp:                           # optional; the door for an outside system: `kandu mcp` over SSH (docs/MCP.md)
   enabled: false               # off until you turn it on, here or in the dashboard
   callers: []                  # one name per outside system, each with its own SSH key; e.g. [assistant]
+  # order_review: false        # true = an order from a caller is kept with its caller and a stage it reads with
+                               # `order_status`; only the order's own run sets that stage. Off by default
+                               # Breaking for callers: MCP then no longer serves create_task, handoff,
+                               # promote_debt, split_change, order_map or order_close (docs/MCP.md)
+  # tell_waiting_orders: false # true = an order left waiting for its caller over 7 days is named once on Telegram
 
 supervisor:                    # optional; these are the defaults
   wake_every_minutes: 60

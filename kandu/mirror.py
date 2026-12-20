@@ -28,6 +28,8 @@ MIRROR_DIR = Path(__file__).resolve().parent.parent / "state" / "mirror"
 FRESH_SECONDS = 60            # a copy younger than this is not read again: a burst of wakes costs GitHub one read
 MISSING_SECONDS = 600         # a number or repo GitHub does not have is not asked for again before this
 SINCE_MARGIN_SECONDS = 120    # issues are read from a little before the last read, so a clock apart loses nothing
+REPO_EVERY_SECONDS = 60 * 60  # a repo whose probe shows no change is still read whole this often: a resolved review
+# thread is the one change its probe cannot see
 SEND_PAUSE_SECONDS = 1.0      # between two sent changes, below GitHub's limit on content made per minute
 CARDS_PER_REQUEST = 20
 PUSH_SETTLE_TRIES = 6         # a PR shows a push a few seconds after the branch has it; read it up to this often
@@ -230,11 +232,16 @@ class Mirror:
             self._missing[(repo,)] = self.clock()
             raise Missing(str(e)) from e
 
-    def refresh_repo(self, repo, max_age=0):
+    def refresh_repo(self, repo, max_age=0, mark=None):
+        """Reads what changed in the repo. With its probe's `mark` (`refresh`), a copy read whole within
+        `REPO_EVERY_SECONDS` whose last mark is the same is not read again: nothing it holds changed since."""
         path = self._path("repos", repo)
         with self._locked(path):
             data = self._load(path)
             if data is not None and 0 <= self.clock() - data["read_at"] < max_age:
+                return
+            if (mark is not None and data is not None and data.get("mark") == mark
+                    and 0 <= self.clock() - data["read_at"] < REPO_EVERY_SECONDS):
                 return
             since = None
             if data is not None:
@@ -244,6 +251,7 @@ class Mirror:
             found = self.remote.read_repo(repo, since)
             data = data or {"issues": {}, "prs": {}}
             data["read_at"] = read_at
+            data["mark"] = mark
             data["default_branch"] = found["default_branch"] or data.get("default_branch")
             for issue in found["issues"]:
                 data["issues"][str(issue["number"])] = issue
@@ -358,8 +366,8 @@ class Mirror:
     def repo_is_public(self, repo):
         return self.remote.repo_is_public(repo)
 
-    def latest_release(self, repo):
-        return self.remote.latest_release(repo)  # read once a day by `version.Releases`, which keeps it in the log
+    def releases(self, repo):
+        return self.remote.releases(repo)  # read once a day by `version.Releases`, which keeps it in the log
 
     def offer_file_pr(self, repo, branch, path, content, title, body, base=None):
         return self.remote.offer_file_pr(repo, branch, path, content, title, body, base)
@@ -642,8 +650,9 @@ class Mirror:
 
     # Reading everything, and sending the queue.
 
-    def refresh(self, config, max_age=FRESH_SECONDS):
-        """Reads every board and repo of the config again, unless its copy is younger than `max_age`.
+    def refresh(self, config, max_age=FRESH_SECONDS, board_max_age=None):
+        """Reads every board and repo of the config again, unless its copy is younger than `max_age`; a board,
+        unless younger than `board_max_age` when it is given.
 
         A refusal leaves that copy as it was and goes on with the rest. Returns what failed.
         """
@@ -651,15 +660,33 @@ class Mirror:
         boards = {_board_key(p.board): p.board for p in config.projects if p.board is not None}
         for board in boards.values():
             try:
-                self.refresh_board(board, max_age)
+                self.refresh_board(board, max_age if board_max_age is None else board_max_age)
             except (GitHubError, KeyError, TypeError) as e:
                 failed.append(f"board {_board_key(board)}: {e}")
-        for repo in dict.fromkeys(repo for p in config.projects for repo in p.repos):
+        repos = list(dict.fromkeys(repo for p in config.projects for repo in p.repos))
+        marks = self._probe([repo for repo in repos if not self._fresh(repo, max_age)])
+        for repo in repos:
             try:
-                self.refresh_repo(repo, max_age)
+                self.refresh_repo(repo, max_age, marks.get(repo))
             except (GitHubError, KeyError, TypeError) as e:
                 failed.append(f"{repo}: {e}")
         return failed
+
+    def _fresh(self, repo, max_age):
+        data = self._load(self._path("repos", repo))
+        return data is not None and 0 <= self.clock() - data["read_at"] < max_age
+
+    def _probe(self, repos):
+        """Each repo's mark (`GitHub.probe_repos`): one cheap request tells which repos changed, and only those are
+        read whole. Reading every repo whole each sync was most of what Kandu cost GitHub: each read costs ten
+        points, changed or not. A probe that fails gives no marks, and every repo is read whole as before."""
+        probe = getattr(self.remote, "probe_repos", None)
+        if not repos or probe is None:
+            return {}
+        try:
+            return probe(repos)
+        except (GitHubError, KeyError, TypeError):
+            return {}
 
     def send(self):
         """Sends the queue. Call it right after `refresh`, so what GitHub holds meanwhile is read first.

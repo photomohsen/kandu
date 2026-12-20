@@ -111,11 +111,24 @@ CHANGE_QUERY = costed(f"""query($owner: String!, $name: String!, $number: Int!) 
       projectItems(first: 10) {{ nodes {{ kind: fieldValueByName(name: "Kind") {{ {SELECT_VALUE} }} }} }} }} }}
   }} }}
 }}""")
+# What tells that a repo changed, for many repos in one request: its newest issue, its newest closed PR, and each open
+# PR's head, its last change and its checks' state, which moves without its `updatedAt`. Asked for a few nodes each,
+# it costs GitHub about a point for every two or three repos, where `REPO_QUERY` costs ten points for each.
+PROBE_REPO = """{alias}: repository(owner: {owner}, name: {name}) {{
+    defaultBranchRef {{ name }}
+    issues(first: 1, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ nodes {{ number updatedAt }} }}
+    closed: pullRequests(first: 1, states: [CLOSED, MERGED], orderBy: {{field: UPDATED_AT, direction: DESC}})
+        {{ nodes {{ number updatedAt }} }}
+    open: pullRequests(first: 20, states: OPEN, orderBy: {{field: UPDATED_AT, direction: DESC}}) {{ totalCount
+        nodes {{ number updatedAt headRefOid commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ state }} }} }} }} }} }}
+  }}"""
+PROBE_BATCH = 25  # repos per probe request
 REPO_ISSUE_LIMIT = 500
 OPEN_PR_LIMIT = 100
 UPSTREAM_ISSUE_LIMIT = 100
 NOT_THERE = "Could not resolve to a"  # GitHub's words for no such issue, PR or repo; not those of a failed connection
 BLOCKER_OPEN, BLOCKER_DONE, BLOCKER_PR_CLOSED, BLOCKER_MISSING = "open", "done", "pr_closed", "missing"
+RELEASE_LIMIT = 30  # the releases read for the version badge: enough to cover an install far behind
 CONTENT_QUERY = costed("query($url: URI!) { resource(url: $url) { ... on Issue { id } ... on PullRequest { id } } }")
 ADD_ITEM = ("mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: {projectId: $project, contentId: $content}) "
             "{ item { id } } }")
@@ -401,6 +414,22 @@ class GitHub:
             if not page["pageInfo"]["hasNextPage"] or len(items) >= BOARD_ITEM_LIMIT:
                 return items, meta
             after = ["-f", f"after={page['pageInfo']['endCursor']}"]
+
+    def probe_repos(self, repos):
+        """A mark of each repo's state, `PROBE_BATCH` repos a request: two reads with the same mark saw nothing
+        change that `read_repo` reads, except a review thread resolved. Raises GitHubError when one is refused."""
+        marks = {}
+        for start in range(0, len(repos), PROBE_BATCH):
+            batch = repos[start:start + PROBE_BATCH]
+            parts = [PROBE_REPO.format(alias=f"r{n}", owner=json.dumps(repo.split("/")[0]),
+                                       name=json.dumps(repo.split("/")[1])) for n, repo in enumerate(batch)]
+            data = self._graphql(costed("query {\n  " + "\n  ".join(parts) + "\n}"))["data"]
+            for n, repo in enumerate(batch):
+                node = data.get(f"r{n}")
+                if node is None:
+                    raise GitHubError(f"{repo} could not be read")
+                marks[repo] = json.dumps(node, sort_keys=True, separators=(",", ":"))
+        return marks
 
     def read_repo(self, repo, since=None):
         """What changed in a repo's issues since `since`, every open PR and the PRs closed lately, in one request.
@@ -757,10 +786,12 @@ class GitHub:
         self._run(["label", "create", label, "--repo", repo, "--force", "--description", description])
         self._run(["api", f"repos/{repo}/issues/{number}/labels", "-X", "POST", "-f", f"labels[]={label}"])
 
-    def latest_release(self, repo):
-        """The newest published release of `repo`, as {"tag", "url"}. Raises GitHubError when it has none."""
-        data = self._json(["api", f"repos/{repo}/releases/latest"])
-        return {"tag": data["tag_name"], "url": data["html_url"]}
+    def releases(self, repo, limit=RELEASE_LIMIT):
+        """The newest published releases of `repo`, newest first, as {"tag", "url", "body"}; drafts and
+        pre-releases are left out."""
+        data = self._json(["api", f"repos/{repo}/releases?per_page={limit}"])
+        return [{"tag": r["tag_name"], "url": r["html_url"], "body": r.get("body") or ""}
+                for r in data if not r.get("draft") and not r.get("prerelease")]
 
     def default_branch(self, repo):
         data = self._json(["repo", "view", repo, "--json", "defaultBranchRef"])

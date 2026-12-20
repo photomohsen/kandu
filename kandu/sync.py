@@ -18,6 +18,11 @@ from .tasks import label_by_hand
 from .timer import start_cycle as start_timer_cycle
 
 DROPPED_SHOWN = 10
+# A board is read whole each time, about three points a page. Once a probe tells which repos changed and only those
+# are read whole (`mirror.refresh`), the boards are most of what is left of a sync's cost. So the timer's sync reads a
+# board at most this often; the supervisor still reads every board at the start of each cycle, and the dashboard's
+# "read now" (`?fresh=1`) and `--read` read them at once.
+BOARD_EVERY_SECONDS = 30 * 60
 
 
 def ended_unseen(config, mirror, store):
@@ -74,6 +79,7 @@ def wake_for_ends(config, mirror, store, start_cycle=start_timer_cycle):
 
 def sync(config, mirror, store=None, flights=None, start_cycle=start_timer_cycle):
     """Reads first, then sends the queue, which wins over what changed on GitHub meanwhile. Returns a line to print.
+    A board younger than `BOARD_EVERY_SECONDS` is not read again.
 
     Once sent, the tasks' free flights that are done close, by the copy alone (`flights.Flights.close_finished`).
     An error there is reported in the line and does not stop the sync.
@@ -83,7 +89,7 @@ def sync(config, mirror, store=None, flights=None, start_cycle=start_timer_cycle
     With a `store`, the first sync that reads everything also gives the open by-hand tasks made before the
     `by-hand` label that label, once: a marker in the state keeps later syncs from doing it again.
     """
-    failed = mirror.refresh(config, max_age=0)
+    failed = mirror.refresh(config, max_age=0, board_max_age=BOARD_EVERY_SECONDS)
     lines = []
     if store is not None and not failed and not store.by_hand_labelled():
         try:

@@ -145,5 +145,18 @@ class DoctorBoardTest(unittest.TestCase):
         self.assertEqual(self.check(Board("o", 1))[0], (doctor.FAIL, "p1: board cannot be read"))
 
 
+
+class WakesTest(unittest.TestCase):
+    def test_wakes_further_apart_than_the_timer_are_a_warning(self):
+        from kandu.doctor import OK, WARN, check_wakes
+        every = ["2026-01-01T10:00:00+00:00", "2026-01-01T10:30:00+00:00", "2026-01-01T11:00:00+00:00"]
+        self.assertEqual(check_wakes(every, 30)[0], OK)
+        skipped = ["2026-01-01T10:00:00+00:00", "2026-01-01T11:00:00+00:00", "2026-01-01T12:30:00+00:00"]
+        level, line = check_wakes(skipped, 30)
+        self.assertEqual(level, WARN)
+        self.assertIn("every 90 minutes", line)
+        self.assertEqual(check_wakes([], 30)[0], OK)
+
+
 if __name__ == "__main__":
     unittest.main()

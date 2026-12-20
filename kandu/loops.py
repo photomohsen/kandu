@@ -1,15 +1,17 @@
-"""Blocker loops: tasks that wait for each other, so none of them can start (DESIGN §5).
+"""Blocker loops (DESIGN §5): tasks that wait for each other, directly or through others, so none of them can start.
 
-A task's blockers are its `## Blocked by` references joined with GitHub's "blocked by" relationships. When they
-form a ring, A waits for B and B waits for A, or a longer ring, every task in it waits forever. Code finds such a
-ring each cycle and offers the user one blocker to drop. Nothing is dropped without the user's yes: the drop goes
-through the same path as the queen's ask (`blocker_dropped`).
+A task's blockers are its `## Blocked by` references joined with GitHub's "blocked by" relationships. Code refuses
+any blocker that would close a loop: the queen's `block_on`, a new task's `## Blocked by` and an approved split all
+pass `refuse_loop`, and the doctor names a loop already among open tasks (`loops_among`).
 
-A loop is written as its tasks in order: `loop[i]` waits for `loop[i + 1]`, and the last waits for the first. The
-offer is always the blocker `loop[1]` of `loop[0]`.
+A loop that forms anyway (a blocker added by hand on GitHub) is found each cycle (`find`), and the user is offered
+one blocker to drop. Nothing is dropped without the user's yes: the drop goes through the same path as the queen's
+ask (`blocker_dropped`). Such a loop is written as its tasks in order: `loop[i]` waits for `loop[i + 1]`, and the
+last waits for the first. The offer is always the blocker `loop[1]` of `loop[0]`.
 """
 from collections import deque
 
+from .github import GitHubError, task_blockers
 from .queen import ENDED
 
 
@@ -136,3 +138,69 @@ def asks(events):
 def edges_of(loop):
     """The (task, blocker) pairs that make the ring."""
     return [(task, loop[(i + 1) % len(loop)]) for i, task in enumerate(loop)]
+
+
+class LoopRefused(Exception):
+    """Why a blocker may not be added: it would close a loop, or an issue on the way could not be read."""
+
+
+def _pair(key):
+    repo, _, number = key.partition("#")
+    return repo, int(number)
+
+
+def refuse_loop(github, head, blockers, target, tail=None):
+    """Raises LoopRefused when one of `blockers`, which `head` would wait on, leads back to `target` by the blockers
+    of open tasks: their `## Blocked by` and GitHub's "blocked by" relationships, across repos. The refusal names
+    the loop as `head -> blocker -> ... -> tail`; `tail` is `target` unless given. A closed issue waits on nothing,
+    so the chain stops there. An issue that cannot be read is refused too, naming it and the chain that led to it,
+    rather than risk a loop. `target` None follows every chain only to read it: a task not made yet has no key."""
+    wanted = target.lower() if target else None
+    paths, todo = {}, deque()
+    for key in blockers:
+        if key.lower() not in paths:
+            paths[key.lower()] = [key]
+            todo.append(key)
+    while todo:
+        key = todo.popleft()
+        path = paths[key.lower()]
+        if key.lower() == wanted:
+            raise LoopRefused(f"it would close a loop: {' -> '.join([head, *path[:-1], tail or target])}")
+        try:
+            if not github.issue_is_open(*_pair(key)):
+                continue
+            text = github.issue_text(*_pair(key))
+        except GitHubError:
+            raise LoopRefused(f"{key} could not be read, so it may close a loop: {' -> '.join([head, *path])}") \
+                from None
+        for repo, number in task_blockers(text["body"], key.partition("#")[0], text.get("blocked_by")):
+            other = f"{repo}#{number}"
+            if other.lower() not in paths:
+                paths[other.lower()] = [*path, other]
+                todo.append(other)
+
+
+def loops_among(items):
+    """Loops among the open board `items` (status not Done), as lists of their tasks' keys in the order they wait:
+    `[a, b, a]` when `a` waits on `b` and `b` on `a`. Every task in a loop is in at least one loop named."""
+    keys = {f"{i.repo}#{i.number}".lower(): f"{i.repo}#{i.number}" for i in items if i.status != "Done"}
+    waits = {key.lower(): [f"{r}#{n}".lower() for r, n in task_blockers(i.body, i.repo, i.blocked_by)
+                           if f"{r}#{n}".lower() in keys]
+             for i in items if i.status != "Done" for key in [f"{i.repo}#{i.number}"]}
+    found, seen = [], set()
+    for start in keys:
+        if start in seen:
+            continue
+        paths, todo = {start: [start]}, deque([start])
+        while todo:
+            key = todo.popleft()
+            if start in waits[key]:
+                loop = paths[key] + [start]
+                found.append([keys[k] for k in loop])
+                seen.update(loop)
+                break
+            for other in waits[key]:
+                if other not in paths:
+                    paths[other] = [*paths[key], other]
+                    todo.append(other)
+    return found

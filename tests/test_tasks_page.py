@@ -13,7 +13,7 @@ from tests.test_today import BLOG, FLOWERS, NODE, QUEUE, REPO, ROOT, SHOP, Page,
 NOW = "2026-11-15T15:00:00+00:00"
 LINES = ("const COLUMN_ORDER = ", "const PHASES = ", "const QUIET_STEPS = ", "const stateText = ",
          "const limitText = ", "const dayName = ")
-FUNCTIONS = ("taskMarks", "taskPhases", "stepOf", "sheetView", "sheetBody", "sheetFoot", "waitLines", "approval",
+FUNCTIONS = ("taskMarks", "taskPhases", "stepOf", "sheetView", "sheetBody", "newCriteria", "sheetFoot", "waitLines", "approval",
              "testsView", "sendBack", "splitAccept", "byHandBox", "heldLines", "keptLines", "flightControls",
              "roundBox", "limitBadge", "bazrasLine", "lookBadge")
 
@@ -115,6 +115,21 @@ class SheetTest(unittest.TestCase, Page):
         foot = self.sheet(10, proposal=proposal, info=None, part="sheetFoot")
         self.assertIn("Accept this split", foot)
         self.assertIn("data-sure", foot)
+
+    def test_the_sheet_lists_the_new_criteria_apart_with_their_reasons(self):
+        slices = [{"title": "One note", "size": "Small", "files": 2, "door": "two-way", "body": "b1"},
+                  {"title": "All notes", "size": "Small", "files": 3, "door": "two-way", "body": "b2"}]
+        proposal = {"title": "Export", "reason": "Too big.", "fingerprint": "ab12", "user_text": None, "slices": slices,
+                    "new_criteria": [{"slice": 2, "title": "All notes", "criterion": "Notes export as CSV",
+                                      "reason": "The parent never named a format."}]}
+        body = self.sheet(10, proposal=proposal, info=None, part="sheetBody")
+        self.assertIn("New criteria", body)
+        self.assertLess(body.index("b2"), body.index("New criteria"))
+        self.assertLess(body.index("New criteria"), body.index("Notes export as CSV"))
+        self.assertIn("The parent never named a format.", body)
+        older = self.sheet(10, proposal={k: v for k, v in proposal.items() if k != "new_criteria"}, info=None,
+                           part="sheetBody")
+        self.assertNotIn("New criteria", older)
 
     def test_the_footer_says_what_waits_and_offers_the_actions_kandu_has_for_its_state(self):
         foot = self.sheet(8, review=self.review(), info=self.info(), part="sheetFoot")

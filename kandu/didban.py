@@ -88,8 +88,16 @@ def waiting_debt(brain):
     return _waiting(brain, "kandu.debt list")
 
 
+ORDER_MARK = "MCP order "  # `kandu.intake list` starts an open MCP order's line with it (`intake.ORDER_MARK`)
+
+
 def waiting_requests(brain):
-    return _waiting(brain, "kandu.intake list")
+    """The requests not yet tasks, and the open MCP orders, from one read of the brain: (requests, orders)."""
+    lines = _lines(brain, "kandu.intake list")
+    if lines is None:
+        return "could not be read", "could not be read"
+    orders = [line[len(ORDER_MARK):] for line in lines if line.startswith(ORDER_MARK)]
+    return "; ".join(line for line in lines if not line.startswith(ORDER_MARK)) or "none", orders
 
 
 def waiting_bazras(brain):
@@ -133,23 +141,30 @@ def waiting_upstream_fixed(brain):
 def waiting(brain, state):
     """All that waits for the user, for `system_prompt`. An unreachable brain cannot say whether upstream issues are on."""
     if state != "ok":
-        return dict.fromkeys(("splits", "held", "questions", "debt", "requests", "bazras", "reports"),
+        return dict.fromkeys(("splits", "held", "questions", "debt", "requests", "orders", "bazras", "reports"),
                              "could not be read") | {"upstream_issues": None, "upstream_fixed": None}
+    requests, orders = waiting_requests(brain)
     return {"splits": waiting_splits(brain), "held": waiting_holds(brain), "questions": waiting_questions(brain),
-            "debt": waiting_debt(brain), "requests": waiting_requests(brain), "bazras": waiting_bazras(brain),
+            "debt": waiting_debt(brain), "requests": requests, "orders": orders, "bazras": waiting_bazras(brain),
             "reports": waiting_reports(brain), "upstream_issues": waiting_upstream_issues(brain),
             "upstream_fixed": waiting_upstream_fixed(brain)}
 
 
 def _waiting(brain, module):
     """Returns what waits for the user. The session opens with this, so nothing is forgotten."""
+    lines = _lines(brain, module)
+    return "could not be read" if lines is None else "; ".join(lines) or "none"
+
+
+def _lines(brain, module):
+    """The lines a module printed on the brain, or None when it could not be read."""
     try:
         result = on_brain(brain, module)
     except (subprocess.TimeoutExpired, FileNotFoundError):
-        return "could not be read"
+        return None
     if result.returncode != 0:
-        return "could not be read"
-    return "; ".join(result.stdout.strip().splitlines()) or "none"
+        return None
+    return result.stdout.strip().splitlines()
 
 
 def unreported():
@@ -187,7 +202,7 @@ def reach_lines(brain):
 
 def system_prompt(didban, status, splits="none", questions="none", debt="none", requests="none", language=None,
                   bazras="none", project=None, held="none", reports="none", upstream_issues=None,
-                  upstream_fixed=None):
+                  upstream_fixed=None, orders=()):
     return "\n".join([
         ROLE_FILE.read_text(encoding="utf-8"),
         "## This setup",
@@ -207,11 +222,17 @@ def system_prompt(didban, status, splits="none", questions="none", debt="none", 
           if upstream_fixed is not None else []),
         *([f"- The user opened this session from the dashboard in {language}: speak {language} with them."] if language else []),
         *([f"- The user opened it from Bazras's reports on `{project}`: that is the project named."] if project else []),
+        "",
+        ORDERS_HEADING,
+        *(["could not be read"] if isinstance(orders, str) else [f"- {line}" for line in orders] or ["none"]),
     ])
 
 
+ORDERS_HEADING = "## Open MCP orders, read-only"
+
+
 def claude_args(didban, status, extra, splits="none", questions="none", debt="none", requests="none", session=None,
-                bazras="none", held="none", reports="none", upstream_issues=None, upstream_fixed=None):
+                bazras="none", held="none", reports="none", upstream_issues=None, upstream_fixed=None, orders=()):
     return [
         "claude", *extra,
         *(["--session-id", session] if session else []),
@@ -219,7 +240,7 @@ def claude_args(didban, status, extra, splits="none", questions="none", debt="no
         "--remote-control", SESSION_NAME,
         "--append-system-prompt", system_prompt(didban, status, splits, questions, debt, requests, bazras=bazras, held=held,
                                                 reports=reports, upstream_issues=upstream_issues,
-                                                upstream_fixed=upstream_fixed),
+                                                upstream_fixed=upstream_fixed, orders=orders),
         "--disallowedTools", BLOCKED_TOOLS,
     ]
 

@@ -7,9 +7,10 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import base, theme
+from . import base, loops, theme
 from .boards import missing_columns, missing_fields
 from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config, places
 from .dashboard import TOKEN_ENV
@@ -18,6 +19,7 @@ from .install import DASHBOARD_UNIT, VENV_PYTHON, linger
 from .mirror import open_github
 from .privateterms import all_terms
 from .runner import Runner, RunnerError, repo_path
+from .state import StateStore
 from .timer import UNITS_DIR
 from .usage import UsageError, read_usage
 
@@ -25,6 +27,7 @@ REPO_DIR = Path(__file__).resolve().parent.parent
 REQUIRED_TOOLS = ("claude", "gh", "git")
 SESSION_TOOLS = ("tmux", "systemd-run")
 OK, WARN, FAIL = "ok", "warn", "FAIL"
+WAKE_SLACK = 1.5  # wakes further apart than this many intervals, as a median, are a warning
 OLD_COPY_SECONDS = 3600  # a board copy older than this is a warning: sync refreshes it every few minutes
 
 
@@ -179,6 +182,24 @@ def check_project(project, runner, github, live=False):
     return results
 
 
+def check_loops(config, github):
+    """Names each loop among the open tasks of every board, from Kandu's copy: a task in one waits for good, and
+    nobody else says why. Undoing it is the user's: take one blocker out of one task in it."""
+    items = []
+    for project in config.projects:
+        if project.board is None:
+            continue
+        try:
+            items += github.board_items(project.board)
+        except GitHubError:
+            return [(WARN, f"{project.name}: board cannot be read, so loops among blockers are not checked")]
+    found = loops.loops_among(items)
+    if not found:
+        return [(OK, "no loop among the blockers of open tasks")]
+    return [(WARN, f"these tasks wait on each other for good: {' -> '.join(loop)}; take one blocker out")
+            for loop in found]
+
+
 def check_theme(name, local_dir):
     """The install's theme is present and whole; a missing one loads as Hive and a broken one shows Hive's part of
     what it lacks, so each is only a warning (theme.py)."""
@@ -188,6 +209,21 @@ def check_theme(name, local_dir):
     if found["code"] == "missing":
         return WARN, f"theme: there is no theme {name!r}; Kandu shows {theme.DEFAULT}. Choose one in the settings tab"
     return WARN, f"theme: {name} is broken: {found['file']}: {found['detail']}. See docs/THEMES.md"
+
+
+def check_wakes(wakes, every_minutes):
+    """The real time between the supervisor's wakes over the last day, from their `ts`. A cycle longer than the
+    timer's interval skips a wake, so the cadence the user set is not the one Kandu keeps; this shows it."""
+    times = sorted(datetime.fromisoformat(ts) for ts in wakes)
+    gaps = sorted((later - earlier).total_seconds() / 60 for earlier, later in zip(times, times[1:]))
+    if not gaps:
+        return OK, "wakes: too few in the last day to measure"
+    median = gaps[len(gaps) // 2]
+    line = (f"wakes: every {median:.0f} minutes (median of the last day, longest {gaps[-1]:.0f}); "
+            f"the timer is set to {every_minutes}")
+    if median > WAKE_SLACK * every_minutes:
+        return WARN, f"{line}. Cycles run longer than the timer: lower max_cycle_minutes or raise wake_every_minutes"
+    return OK, line
 
 
 def run_checks(config, local_dir, runner, github, live=False):
@@ -208,6 +244,13 @@ def run_checks(config, local_dir, runner, github, live=False):
     for project in config.projects:
         if runner.reachable(project.machine):
             results += check_project(project, runner, github, live)
+    results += check_loops(config, github)
+    store = StateStore()
+    days = store.days()[-2:]
+    since = datetime.now().astimezone() - timedelta(days=1)
+    wakes = [e["ts"] for day in days for e in store.events(day)
+             if e["type"] == "supervisor_woke" and datetime.fromisoformat(e["ts"]) >= since]
+    results.append(check_wakes(wakes, settings.supervisor.wake_every_minutes))
     return results
 
 

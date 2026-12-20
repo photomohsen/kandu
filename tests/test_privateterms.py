@@ -66,6 +66,13 @@ class PrivateTermsTest(unittest.TestCase):
         self.assertNotIn("laptop", terms)
         self.assertNotIn("~/kandu-work", terms)
 
+    def test_a_term_found_only_inside_a_longer_public_word_stays_private(self):
+        from kandu.privateterms import _in_public
+        self.assertTrue(_in_public("laptop", "machines:\n  - name: laptop # yours"))
+        self.assertFalse(_in_public("lap", "machines:\n  - name: laptop"))
+        self.assertFalse(_in_public("acme", "acme-org/website"))  # part of a longer name
+        self.assertTrue(_in_public("acme-org/website", "repos: [acme-org/website]"))
+
     def test_a_home_path_is_given_in_both_spellings(self):
         terms = config_terms(self.local)
         self.assertIn("/home/alice/code/kandu", terms)

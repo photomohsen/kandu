@@ -29,7 +29,7 @@ class Upgraded(Installed):
 
     def setUp(self):
         super().setUp()
-        self.github.latest_release.return_value = {"tag": "v0.9.0", "url": PUBLIC_RELEASES + "v0.9.0"}
+        self.github.releases.return_value = [{"tag": "v0.9.0", "url": PUBLIC_RELEASES + "v0.9.0"} | {"body": ""}]
         self.install_version("1.2.0", CHANGELOG)
 
     def install_version(self, number, changelog=None):
@@ -153,7 +153,7 @@ class NoChangelogTest(Upgraded):
 
 class ReleaseLinkTest(Upgraded):
     def test_a_version_published_on_the_upstream_links_to_its_release(self):
-        self.github.latest_release.return_value = {"tag": "v1.2.0", "url": PUBLIC_RELEASES + "v1.2.0"}
+        self.github.releases.return_value = [{"tag": "v1.2.0", "url": PUBLIC_RELEASES + "v1.2.0"} | {"body": ""}]
         self.tick(NOW)
         self.mark("1.0.0")
         urls = {e["version"]: e["url"] for e in self.notice()["entries"]}
@@ -161,7 +161,7 @@ class ReleaseLinkTest(Upgraded):
                                 "1.1.0": PUBLIC_RELEASES + "v1.1.0"})
 
     def test_a_version_newer_than_the_upstreams_latest_release_has_no_link(self):
-        self.github.latest_release.return_value = {"tag": "v1.1.1", "url": PUBLIC_RELEASES + "v1.1.1"}
+        self.github.releases.return_value = [{"tag": "v1.1.1", "url": PUBLIC_RELEASES + "v1.1.1"} | {"body": ""}]
         self.tick(NOW)
         self.mark("1.0.0")
         urls = {e["version"]: e["url"] for e in self.notice()["entries"]}
@@ -203,7 +203,7 @@ class BrowserTest(Upgraded):
         self.store.write_current({"supervisor": "awake", "usage": {"session": 30, "week": 65}, "next_wake": None,
                                   "workers": []})
         self.github.board_items.return_value = []
-        self.github.latest_release.return_value = {"tag": "v1.2.0", "url": PUBLIC_RELEASES + "v1.2.0"}
+        self.github.releases.return_value = [{"tag": "v1.2.0", "url": PUBLIC_RELEASES + "v1.2.0"} | {"body": ""}]
         self.tick(NOW)
         server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.api))
         server.daemon_threads = True

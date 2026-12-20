@@ -33,6 +33,19 @@ def count(events, key):
     return tries
 
 
+def reasons(events, key):
+    """The reason of each of Kandu's own errors on this task since it last moved on, oldest first."""
+    found = []
+    for event in events:
+        if event.get("task") != key:
+            continue
+        if event["type"] in PROGRESS:
+            found = []
+        elif is_try(event):
+            found.append(event.get("reason", ""))
+    return found
+
+
 def last_error(events, key):
     return next((e["reason"] for e in reversed(events) if e.get("task") == key and e["type"] == "decision"
                  and e["decision"] == "internal_error"), "")

@@ -22,6 +22,12 @@ CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #(\d+)\b", re.
 # Kandu merges the base, opens a PR and edits its description in code; no worker does, whatever the config says.
 KANDU_ONLY = ["Bash(git merge *)", "Bash(git pull *)", "Bash(git rebase *)", "Bash(gh pr create *)",
               "Bash(gh pr edit *)", "Bash(gh pr merge *)"]
+INSTALL = PROMPTS_DIR.parent
+# Kandu's own files, for every agent role and whatever the config says: its config and secrets are not to be read, and
+# its event log, which the merge gate trusts, and its run logs are not to be changed. Like every deny rule this holds
+# back Claude Code's file tools only, not a shell command; DESIGN §5 says what that leaves open.
+KANDU_FILES = [f"Read(/{INSTALL / 'local'}/**)", f"Edit(/{INSTALL / 'local'}/**)", f"Edit(/{INSTALL / 'state'}/**)",
+               f"Edit(/{INSTALL / 'logs'}/**)"]
 LIVE_RESULTS = ("pass", "fail")
 QUEEN_ACTIONS = ("release", "retry", "rework", "verify", "new_task", "block_on", "approve", "ask_user", "park",
                  "drop_blocker", "accept_split", "defer_criterion")
@@ -61,11 +67,15 @@ LIVE_CHECK_SCHEMA = {
     "properties": {"result": {"enum": list(LIVE_RESULTS)}, "summary": _TEXT},
 }
 _FACTS = {"size": {"enum": list(sizing.ORDER)}, "files": {"type": "integer"}, "door": _TEXT}
+# Where a slice criterion comes from: a parent criterion's number, or none and the reason for a new one.
+_SOURCE = {"type": "object", "required": ["parent"],
+           "properties": {"parent": {"type": ["integer", "null"]}, "reason": _TEXT}}
 SPLIT_SCHEMA = {
     "type": "object", "required": ["size", "files", "door", "reason", "slices", "forbidden"],
     "properties": {**_FACTS, "reason": _TEXT, "forbidden": {"type": "array", "items": _TEXT},
-                   "slices": {"type": "array", "items": {"type": "object", "required": ["title", "body", *_FACTS],
-                                                         "properties": {**_FACTS, "title": _TEXT, "body": _TEXT}}},
+                   "slices": {"type": "array", "items": {"type": "object", "required": ["title", "body", "sources", *_FACTS],
+                                                         "properties": {**_FACTS, "title": _TEXT, "body": _TEXT,
+                                                                        "sources": {"type": "array", "items": _SOURCE}}}},
                    "user_text": {"type": ["object", "null"]}},
 }
 NOTES_SCHEMA = {
@@ -95,14 +105,14 @@ def _limits(rules, extra_allowed=(), extra_denied=(), branch="", remote=False):
     """Returns (allowed, denied) for one run, from the role's rules in the config.
 
     With no rules the role may do everything: `allowed` is None, and only
-    `extra_denied`, which also comes from the config, still holds.
+    `extra_denied`, which also comes from the config, and `KANDU_FILES` still hold.
     `{branch}` in a rule becomes the run's branch. Every limited role may read an issue or a PR with `SHOW`,
     except on a `remote` machine, away from the brain, where `SHOW` is not: there its prompt holds them.
     """
     if rules is None:
-        return None, list(extra_denied)
+        return None, list(extra_denied) + KANDU_FILES
     allowed = [rule.replace("{branch}", branch) for rule in rules.allow] + list(extra_allowed) + ([] if remote else [SHOW_RULE])
-    denied = [rule.replace("{branch}", branch) for rule in rules.deny] + list(extra_denied)
+    denied = [rule.replace("{branch}", branch) for rule in rules.deny] + list(extra_denied) + KANDU_FILES
     return allowed, denied
 
 
@@ -294,7 +304,8 @@ def _tests(tests):
 def reviewer_prompt(project, repo, number, pr, head_sha, language, companions, criteria, first_n, base,
                     local_dir=DEFAULT_LOCAL_DIR, copy=None, reference=None, spec=None, tests=None, waiting=()):
     """`tests` is the run before review: {"passed": bool, "output": the test command's output}. `waiting` are the
-    board items of the open tasks that wait on this one, which could carry a criterion only they can meet."""
+    board items of the open tasks that wait on this one, listed with their criteria: a criterion only one of them
+    can meet is judged `deferred` to it."""
     facts = [*_pr_facts(repo, number, pr, head_sha, base, copy), f"- Language of `user_brief`: {language}",
              f"- Number new findings from {first_n}", *_project_facts(project)]
     parts = [_read("reviewer.md"), _read("turns.md"), "## This PR", *facts, *_memory(project, local_dir),
@@ -302,7 +313,10 @@ def reviewer_prompt(project, repo, number, pr, head_sha, language, companions, c
     if criteria:
         parts += ["## Acceptance criteria", *[f"{i}. {text}" for i, text in enumerate(criteria, 1)]]
     if waiting:
-        parts += ["## Tasks that wait on this one", *[f"- {i.repo}#{i.number}: {i.title}" for i in waiting]]
+        parts += ["## Tasks that wait on this one"]
+        for item in waiting:
+            parts += [f"- {item.repo}#{item.number}: {item.title}",
+                      *[f"  {n}. {text}" for n, text in enumerate(sizing.criteria_list(item.body or ""), 1)]]
     if companions:
         parts += ["## Companion PRs", *[f"- {other}#{n}: {_how(other, n, copy)}" for other, n in companions]]
     parts += [reference] if reference else []
@@ -336,6 +350,12 @@ def notes_prompt(project, repo, number, pr, notes, local_dir=DEFAULT_LOCAL_DIR, 
 
 QUEEN_ITEM_CHARS = 4000  # an issue's or a PR's text in her prompt is cut here
 QUEEN_RESULT_CHARS = 2000  # a last run's result in her prompt is cut here
+QUEEN_NOTE_CHARS = 300  # her last note on a task with nothing new is cut here
+
+
+def _line(text, limit):
+    text = " ".join(text.split())
+    return text if len(text) <= limit else f"{text[:limit]} [cut]"
 
 
 def _cut(text, limit):
@@ -351,13 +371,22 @@ def _queen_texts(candidates, stopped):
         parts.append("## Issues of the tasks you may release")
         for task, issue in candidates:
             parts += [f"### {task}", _cut(issue, QUEEN_ITEM_CHARS)]
-    if stopped:
+    shown = [entry for entry in stopped if "issue" in entry]
+    same = [entry for entry in stopped if "issue" not in entry]
+    if shown:
         parts.append("## Stopped and waiting tasks")
-        for entry in stopped:
+        for entry in shown:
             parts += [f"### {entry['task']}", "#### Its issue", _cut(entry["issue"], QUEEN_ITEM_CHARS)]
             if entry.get("pr"):
                 parts += ["#### Its PR", _cut(entry["pr"], QUEEN_ITEM_CHARS)]
             parts += ["#### What its last run ended with", _cut(entry["last_run"], QUEEN_RESULT_CHARS)]
+    if same:
+        parts += ["## Waiting tasks with nothing new since your last look",
+                  "Their texts were in an earlier look today, and nothing happened to them or their project since. "
+                  "Each line holds your note on your newest decision on it, if you made one. Leave each as it is, "
+                  "unless the projects above show a reason to act now.",
+                  *[f"- {e['task']}" + (f": your last note: {_line(e['last_note'], QUEEN_NOTE_CHARS)}"
+                                        if e.get("last_note") else ": no decision of yours yet") for e in same]]
     return parts
 
 
@@ -365,17 +394,19 @@ def queen_prompt(events, projects, steps, step_limit, language, today, debts=(),
                  candidates=(), stopped=()):
     """She runs with no tools, so everything she decides from is in this prompt.
     `candidates` holds (task, issue text) of each task she may release; `stopped` holds, for each stopped or
-    waiting task, its `task`, `issue` text, `pr` text or None, and `last_run`: what its last run ended with."""
+    waiting task, its `task`, `issue` text, `pr` text or None, and `last_run`: what its last run ended with. An entry
+    with its `task` and her `last_note` has nothing new since her last look and gets one line (`queen.in_full`)."""
     facts = [f"- Today: {today}", f"- Language of the brief: {language}",
              f"- Each of {', '.join(f'`{a}`' for a in queen.LIMITED)} "
              f"may be taken {step_limit} times per task",
              f"- `drop_blocker` is {'on' if drop_blockers else 'off: code refuses it, so do not use it'}"]
+    compact = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))  # she reads it as well
     parts = [_read("queen.md"), "## This look", *facts, "## Projects", "```json",
-             json.dumps(projects, ensure_ascii=False, indent=2), "```", "## Your steps so far on these tasks", "```json",
-             json.dumps(steps, ensure_ascii=False, indent=2), "```", "## Events since your last look", "```json",
-             json.dumps(events, ensure_ascii=False, indent=2), "```"]
+             compact(projects), "```", "## Your steps so far on these tasks", "```json",
+             compact(steps), "```", "## Events since your last look", "```json",
+             compact(events), "```"]
     if debts:
-        parts += ["## Notes to park", "```json", json.dumps(list(debts), ensure_ascii=False, indent=2), "```"]
+        parts += ["## Notes to park", "```json", compact(list(debts)), "```"]
     return "\n".join(parts + _queen_texts(candidates, stopped))
 
 

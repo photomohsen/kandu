@@ -28,8 +28,10 @@ def body(criteria=1):
             "## Out of scope\nNone.\n\n## Blocked by\nnone\n")
 
 
-def part(title="One slice", size="Small", files=2, door="two-way", criteria=1):
-    return {"title": title, "size": size, "files": files, "door": door, "body": body(criteria)}
+def part(title="One slice", size="Small", files=2, door="two-way", criteria=1, sources=None):
+    """A slice whose criteria all come from the parent's first, unless `sources` says where each comes from."""
+    return {"title": title, "size": size, "files": files, "door": door, "body": body(criteria),
+            "sources": sources if sources is not None else [{"parent": 1}] * criteria}
 
 
 def sized(size="Small", files=2, door="two-way", slices=(), forbidden=()):
@@ -101,6 +103,45 @@ class ReportTest(unittest.TestCase):
         for report in bad:
             with self.subTest(report=report), self.assertRaises(split.ReportError):
                 split.validate_report(report, body(), ["migrations/", "src/pay.py"])
+
+    def ten_into_three(self, *, new=None, left_out=None):
+        """A parent with ten criteria split into three slices; `new` adds a criterion to the second slice, and
+        `left_out` is a parent criterion no slice carries."""
+        carried = [n for n in range(1, 11) if n != left_out]
+        second = [{"parent": n} for n in carried[3:6]] + ([new] if new is not None else [])
+        slices = [part("First", criteria=3, sources=[{"parent": n} for n in carried[:3]]),
+                  part("Second", criteria=len(second), sources=second),
+                  part("Third", criteria=len(carried[6:]), sources=[{"parent": n} for n in carried[6:]])]
+        return sized("Large", 40, "mixed", slices)
+
+    def test_every_slice_criterion_names_the_parent_criterion_it_comes_from(self):
+        split.validate_report(self.ten_into_three(), body(10))
+
+    def test_a_new_criterion_needs_a_reason(self):
+        split.validate_report(self.ten_into_three(new={"parent": None, "reason": "The export needs a format."}),
+                              body(10))
+        for new in ({"parent": None}, {"parent": None, "reason": "  "}, {}):
+            with self.subTest(new=new), self.assertRaisesRegex(split.ReportError, "slice 2: criterion 4"):
+                split.validate_report(self.ten_into_three(new=new), body(10))
+
+    def test_every_parent_criterion_is_carried_by_a_slice(self):
+        with self.assertRaisesRegex(split.ReportError, "parent criterion 5 is in no slice"):
+            split.validate_report(self.ten_into_three(left_out=5), body(10))
+
+    def test_a_source_names_a_criterion_the_parent_has(self):
+        for parent in (0, 11, "3", True):
+            report = self.ten_into_three(new={"parent": parent, "reason": "r"})
+            with self.subTest(parent=parent), self.assertRaisesRegex(split.ReportError, "slice 2: criterion 4"):
+                split.validate_report(report, body(10))
+
+    def test_each_slice_criterion_has_exactly_one_source(self):
+        report = self.ten_into_three()
+        report["slices"][0]["sources"].pop()
+        with self.assertRaisesRegex(split.ReportError, "slice 1: one source for each of its 3 criteria"):
+            split.validate_report(report, body(10))
+        del report["slices"][0]["sources"]
+        with self.assertRaises(split.ReportError):
+            split.validate_report(report, body(10))
 
     def test_blockers_are_replaced_in_place(self):
         text = split.with_blockers(body(), ["acme-org/website#3"])
@@ -177,6 +218,30 @@ class SizingTest(Base):
         self.assertEqual(self.github.status(1), "Needs split")
         self.assertEqual([s["task"] for s in split.pending(self.store)], [f"{REPO}#1"])
         self.assertNotIn("First", " ".join(self.github.issue_comments))
+
+    def test_a_parent_of_ten_split_in_three_shows_its_new_criterion_with_its_reason(self):
+        self.github.add(1, "Backlog", body=body(10))
+        report = ReportTest().ten_into_three(new={"parent": None, "reason": "The export needs a format."})
+        self.runner.steps = [ok(json.dumps(report))]
+        self.cycle()
+        self.assertEqual(self.github.status(1), "Needs split")
+        proposal = self.store.read_split(f"{REPO}#1")
+        self.assertEqual(proposal["new_criteria"], [{"slice": 2, "title": "Second", "criterion": "criterion 3",
+                                                     "reason": "The export needs a format."}])
+        out = io.StringIO()
+        with mock.patch("sys.argv", ["split", "show", f"{REPO}#1"]), mock.patch.object(split, "StateStore",
+                                                                                      return_value=self.store), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(split.main(), 0)
+        self.assertEqual(json.loads(out.getvalue())["new_criteria"], proposal["new_criteria"])
+
+    def test_a_split_that_drops_a_parent_criterion_is_a_failed_sizing(self):
+        self.github.add(1, "Backlog", body=body(10))
+        self.runner.steps = [ok(json.dumps(ReportTest().ten_into_three(left_out=5)))] * 2
+        self.cycle()
+        self.assertEqual(self.events("task_sized"), [])
+        self.assertIn("parent criterion 5 is in no slice", self.events("decision")[-1]["reason"])
+        self.assertEqual(split.pending(self.store), [])
 
     def test_a_bad_report_goes_to_a_person_and_costs_nothing_more(self):
         self.github.add(1, "Backlog", body=body())
@@ -769,6 +834,20 @@ class UserTextTest(unittest.TestCase):
             self.assertIsNone(split.user_text(self.report(text)))
 
 
+class PendingReadsTheLogOnceTest(unittest.TestCase):
+    def test_many_proposals_read_each_day_of_the_log_once_and_a_split_one_is_not_waiting(self):
+        with _tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp))
+            for n in range(1, 21):
+                store.write_split(f"o/r#{n}", {"parts": []})
+            store.record("task_split", task="o/r#3", project="p", children=["o/r#30"])
+            with mock.patch.object(store, "events", wraps=store.events) as events:
+                waiting = [s["task"] for s in split.pending(store)]
+            self.assertNotIn("o/r#3", waiting)
+            self.assertEqual(len(waiting), 19)
+            self.assertEqual(events.call_count, len(store.days()))
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -825,7 +904,14 @@ class QueenAcceptsSplitTest(Base):
         self.assertEqual(self.view()["website"]["splits"], [{
             "task": self.key, "title": "Big", "reason": "Too much.", "proposal": self.fingerprint(),
             "slices": [{"title": "First", "size": "Small", "door": "two-way"},
-                       {"title": "Second", "size": "Medium", "door": "one-way"}]}])
+                       {"title": "Second", "size": "Medium", "door": "one-way"}], "new_criteria": []}])
+
+    def test_her_look_lists_the_new_criteria_apart_with_their_reasons(self):
+        new = [{"slice": 2, "title": "Second", "criterion": "criterion 0", "reason": "It needs a format."}]
+        self.store.write_split(self.key, self.store.read_split(self.key) | {"new_criteria": new})
+        self.runner.steps = [self.reply()]
+        self.cycle()
+        self.assertEqual(self.view()["website"]["splits"][0]["new_criteria"], new)
 
     def test_a_project_set_to_the_user_shows_her_no_proposal_and_does_not_wake_her(self):
         self.project.split_approval = "user"

@@ -769,6 +769,31 @@ class RunnerTest(GitCase):
         self.assertEqual(self.runner.run_command(self.project(), str(self.home), look, "run-memory"), 0)
         self.assertEqual(sorted(seen.read_text().split()), ceiling)
 
+    def test_no_command_starts_when_the_supervisor_says_no(self):
+        def too_late():
+            raise RuntimeError("the deadline passed")
+        self.runner.before_command = too_late
+        with self.assertRaises(RuntimeError):
+            self.runner.run_command(self.project(), str(self.home), "touch started", "run-late")
+        self.assertFalse((self.home / "started").exists())
+
+    @unittest.skipUnless(subprocess.run(["sh", "-c", SCOPE_PROBE]).returncode == 0, "needs a user systemd")
+    def test_stop_all_ends_the_commands_still_running(self):
+        project = self.project()
+        done = []
+        worker = threading.Thread(target=lambda: done.append(
+            self.runner.run_command(project, str(self.home), f"exec sleep 300.{os.getpid()}3", "run-stuck")))
+        worker.start()
+        for _ in range(200):
+            if self.runner._live:
+                break
+            time.sleep(0.05)
+        time.sleep(0.5)  # its scope is up
+        self.runner.stop_all()
+        worker.join(30)
+        self.assertFalse(worker.is_alive())
+        self.assertNotEqual(done, [0])
+
     def test_with_no_user_systemd_a_command_runs_as_it_is(self):
         bare = self.home / "bare-bin"  # sh and echo, and no systemd-run
         bare.mkdir()
@@ -827,6 +852,19 @@ class RunnerTest(GitCase):
             result = self.agent(should_stop=lambda: True)
         self.assertLess(time.monotonic() - started, 10)
         self.assertTrue(result.stopped)
+
+    def test_a_stopped_run_still_counts_the_tokens_it_spent(self):
+        message = {"type": "assistant", "message": {"id": "m1", "model": "model-a", "usage": {
+            "input_tokens": 3, "output_tokens": 1, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 500}}}
+        later = json.loads(json.dumps(message))
+        later["message"]["usage"]["output_tokens"] = 7  # the same message, its last line counts
+        script = "#!/bin/sh\n" + "".join(f"echo '{json.dumps(m)}'\n" for m in (message, later)) + "exec sleep 60\n"
+        install(self.home / ".local" / "bin" / "claude", script)
+        started = time.monotonic()
+        with mock.patch("kandu.runner.POLL_SECONDS", 0.01):  # stopped once its lines are out
+            result = self.agent(should_stop=lambda: time.monotonic() - started > 1)
+        self.assertTrue(result.stopped)
+        self.assertEqual(result.models, {"model-a": {"input": 3, "output": 7, "cache_read": 10, "cache_creation": 500}})
 
 
 class CleanTaskTest(GitCase):

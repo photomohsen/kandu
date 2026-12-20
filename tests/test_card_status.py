@@ -51,6 +51,15 @@ class StatusTest(unittest.TestCase):
         settled = status(review(blockers=1), decision("round_no_commit"), decision("approved", USER_DECIDES))
         self.assertEqual((settled["state"], settled["why"]), ("fine", "waits_for_you"))
 
+    def test_a_task_at_the_review_cap_is_stuck_until_the_user_sends_it_back(self):
+        found = status(review(blockers=1), event("task_finished", outcome="blocked"),
+                       decision("review_cap", "3 reviews on this PR"))
+        self.assertEqual((found["state"], found["why"], found["detail"]), ("stuck", "review_cap", "3 reviews on this PR"))
+        for lang in ("en", "fa"):
+            self.assertIn("status_review_cap", words()[lang])
+        self.assertEqual(status(review(blockers=1), decision("review_cap"), event("user_resumed", to="In review"))["state"],
+                         "fine")
+
     def test_a_task_stopped_after_a_round_that_pushed_nothing_says_so_and_asks_for_no_send_back(self):
         found = status(review(blockers=1), decision("round_no_commit", "fix round 2: no key"),
                        event("task_finished", outcome="blocked"))

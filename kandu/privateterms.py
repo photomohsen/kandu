@@ -81,6 +81,12 @@ def _public_text(install_dir):
     return "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in files if f.is_file()).lower()
 
 
+def _in_public(term, public):
+    """True when the public examples use `term` as a word of its own, not only inside a longer word: a project named
+    `ac` must stay private though the examples say `acme`."""
+    return re.search(rf"(?<![\w-]){re.escape(term)}(?![\w-])", public) is not None
+
+
 def config_terms(local_dir):
     """The terms of the setup in `local/`, without the user's own word list."""
     local = Path(local_dir)
@@ -109,7 +115,8 @@ def config_terms(local_dir):
     own = {account.lower(), *OWN_NAMES}
     public = _public_text(local.resolve().parent)
     return [str(term) for term in terms
-            if term and len(str(term)) >= MIN_LENGTH and str(term).lower() not in own and str(term).lower() not in public]
+            if term and len(str(term)) >= MIN_LENGTH and str(term).lower() not in own
+            and not _in_public(str(term).lower(), public)]
 
 
 def all_terms(local_dir):

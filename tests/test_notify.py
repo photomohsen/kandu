@@ -362,7 +362,7 @@ SAMPLE = {"task": TASK, "project": "site", "note": "Approve PR #53?", "blocker":
           "repo": "acme/site", "tests": "test_a", "failing": ["acme/site"], "live_down": True, "machine": "m1",
           "since": "2026-12-10 10:00", "unit": "kandu.timer", "waiting": "o/r#7", "slices": "o/r#8, o/r#9", "old": "o/r#5", "new": "o/r#9",
           "behind": 1, "ahead": 69, "upstream": "upstream/main", "loop": [TASK, "o/r#5"],
-          "on": "o/r#7"}
+          "on": "o/r#7", "order": "helper-1", "caller": "helper", "stage": "question", "days": 7}
 TEXTS = [k for k in notify.messages("en") if k not in ("stuck", "your_turn", "heads_up", "done", "for_your_info")
          and not k.startswith(("tg_", "check_", "usage_", "line_", "digest_"))]
 

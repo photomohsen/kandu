@@ -23,10 +23,18 @@ class ToolsTest(unittest.TestCase):
         for allowed, denied in (agents.live_check_tools(project(allowed_tools=["Bash(npm install)"])),
                                 agents.role_tools()):
             self.assertIsNone(allowed)
-            self.assertEqual(denied, [])
+            self.assertEqual(denied, agents.KANDU_FILES)
         allowed, denied = agents.worker_tools(project(secrets_from="~/s/keys.txt"), "kandu/1-a")
         self.assertIsNone(allowed)
-        self.assertEqual(denied, agents.KANDU_ONLY)
+        self.assertEqual(denied, agents.KANDU_ONLY + agents.KANDU_FILES)
+
+    def test_no_role_reads_kandus_config_or_changes_its_log_whatever_the_config_says(self):
+        local, state = agents.INSTALL / "local", agents.INSTALL / "state"
+        for _, denied in (agents.role_tools(), agents.role_tools(RULES), agents.worker_tools(project(), "kandu/1-a"),
+                          agents.worker_tools(project(), "kandu/1-a", RULES), agents.reviewer_tools(project(), RULES)):
+            self.assertIn(f"Read(/{local}/**)", denied)
+            self.assertIn(f"Edit(/{state}/**)", denied)
+        self.assertTrue(f"Read(/{local}/**)".startswith("Read(//"))  # Claude Code's spelling of an absolute path
 
     def test_no_worker_merges_or_opens_or_edits_a_pr_whatever_the_config_says(self):
         rules = Rules(allow=["Bash(git *)", "Bash(gh *)"], deny=[])
@@ -48,7 +56,7 @@ class ToolsTest(unittest.TestCase):
         self.assertIn("Bash(git push origin kandu/1-a)", allowed)
         self.assertIn("Read(**/.env)", denied)
         self.assertEqual(agents.role_tools(RULES),
-                         (["Read", "Bash(git push origin )", agents.SHOW_RULE], ["Read(**/.env)"]))
+                         (["Read", "Bash(git push origin )", agents.SHOW_RULE], ["Read(**/.env)", *agents.KANDU_FILES]))
 
     def test_a_limited_worker_runs_the_projects_tests_and_tools(self):
         allowed, _ = agents.worker_tools(project(allowed_tools=["Bash(npm install)"]), "kandu/1-a", RULES)
@@ -65,7 +73,7 @@ class ToolsTest(unittest.TestCase):
         self.assertFalse(any("Setup" in fact for fact in agents._project_facts(project())))
 
     def test_a_reviewer_runs_the_projects_tests_and_commands(self):
-        self.assertEqual(agents.reviewer_tools(project(allowed_tools=["Bash(npm run check)"])), (None, []))
+        self.assertEqual(agents.reviewer_tools(project(allowed_tools=["Bash(npm run check)"])), (None, agents.KANDU_FILES))
         allowed, _ = agents.reviewer_tools(project(allowed_tools=["Bash(npm run check)"]), RULES)
         for tool in ("Read", "Bash(npm test)", "Bash(npm test *)", "Bash(npm run check)"):
             self.assertIn(tool, allowed)

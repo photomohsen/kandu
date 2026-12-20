@@ -6,6 +6,7 @@ import io
 import json
 import unittest
 import unittest.mock
+from unittest import mock
 from datetime import date
 
 from kandu import release
@@ -173,6 +174,7 @@ class Proposal(unittest.TestCase):
         self.assertIn("#11 Fix a typo in the dashboard (Bug)", out)
         self.assertIn("#14 Rename the config (Feature, breaking)", out)
         self.assertIn("## 2.0.0 - 2026-03-04\n\n"
+                      f"{release.UPDATE_REQUIRED}\n\n"
                       "### Breaking\n- Rename the config (#14)\n\n"
                       "### Features\n- Add a calm switch (#12)\n\n"
                       "### Fixes\n- Fix a typo in the dashboard (#11)\n\n"
@@ -270,3 +272,54 @@ class Remotes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AutoTest(unittest.TestCase):
+    """`--auto`: a fix since the last release is released by itself, only while `upstream.release_fixes` is on."""
+
+    def run_auto(self, commits, prs, on=True):
+        gh, pulled = FakeGh(commits, prs), []
+        github = GitHub(run=gh)
+        github.pr = mock.MagicMock(return_value={"headRefOid": "relhead"})
+        github.merge_pr = mock.MagicMock()
+        out = io.StringIO()
+        with mock.patch.object(release, "fixes_released_by_itself", return_value=on), \
+                mock.patch.object(release, "date", wraps=date) as day, contextlib.redirect_stdout(out):
+            day.today.return_value = date(2026, 3, 4)
+            code = release.main(["--auto"], github=github, remotes=remotes, pull=lambda: pulled.append(True))
+        return code, out.getvalue(), gh, github, pulled
+
+    def test_a_fix_is_released_merged_and_pulled(self):
+        code, out, gh, github, pulled = self.run_auto(MIX, MIX_PRS)
+        self.assertEqual(code, 0)
+        self.assertIn(f"repos/{REPO}/pulls", [w[1] for w in gh.writes])
+        self.assertEqual(gh.put("VERSION"), "1.1.0\n")
+        self.assertIn(release.UPDATE_REQUIRED, gh.put("CHANGELOG.md"))
+        github.merge_pr.assert_called_once_with(REPO, 200, "relhead")
+        self.assertEqual(pulled, [True])
+        self.assertIn("Released 1.1.0 by itself", out)
+
+    def test_without_a_fix_nothing_is_released(self):
+        code, out, gh, github, pulled = self.run_auto(MIX[1:], MIX_PRS)
+        self.assertEqual((code, gh.writes, pulled), (0, [], []))
+        github.merge_pr.assert_not_called()
+        self.assertIn("No fix since the last release", out)
+
+    def test_a_breaking_change_waits_for_a_hand_release(self):
+        prs = MIX_PRS | {13: pr(13, "Rename the config", "Chore", breaking=True)}
+        code, out, gh, github, pulled = self.run_auto(MIX, prs)
+        self.assertEqual((code, gh.writes, pulled), (0, [], []))
+        github.merge_pr.assert_not_called()
+
+    def test_with_the_switch_off_it_reads_nothing(self):
+        code, out, gh, github, pulled = self.run_auto(MIX, MIX_PRS, on=False)
+        self.assertEqual((code, gh.calls, pulled), (0, [], []))
+        self.assertIn("release_fixes is off", out)
+
+    def test_the_switch_is_off_by_default(self):
+        from kandu.config import Upstream
+        self.assertFalse(Upstream().release_fixes)
+
+    def test_a_release_merged_by_itself_is_not_a_change_of_the_next(self):
+        self.assertTrue(release.RELEASE_COMMIT.match("Release 1.1.0 (#200)"))
+        self.assertFalse(release.RELEASE_COMMIT.match("Release notes page (#201)"))

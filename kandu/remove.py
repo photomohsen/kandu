@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from . import memory
+from . import intake, memory
 from .add import AddError, _validate_copy, _write
 from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
 from .github import GitHubError
@@ -243,6 +243,7 @@ def remove_project(name, store, flights=None, local_dir=DEFAULT_LOCAL_DIR, githu
                    wait=STOP_WAIT_SECONDS, sleep=time.sleep, runner=None):
     """Offers the project's memory to its repo, stops its work, removes Kandu's worktrees for it, cuts its entry out
     of `projects.yaml`, then archives its memory. Returns what was done."""
+    intake.refuse_in_review_run("remove a project")
     local_dir = Path(local_dir)
     config, project, path, text = _checked(name, local_dir)
     kept = offer_memory(project, github, local_dir, memory_pr)
@@ -267,6 +268,7 @@ def remove_project(name, store, flights=None, local_dir=DEFAULT_LOCAL_DIR, githu
 
 
 def main():
+    intake.hold_in_review_run("remove a project", "remove")
     parser = argparse.ArgumentParser(description="Take a project out of Kandu. Its copy, repo, board and issues stay; "
                                                  "its memory is offered as a PR to its repo, then archived.")
     parser.add_argument("project")

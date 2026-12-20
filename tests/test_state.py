@@ -1,12 +1,13 @@
 import json
 import os
 import tempfile
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from kandu.state import EVENT_FIELDS, StateError, StateStore, usage_from_result
+from kandu.state import EVENT_FIELDS, StateError, StateStore, StreamUsage, usage_from_result
 
 DAY = "2026-10-30"
 NOW = datetime(2026, 10, 30, 12, 0, tzinfo=timezone(timedelta(hours=1)))
@@ -191,6 +192,45 @@ class UsageFromResultTest(unittest.TestCase):
 
     def test_missing_usage(self):
         self.assertEqual(usage_from_result({})["models"], {})
+
+    def test_stream_usage_counts_each_message_once_by_model(self):
+        spent = StreamUsage()
+        for line in ('{"type": "system"}', "not json",
+                     '{"type": "assistant", "message": {"id": "a", "model": "m", "usage": {"input_tokens": 1, "output_tokens": 1}}}',
+                     '{"type": "assistant", "message": {"id": "a", "model": "m", "usage": {"input_tokens": 1, "output_tokens": 5}}}',
+                     '{"type": "assistant", "message": {"id": "b", "model": "m", "usage": {"cache_creation_input_tokens": 9}}}'):
+            spent.add(line)
+        self.assertEqual(spent.models(), {"m": {"input": 1, "output": 5, "cache_read": 0, "cache_creation": 9}})
+
+    # One real run's stream, as Claude Code wrote it: one line per block, each with its message's usage from the
+    # message's start. Only the text is gone, kept as its length. (message, block, characters, input, output,
+    # cache read, cache creation)
+    REAL_RUN = (
+        ("a5", "tool_use", 330, 2, 17, 10641, 4536), ("pF", "thinking", 0, 2, 7, 15177, 5330),
+        ("pF", "tool_use", 375, 2, 7, 15177, 5330), ("52", "tool_use", 295, 2, 16, 20507, 2307),
+        ("jp", "thinking", 0, 2, 8, 22814, 1547), ("jp", "tool_use", 469, 2, 8, 22814, 1547),
+        ("wT", "text", 87, 2, 59, 24361, 1235), ("wT", "tool_use", 1566, 2, 59, 24361, 1235),
+        ("wT", "tool_use", 181, 2, 59, 24361, 1235), ("SC", "text", 99, 2, 59, 25596, 1248),
+        ("SC", "tool_use", 1952, 2, 59, 25596, 1248), ("SC", "tool_use", 359, 2, 59, 25596, 1248),
+        ("Wq", "thinking", 0, 2, 3, 26844, 1473), ("Wq", "tool_use", 238, 2, 3, 26844, 1473),
+        ("LP", "tool_use", 388, 2, 16, 28317, 309), ("Xp", "tool_use", 20, 2, 24, 28626, 248),
+    )
+    REAL_RUN_OUTPUT = 4186  # what its `result` said
+
+    def test_stream_usage_estimates_the_output_the_stream_never_gives(self):
+        spent = StreamUsage()
+        for message, kind, chars, inp, out, read, created in self.REAL_RUN:
+            block = {"type": "tool_use", "input": {"x": "x" * (chars - 9)}} if kind == "tool_use" else \
+                {"type": kind, kind: "x" * chars}
+            spent.add(json.dumps({"type": "assistant", "message": {
+                "id": message, "model": "m", "content": [block], "usage": {
+                    "input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": read,
+                    "cache_creation_input_tokens": created}}}))
+        tokens = spent.models()["m"]
+        streamed = sum({m: o for m, _, _, _, o, _, _ in self.REAL_RUN}.values())
+        self.assertLess(streamed * 10, self.REAL_RUN_OUTPUT)  # what the stream alone says is far too low
+        self.assertGreater(tokens["output"], self.REAL_RUN_OUTPUT * 0.64)
+        self.assertLess(tokens["output"], self.REAL_RUN_OUTPUT * 1.4)
 
 
 if __name__ == "__main__":

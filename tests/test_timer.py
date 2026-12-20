@@ -27,7 +27,7 @@ class TimerTest(unittest.TestCase):
         # RuntimeMaxSec has no effect on Type=oneshot.
         text = render_service(self.config)
         self.assertIn("Type=oneshot", text)
-        self.assertIn("TimeoutStartSec=55min", text)
+        self.assertIn("TimeoutStartSec=85min", text)
         self.assertNotIn("RuntimeMaxSec", text)
 
     def test_dashboard_runs_from_the_venv_with_its_token_file(self):

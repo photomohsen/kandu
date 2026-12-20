@@ -1,6 +1,6 @@
 # Kandu (کندو)
 
-**An autonomous software factory.** You write tasks. A supervised loop of Claude agents picks them up, implements them, tests them, reviews them, merges them, deploys them and checks the result in the live software. You supervise the supervisor.
+**An autonomous software factory.** You write tasks. A supervised loop of Claude agents picks them up, implements them, tests them, reviews them, merges them, deploys them and, where it can reach the live software, checks the result there. You supervise the supervisor.
 
 [فارسی](README.fa.md)
 
@@ -31,7 +31,7 @@ Working with a coding agent today still means sitting next to it: approving step
    └─ ...
                               │
                               ▼
-   final check ─► merge ─► deploy ─► check in the live software ─► Done
+   final check ─► merge ─► deploy ─► check in the live software (with a live URL) ─► Done
                               │
                               ▼
           dashboard (everything, live) + notifications (important only)
@@ -43,7 +43,7 @@ Working with a coding agent today still means sitting next to it: approving step
 4. **Workers** are separate `claude` processes, each in its own `git worktree`. Independent tasks run in parallel; dependent tasks run in order.
 5. **A fresh reviewer** checks every PR against the issue and hunts for what really breaks: production bugs, security holes, crashes, and new logic with no test. Each blocker is verified before it is reported. The worker fixes every finding, for at most two rounds; a blocker still open after that marks the task `Blocked`.
 6. **Merge and deploy:** when every merge condition holds on the exact commit that was reviewed, the supervisor merges (if auto-merge is on for that project) and deploys, directly or to a preview, per project. A change that is hard to undo always waits for you. Auto-merge starts off, until Kandu's decisions have been shown to match yours.
-7. **"Done" means seen in the live software.** After deploy the supervisor opens the live version and checks that what the issue asked for is really there. Green tests alone are not enough.
+7. **"Done" means merged and deployed, and seen in the live software where Kandu can reach it.** A project with a public `live_url` gets a live check after its deploy: an agent opens the live version and checks that what the issue asked for is really there. A project behind a login has none, and its task is done after its tests, review and deploy.
 8. **No guessing:** a vague task goes to `Needs info` and you get a question.
 9. **No hidden memory:** all state lives on the board and in issue comments. A cycle that is cut off resumes where it stopped.
 

@@ -10,7 +10,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import sizing
+from . import loops, sizing
 from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
 from .github import BLOCKED_BY, GitHubError, blockers_in
 from .mirror import open_github
@@ -74,6 +74,43 @@ def check_slices(slices):
             raise ReportError(f"{where}: {e}") from e
 
 
+def _source(item, parents):
+    """A slice criterion comes from a parent criterion, by its number, or is new and says why."""
+    if not isinstance(item, dict):
+        return False
+    parent = item.get("parent")
+    if parent is None:
+        return isinstance(item.get("reason"), str) and bool(item["reason"].strip())
+    return type(parent) is int and 1 <= parent <= parents
+
+
+def check_sources(slices, body):
+    """A split spreads only its parent's criteria: each slice criterion names the one it comes from, or is new with
+    its reason, and every parent criterion is in some slice."""
+    parents = sizing.criteria_in(body)
+    carried = set()
+    for number, part in enumerate(slices, 1):
+        sources, count = part.get("sources"), sizing.criteria_in(part["body"])
+        if not isinstance(sources, list) or len(sources) != count:
+            raise ReportError(f"slice {number}: one source for each of its {count} criteria")
+        for at, item in enumerate(sources, 1):
+            if not _source(item, parents):
+                raise ReportError(f"slice {number}: criterion {at} names no parent criterion from 1 to {parents}, "
+                                  "and no reason for a new one")
+            carried.add(item["parent"])
+    left_out = [str(n) for n in range(1, parents + 1) if n not in carried]
+    if left_out:
+        raise ReportError(f"report: parent criterion {', '.join(left_out)} is in no slice")
+
+
+def new_criteria(slices):
+    """The slice criteria the parent never had, each with its slice and its reason."""
+    return [{"slice": number, "title": part["title"], "criterion": text, "reason": item["reason"]}
+            for number, part in enumerate(slices, 1)
+            for text, item in zip(sizing.criteria_list(part["body"]), part.get("sources") or [])
+            if item.get("parent") is None]
+
+
 def check_forbidden(report, forbidden):
     """Returns the forbidden areas the task needs. The splitter may name only the project's own."""
     areas = report.get("forbidden")
@@ -96,6 +133,7 @@ def validate_report(report, body, forbidden=()):
         raise ReportError(f"report: says {report['size']}, the facts say {needed}")
     if report["size"] == sizing.LARGE:
         check_slices(report.get("slices"))
+        check_sources(report["slices"], body)
     elif report.get("slices"):
         raise ReportError("report: only a Large task is split")
 
@@ -181,8 +219,14 @@ def release(store, key):
 
 
 def pending(store):
-    """Returns the proposals that wait for the user, oldest first."""
-    return [s for s in store.splits() if store.last_event("task_split", task=s["task"]) is None]
+    """Returns the proposals that wait for the user, oldest first.
+
+    The log is read once: Didban's start waits for this, and a read per proposal took seconds."""
+    proposals = store.splits()
+    if not proposals:
+        return []
+    split_tasks = {e.get("task") for day in store.days() for e in store.events(day) if e["type"] == "task_split"}
+    return [s for s in proposals if s["task"] not in split_tasks]
 
 
 def find_item(config, github, key):
@@ -226,6 +270,12 @@ def _approve(config, github, store, key, local_dir, slices, seen):
     # A retry after a failure carries on after the slices that exist, and copies none of them.
     children = [e["task"] for e in all_events(store) if e["type"] == "slice_created" and e["parent"] == key]
     references = children[-1:] or [f"{repo}#{number}" for repo, number in blockers_in(item.body, item.repo)]
+    if not children:
+        # Its dependents will wait on the last slice, and the first slice on the task's blockers.
+        try:
+            loops.refuse_loop(github, f"the slices of {key}", references, key, f"the slices of {key}")
+        except loops.LoopRefused as e:
+            raise TaskError(f"approving the split: {e}") from None
     if github.repo_is_public(item.repo):  # before the first issue, not on the one that holds the word
         check_private("\n".join(f"{part['title']}\n{part['body']}" for part in slices), private_words(local_dir))
     if children:

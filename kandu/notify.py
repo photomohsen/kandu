@@ -18,15 +18,17 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import footer, text, theme as themes, waits
+from . import footer, intake, text, theme as themes, waits
 from .queen import COULD_NOT_FINISH
 
 TIMEOUT_SECONDS = 10
 NOTE_CHARS = 300  # how much of an agent's words a text carries; the dashboard keeps all of them
 QUIET_SLEEPS = ("nothing ready", "tasks ran out", "waiting for a machine", "cycle time is up",
                 "cycle time ran out while an agent was running",
-                "stopped while an agent was running")  # The last three: the next cycle resumes the task. The last
-# one is how a cycle that ran out of time ended before; the events of those days still hold it.
+                "stopped while an agent was running",
+                "systemd ended the cycle")  # The three before the last: the next cycle resumes the task; the third
+# is how a cycle that ran out of time ended before, and the events of those days still hold it. The last covers both
+# ways systemd ends a cycle; one that ran past its time is told as a crash instead (supervisor._killed).
 STOPPED_BY_USER = "stopped by the user"  # the user did it, so it is no news to them
 BOARDS_UNREADABLE = "could not read the boards"
 QUEEN_TROUBLE = "the queen could not look"
@@ -78,7 +80,7 @@ LEVELS = {"pr_ready": YOUR_TURN, "pr_held": YOUR_TURN, "split": YOUR_TURN, "flig
           "blocker_rewritten": FOR_YOUR_INFO, "criterion_moved": FOR_YOUR_INFO, "upstream": FOR_YOUR_INFO,
           "usage_limit": FOR_YOUR_INFO, "project_limit": FOR_YOUR_INFO, "machine_back": FOR_YOUR_INFO,
           "watchdog_silent": HEADS_UP, "watchdog_off": YOUR_TURN,
-          "main_green": DONE}  # Everything else stops work: STUCK.
+          "main_green": DONE, "order_left_waiting": FOR_YOUR_INFO}  # Everything else stops work: STUCK.
 ON_THE_DASHBOARD = (STUCK, YOUR_TURN, HEADS_UP)  # acted on there, so linked there when the install names its address
 # What waits for the user while work goes on is not sent at once: the next daily digest groups it (digest.py, §8).
 FOR_THE_DIGEST = ("split", "drop_asked", "pr_held")
@@ -259,7 +261,7 @@ def message_for(event, queen=False):
     if kind == "blocker_rewritten" and event["when"] == "defined":  # one waiting before the split is no news
         return Message("task_done", "blocker_rewritten", values={
             "task": event["task"], "project": event.get("project"), "old": event["old"], "new": event["new"]})
-    if kind == "criterion_moved" and event.get("by", "queen") == "queen":  # the user's own move is no news to them
+    if kind == "criterion_moved" and event.get("by", "queen") != "user":  # the user's own move is no news to them
         return Message("task_done", "criterion_moved", values={
             "task": event["task"], "project": event.get("project"), "on": event["on"]})
     if kind == "queen_decided" and event["action"] == "ask_user":
@@ -294,6 +296,10 @@ def message_for(event, queen=False):
         return _machine_message("machine_unreachable", event)
     if kind == "machine_up" and event["told"]:  # the user heard of the outage, so hears of its end
         return _machine_message("machine_back", event)
+    if kind == "order_left_waiting":  # logged once an order (supervisor._watch_orders), so told once
+        return Message("needs_decision", "order_left_waiting", f"order_left_waiting:{event['order']}",
+                       values={"order": event["order"], "caller": event["caller"], "stage": event["stage"],
+                               "since": _clock(event["since"]), "days": intake.LEFT_WAITING_DAYS})
     if kind == "backup_failed":  # Told once a day: the timer tries again until a copy is made.
         return Message("failure", "backup_failed", f"backup_failed:{event['ts'][:10]}")
     if kind == "unit_given_up":

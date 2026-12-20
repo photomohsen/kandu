@@ -6,6 +6,11 @@ next version, MAJOR when a change carries the breaking mark, else MINOR when one
 prints the changelog entry. Only with the user's yes does it make a branch on GitHub with the new `VERSION` and
 `CHANGELOG.md` and open a PR from it into `main`. It never touches the install's files, pushes nothing to `main`, and
 never writes to the public upstream; tagging and publishing are not done here.
+
+`python -m kandu.release --auto` is the one step that needs no yes, and it runs only while `upstream.release_fixes` is
+on (off by default): Kandu's own deploy runs it after a merge, and when a fix reached `main` since the last release, it
+opens the release PR, merges it and brings it into the install, so the deploy's next steps tag and publish it. A
+breaking change is never released by itself.
 """
 import argparse
 import re
@@ -14,6 +19,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from . import intake
+from .config import DEFAULT_LOCAL_DIR, ConfigError, load_config
 from .github import GitHub, GitHubError
 
 INSTALL_DIR = Path(__file__).resolve().parent.parent
@@ -26,9 +33,14 @@ STARTING_VERSION = "1.0.0"
 CHANGELOG_HEAD = "# Changelog\n"
 PR_NUMBER = re.compile(r"\s*\(#(\d+)\)\s*$")
 # The last release's own commits: its PR's branch writes VERSION, then CHANGELOG.md, and a merge commit brings them in.
-RELEASE_COMMIT = re.compile(r"^(Release \d+\.\d+\.\d+: |Merge pull request #\d+ from [^/\s]+/release/\d+\.\d+\.\d+$)")
+# A release merged by itself (--auto) is squashed under its PR's title, `Release X.Y.Z (#N)`.
+RELEASE_COMMIT = re.compile(r"^(Release \d+\.\d+\.\d+(: | \(#\d+\)$)|"
+                            r"Merge pull request #\d+ from [^/\s]+/release/\d+\.\d+\.\d+$)")
 # The changelog's groups, in the order they are printed.
 GROUPS = (("breaking", "Breaking"), ("Feature", "Features"), ("Bug", "Fixes"), ("other", "Other"))
+# Under the version line of a release that fixes a bug: the version badge of an install behind it asks for the update.
+UPDATE_REQUIRED = "**Update required:** this release fixes bugs in earlier versions."
+INSTALL_PULL = ("kandu", "pull.py")
 
 
 class ReleaseError(Exception):
@@ -66,6 +78,8 @@ def group(change):
 def entry(version, changes, day):
     """The changelog entry of a release: its version and date, then each change under its group."""
     lines = [f"## {version} - {day.isoformat()}"]
+    if any(group(change) == "Bug" for change in changes):
+        lines += ["", UPDATE_REQUIRED]
     for key, heading in GROUPS:
         listed = [change for change in changes if group(change) == key]
         if listed:
@@ -116,6 +130,7 @@ def propose(github, repo, day):
 
 def open_release(github, repo, proposal):
     """Opens the release PR on `repo`, from a new branch at the head that was proposed. Returns its URL."""
+    intake.refuse_in_review_run("release Kandu")
     nxt = proposal["next"]
     changelog = with_entry(github.file_at(repo, CHANGELOG_PATH, proposal["head"]), proposal["entry"])
     body = (f"## Summary\nKandu {proposal['version']} → {nxt}. Merging sets `{VERSION_PATH}` to `{nxt}` and adds this "
@@ -123,6 +138,41 @@ def open_release(github, repo, proposal):
             f"`{CHANGELOG_PATH}` change. Nothing is tagged or published, and nothing goes to the public upstream.\n")
     return github.files_pr(repo, f"release/{nxt}", BRANCH, proposal["head"],
                            {VERSION_PATH: f"{nxt}\n", CHANGELOG_PATH: changelog}, f"Release {nxt}", body)
+
+
+def pull_install(install_dir=INSTALL_DIR):
+    """Brings `main` into the install with its own pull, which only fast-forwards. Raises ReleaseError if it fails."""
+    done = subprocess.run([sys.executable, "-I", str(Path(install_dir).joinpath(*INSTALL_PULL)), str(install_dir)],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        raise ReleaseError(f"the release merged, but the install could not pull it: {(done.stderr or done.stdout).strip()}")
+
+
+def auto(github, repo, out=print, day=None, upstream=None, pull=pull_install):
+    """Releases by itself when a fix reached `main` since the last release: opens the release PR, merges it and pulls
+    it into the install. Returns the new version, or None when nothing was released."""
+    check_target(repo, upstream)
+    proposal = propose(github, repo, day or date.today())
+    if not any(group(change) == "Bug" for change in proposal["changes"]):
+        out(f"No fix since the last release ({proposal['version']}): nothing to release by itself.")
+        return None
+    if any(change["breaking"] for change in proposal["changes"]):
+        out("A breaking change is not released yet: that release is cut by hand, never by itself.")
+        return None
+    url = open_release(github, repo, proposal)
+    number = int(url.rstrip("/").rsplit("/", 1)[1])
+    github.merge_pr(repo, number, github.pr(repo, number)["headRefOid"])
+    pull()
+    out(f"Released {proposal['next']} by itself: {url}\n\n{proposal['entry']}")
+    return proposal["next"]
+
+
+def fixes_released_by_itself(local_dir):
+    """The install's `upstream.release_fixes`. A config that cannot be read counts as off."""
+    try:
+        return load_config(local_dir).settings.upstream.release_fixes
+    except ConfigError:
+        return False
 
 
 def check_target(repo, upstream):
@@ -159,17 +209,29 @@ def ask(question):
     return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
 
 
-def main(argv=None, github=None, remotes=remote_repo):
+def main(argv=None, github=None, remotes=remote_repo, pull=pull_install):
+    intake.hold_in_review_run("release Kandu", "release")
     parser = argparse.ArgumentParser(description="Propose Kandu's next version and changelog entry from what was "
                                                  "merged, and on a yes open the release PR on the private copy.")
     parser.add_argument("--repo", help=f"owner/name of the private copy (default: the {ORIGIN} remote)")
     parser.add_argument("--yes", action="store_true", help="open the release PR without asking")
+    parser.add_argument("--auto", action="store_true",
+                        help="only while upstream.release_fixes is on: when a fix was merged since the last release, "
+                             "open the release PR, merge it and pull it into the install, asking nothing")
+    parser.add_argument("--local", default=DEFAULT_LOCAL_DIR,
+                        help="config directory, for --auto (default: local/)")
     args = parser.parse_args(argv)
     repo = args.repo or remotes(ORIGIN)
     if not repo:
         print(f"release: cannot tell the private copy from the {ORIGIN} remote; give --repo", file=sys.stderr)
         return 1
     try:
+        if args.auto:
+            if not fixes_released_by_itself(args.local):
+                print("release: upstream.release_fixes is off, so nothing is released by itself.")
+                return 0
+            auto(github or GitHub(), repo, upstream=remotes(UPSTREAM), pull=pull)
+            return 0
         run(github or GitHub(), repo, (lambda _: True) if args.yes else ask, upstream=remotes(UPSTREAM))
     except (ReleaseError, GitHubError) as e:
         print(f"release: {e}", file=sys.stderr)

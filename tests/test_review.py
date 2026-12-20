@@ -3,7 +3,7 @@ import unittest
 
 from kandu.review import (
     ReportError, blockers, carry_over, comment_for, fix_comment, fix_tried, update_comment, update_tried, hold_to_scope, open_after, parse_report,
-    reviews_on, validate_report, criteria_changed, criteria_fingerprint,
+    reviews_on, validate_report, criteria_changed, criteria_fingerprint, criteria_met, deferrals, refuse_deferral,
 )
 from kandu.sizing import criteria_list
 
@@ -122,6 +122,44 @@ class ScopeTest(unittest.TestCase):
         for findings in ([], [NOTE], [FINDING | {"path": "other.py"}]):
             with self.assertRaises(ReportError):
                 hold_to_scope(report(criteria=self.met("met", "not_met"), findings=findings), self.CRITERIA, ["b.py"])
+
+
+class DeferralTest(unittest.TestCase):
+    """A criterion only a later task can meet, judged `deferred` with the task it goes to (#286)."""
+    CRITERIA = ["It stops", "It says why"]
+
+    def deferred(self, **to):
+        return report(criteria=[{"criterion": "c", "result": "met"},
+                                {"criterion": "d", "result": "deferred"} | (to or {"to": "acme/web#4"})])
+
+    def test_a_deferred_criterion_names_the_task_it_goes_to(self):
+        validate_report(self.deferred(), [])
+        for to in ({"to": ""}, {"to": None}, {"to": 4}, {"other": "acme/web#4"}):
+            with self.assertRaises(ReportError):
+                validate_report(self.deferred(**to), [])
+
+    def test_a_deferred_criterion_needs_no_blocker_and_counts_as_done(self):
+        result = self.deferred()
+        self.assertEqual(hold_to_scope(result, self.CRITERIA, []), 0)
+        self.assertEqual(deferrals(result), [(2, "acme/web#4")])
+        self.assertTrue(criteria_met(result["criteria"]))
+        self.assertFalse(criteria_met(result["criteria"] + [{"criterion": "e", "result": "not_shown"}]))
+
+    def test_a_refused_deferral_is_a_criterion_not_met_with_a_blocker_naming_why(self):
+        result = self.deferred()
+        hold_to_scope(result, self.CRITERIA, [])
+        refuse_deferral(result, 2, "acme/web#4 does not wait on acme/web#1", 5)
+        self.assertEqual(result["criteria"][1], {"criterion": "It says why", "result": "not_met"})
+        [blocker] = blockers(result["findings"])
+        self.assertEqual((blocker["n"], blocker["criterion"]), (5, 2))
+        self.assertIn("may not move to acme/web#4: acme/web#4 does not wait on acme/web#1", blocker["body"])
+        self.assertFalse(criteria_met(result["criteria"]))
+        self.assertEqual(deferrals(result), [])
+
+    def test_the_review_shows_where_a_deferred_criterion_went(self):
+        result = self.deferred()
+        hold_to_scope(result, self.CRITERIA, [])
+        self.assertIn("- It says why: deferred to acme/web#4", comment_for(result, 1, []))
 
 
 class SecondReviewTest(unittest.TestCase):

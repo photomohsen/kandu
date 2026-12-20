@@ -87,6 +87,20 @@ class DebtTest(unittest.TestCase):
             self.assertEqual(debt.main(), 0)
         self.assertEqual(self.github.create_issue.call_args.args[:3], ("o/r", "T", "Later."))
 
+    def run_cli(self, *args):
+        argv = ["debt", "--local", str(self.local), *args]
+        with mock.patch("sys.argv", argv), mock.patch("sys.stdin", io.StringIO("Later.")), \
+                mock.patch("kandu.debt.load_config", return_value=self.config), \
+                mock.patch("kandu.debt.open_github", return_value=self.github) as opened, mock.patch("sys.stdout"):
+            self.assertEqual(debt.main(), 0)
+        return opened.call_args.kwargs["refresh"]
+
+    def test_a_list_reads_the_copy_without_reading_github_so_didban_starts_at_once(self):
+        self.assertFalse(self.run_cli("list"))
+
+    def test_a_change_reads_github_first(self):
+        self.assertTrue(self.run_cli("add", "--project", "site", "--title", "T", "--body-file", "-"))
+
 
 class DidbanOpensWithThemTest(unittest.TestCase):
     def test_they_reach_the_session(self):

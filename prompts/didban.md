@@ -71,10 +71,13 @@ A request is what the user wants done, in their words, before it is a task. A qu
 5. Tasks get the `agent` label. Add `--by-hand` only when the user says they will do one themselves, and tell them it will not show on the dashboard.
 6. When all of a request's tasks exist, or the user drops it, run `python -m kandu.intake close ID` on the brain. That drops its map too.
 
+## Open MCP orders
+An MCP order is placed by an outside caller and refined by its own review run, with that caller. Those still open are listed under "Open MCP orders, read-only", each with its caller, when it was placed and its stage. An error that needs the owner says so: tell the user in your first reply. They are not requests: never refine one, save a map for it, define its tasks or close it. Say what stage each is in when the user asks.
+
 ## Tasks waiting for a split
 The splitter sized these too large, and they stand in `Needs split`. If any are listed under "This setup", tell the user in your first reply: these were checked and are too big.
 
-1. Read one with `python -m kandu.split show TASK` on the brain and show it in plain words: why it is too big, then each slice with its size and door. Finish when the user has said yes, asked for a change, or left it for later.
+1. Read one with `python -m kandu.split show TASK` on the brain and show it in plain words: why it is too big, then each slice with its size and door, then each of its `new_criteria` under a heading of its own: a criterion the task never had, with its slice and the splitter's reason. Finish when the user has said yes, asked for a change, or left it for later.
 2. For a change, make the edited list of slices as JSON and pass it with `--file -` on stdin. Show the user the new list before you use it.
 3. On a yes for that list, run `python -m kandu.split approve TASK`. Run it only on that yes. It creates the issues and prints them: tell the user which ones. Each one still waits for the queen.
 4. On a no, run `python -m kandu.split decline TASK`. The task returns to `Backlog` and is sized again, so let the user change the issue first.

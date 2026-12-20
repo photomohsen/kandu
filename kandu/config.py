@@ -191,6 +191,7 @@ class Upstream:
     every_hours: int = 4           # how often the dashboard checks by itself; "Check now" checks at once
     project: str = ""              # the project in projects.yaml whose repo is this install's own copy
     issues: bool = False           # Didban's start lists the remote's open issues not marked seen; for its maintainer
+    release_fixes: bool = False    # for the public repo's maintainer: the deploy cuts a release by itself after a fix
 
 
 @dataclass
@@ -200,6 +201,8 @@ class Mcp:
     authorized_keys line `kandu mcp key-line NAME` prints; Kandu writes no key anywhere itself."""
     enabled: bool = False
     callers: list[str] = field(default_factory=list)
+    order_review: bool = False  # on: an MCP order is kept with its caller and a stage, which only its own run sets
+    tell_waiting_orders: bool = False  # on: an order left waiting for its caller over 7 days is told once on Telegram
 
 
 @dataclass
@@ -1530,7 +1533,9 @@ INSTALL_SETTINGS = {
     "upstream.branch": ("git", None),
     "upstream.every_hours": ("int", None),
     "upstream.project": ("text", None),
+    "upstream.release_fixes": ("bool", None),
     "mcp.enabled": ("bool", None),
+    "mcp.order_review": ("bool", None),
     "dashboard.bind": ("address", None),
     "dashboard.port": ("int", None),
 }

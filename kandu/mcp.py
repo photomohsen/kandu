@@ -58,10 +58,30 @@ def _schema(action):
     return item
 
 
-def tool_list():
-    """Every tool of the `kandu` command, with its description and input schema."""
+def served(name, order_review=False):
+    """Whether the MCP serves this tool: never a tool only an order's own run calls, the order review's own tools
+    only while `mcp.order_review` is on, and the tools that skip review only while it is off, so with it off the MCP
+    is as it was."""
+    if name in command.RUN_TOOLS:
+        return False
+    if order_review:
+        return name not in command.UNREVIEWED_TOOLS
+    return name not in command.REVIEW_TOOLS
+
+
+def closed(name):
+    """The refusal of a tool that skips review, while `mcp.order_review` is on: it names the order tools instead."""
+    return (f"{name} is not served while orders are reviewed: the review is the only way an order becomes tasks. "
+            "Place it with order_add, follow it with order_status, answer with order_reply, say yes with "
+            "order_approve, or take it back with order_withdraw")
+
+
+def tool_list(order_review=False):
+    """Every tool of the `kandu` command the MCP serves, with its description and input schema."""
     tools = []
     for name, sub in _subparsers().items():
+        if not served(name, order_review):
+            continue
         properties, required = {}, []
         for dest, action in _arguments(sub):
             properties[dest] = {**_schema(action), "description": action.help or dest}
@@ -116,11 +136,13 @@ def _argv(name, given):
 class Server:
     """Answers MCP's JSON-RPC messages, one at a time, by running the `kandu` command for each tool call."""
 
-    def __init__(self, caller, local_dir=DEFAULT_LOCAL_DIR, store=None, install_for=command.Install):
+    def __init__(self, caller, local_dir=DEFAULT_LOCAL_DIR, store=None, install_for=command.Install,
+                 order_review=False):
         self.caller, self.local_dir = caller, str(local_dir)
         self.install_for = install_for
         self.store = store or install_for(local_dir).store  # the event log the tools themselves write to
-        self.tools = {tool["name"]: tool for tool in tool_list()}
+        self.order_review = order_review
+        self.tools = {tool["name"]: tool for tool in tool_list(order_review)}
 
     def call(self, name, given):
         """Runs one tool as the command does. Returns (answer, None), or (None, Kandu's one-line reason)."""
@@ -146,6 +168,9 @@ class Server:
 
     def _call_tool(self, params):
         name, given = params.get("name"), params.get("arguments") or {}
+        if self.order_review and name in command.UNREVIEWED_TOOLS:
+            self._log(name, "refused")
+            return {"content": [{"type": "text", "text": closed(name)}], "isError": True}
         if name not in self.tools:
             self._log(UNKNOWN, "refused")
             raise RpcError(INVALID_PARAMS, "no such tool; tools/list gives them")
@@ -284,5 +309,6 @@ def run(argv, stdin=None, stdout=None, err=None, store=None, install_for=command
     if why:
         print(f"kandu mcp: {why}", file=err)
         return 1
-    Server(args.caller, args.local, store=store, install_for=install_for).serve(stdin, stdout)
+    Server(args.caller, args.local, store=store, install_for=install_for,
+           order_review=config.settings.mcp.order_review).serve(stdin, stdout)
     return 0

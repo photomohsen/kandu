@@ -10,7 +10,9 @@ import contextlib
 import fcntl
 import json
 import secrets
+import os
 import shlex
+import signal
 import sys
 import threading
 import time
@@ -22,7 +24,7 @@ from datetime import datetime, timedelta
 
 from pathlib import Path
 
-from . import agents, clean, debt, loops, mainred, merge, queen, questions, reference, review, show, sizing, split, tasks, waits
+from . import agents, clean, debt, intake, loops, mainred, merge, queen, questions, reference, review, show, sizing, split, tasks, waits
 from .config import DEFAULT_LOCAL_DIR, TECHNICAL_DEBT, ConfigError, load_config
 from .flights import Flights
 from .base import base_branch, missing as base_missing, missing_repos, record as record_base
@@ -31,11 +33,11 @@ from .github import (BLOCKER_MISSING, BLOCKER_PR_CLOSED, BREAKING_LABEL, TOKENS_
 from .mirror import open_github
 from .notify import (CHECK_NOT_RUN, LIVE_DOWN, PACE_LIMIT, QUEEN_LIMIT, SESSION_LIMIT, TESTS_FAIL_IN, WEEKLY_LIMIT,
                      limit_of, notifier_for)
-from .runner import (DEFAULT_LOGS_DIR, NO_TOOLS, READ_TOOLS, WORK_TOOLS, LocalWork, ReferenceTooBig, Runner, RunnerError,
-                     Unreachable, final_result)
-from .state import StateStore
+from .runner import (COMMAND_TIMEOUT_SECONDS, DEFAULT_LOGS_DIR, NO_TOOLS, READ_TOOLS, WORK_TOOLS, LocalWork,
+                     ReferenceTooBig, Runner, RunnerError, Unreachable, final_result)
+from .state import EVENT_FIELDS, StateStore
 from .tasks import TaskError
-from .tries import FAILURE_COMMENT, INTERNAL_TRIES, SIZING_FAILURE_COMMENT, count as count_tries
+from .tries import FAILURE_COMMENT, INTERNAL_TRIES, SIZING_FAILURE_COMMENT, count as count_tries, reasons as tries_reasons
 from .timer import start_next_cycle
 from .usage import UsageError, over_limit, pace, read_usage
 
@@ -51,6 +53,10 @@ WAITING_OUTCOMES = ("blocked", "needs_info", "failed")  # a task stopped on thes
 READ_ROLES = {"splitter": READ_TOOLS}  # roles that only read and answer; every other task role does the work
 BROKEN_REPLY = (agents.ReplyError, review.ReportError, split.ReportError)
 BASE_MOVED = "Base branch was modified"  # another merge landed first; GitHub asks to try once more
+# A fix round changed no code, but someone wrote on the PR after its last review (evidence of a run by hand, say):
+# the review's open items are reviewed once more on the same head, as a second review.
+RECHECK = "recheck_same_head"
+REVIEW_CAP = 3  # A PR's reviews Kandu runs by itself; one more waits for the user's «Back to work» (DESIGN §5).
 MERGE_TRIES = 3  # Kandu's own trouble is tried this often in a row before the task stops for a look.
 MERGE_RETRY_WAITS = (10, 30, 60)  # seconds before each quick new try of a merge GitHub refused for a moment
 MERGE_RETRY_EVERY = 60  # then one try about this often, until the cycle ends
@@ -60,6 +66,10 @@ STOPPED_BY_USER = "stopped by the user"
 CUT_OFF = "cycle time ran out while an agent was running"
 TIME_UP = "cycle time is up"
 GOES_ON = "work waits: the next cycle starts at once"  # the dashboard's word for a cycle that ended into the next one
+KILLED = "systemd ended the cycle: it ran past its time"  # SIGTERM at the unit's TimeoutStartSec (timer.py)
+ENDED = "systemd ended the cycle: a stop or a shutdown"  # SIGTERM before the deadline
+CUT_OFF_COUNTS_AFTER = 0.5  # a run cut off after this share of the cycle is a try: the step may not fit in one cycle
+START_MARGIN_MINUTES = 10  # no agent starts with less of the cycle left: it would only be cut off
 RETRYING = "GitHub refused the merge for a moment; Kandu tries it again by itself"
 USER_ANSWERS_ONE_WAY = "the user answers this project's one-way merges"  # why code refuses her yes to such a head
 WAITS_FOR_BLOCKER = "blocker {} is not merged yet"
@@ -287,6 +297,7 @@ class Supervisor:
         self.store = store
         self.github = github
         self.runner = runner
+        runner.before_command = self._before_command
         self.usage_reader = usage_reader
         self.local_dir = local_dir
         self.now = now or (lambda: datetime.now().astimezone())
@@ -579,6 +590,20 @@ class Supervisor:
             return today and today.next_step
         return None
 
+    def _too_late_to_start(self):
+        """True when so little of the cycle is left that a new agent would only be cut off at the deadline."""
+        if self.deadline is None:
+            return False
+        margin = min(START_MARGIN_MINUTES, self.config.settings.supervisor.max_cycle_minutes / 5)
+        return self.now() + timedelta(minutes=margin) >= self.deadline
+
+    def _before_command(self):
+        """A merge's tests, a deploy or a test run takes up to `COMMAND_TIMEOUT_SECONDS`, and systemd ends the cycle
+        that long after its deadline at most (`timer.py`). So none starts once the deadline has passed: one cut
+        off half done is worse than one the next cycle starts afresh."""
+        if self._hard_stop():
+            self._halt(TIME_UP)
+
     def _halt(self, reason):
         with self._lock:
             self.halt_reason = self.halt_reason or reason
@@ -754,7 +779,7 @@ class Supervisor:
     def _agent(self, task, role, cwd, prompt, tools, run_id, tokens=None, schema=None, resume=None):
         if self._stopping():
             raise CycleStop(STOPPED_BY_USER)  # not kept for the cycle: a resume lets the rest go on
-        reason = self._limit()
+        reason = self._limit() or (TIME_UP if self._too_late_to_start() else None)
         if reason is not None:
             self._halt(reason)
         if self._is_paused(task.project):
@@ -762,6 +787,7 @@ class Supervisor:
         if self.queen_held is not None:
             self._wait_for_queen(task, role)
         allowed, denied = tools
+        started = self.now()
         with self._lock:
             self.workers[task.key]["run_id"] = run_id
             self.moved += 1
@@ -776,7 +802,7 @@ class Supervisor:
             stop_one.unlink()
             raise StoppedByUser(f"{role} run {run_id} was stopped by the user")
         if result.stopped:
-            self._halt(CUT_OFF)
+            self._cut_off(task, role, run_id, started)
         if result.is_error:
             reason = self._limit()  # A run cut off by a limit is not the task's fault.
             if reason is not None:
@@ -799,6 +825,24 @@ class Supervisor:
         PR's current head, so it merges. Only these are driven while the queen's daily limit holds."""
         pr = self.github.find_pr(task.repo, task.number)
         return pr is not None and (pr["state"] == "MERGED" or pr["state"] == "OPEN" and self._approved(task, pr))
+
+    def _cut_off(self, task, role, run_id, started):
+        """A run the deadline killed. One that had most of the cycle is one of Kandu's own tries: the same step
+        started again from the start would only be cut off again, so after `INTERNAL_TRIES` the task stops for the
+        queen to look at, as any other trouble of Kandu's does. A run that started late is no try."""
+        minutes = (self.now() - started).total_seconds() / 60
+        if minutes < self.config.settings.supervisor.max_cycle_minutes * CUT_OFF_COUNTS_AFTER:
+            self._halt(CUT_OFF)
+        reason = f"{CUT_OFF}: {role} run {run_id} ran {minutes:.0f} minutes and was cut off"
+        earlier = tries_reasons(queen.all_events(self.store), task.key)
+        if len(earlier) + 1 >= INTERNAL_TRIES:
+            # The tries share one count with Kandu's other errors, so the reason says what each of them was.
+            cut = sum(r.startswith(CUT_OFF) for r in earlier) + 1
+            raise KanduTrouble(f"{reason}. {cut} of the last {len(earlier) + 1} tries were cut off"
+                               + ("; the step may not fit in one cycle" if cut == len(earlier) + 1 else
+                                  "; the others: " + "; ".join(r[:120] for r in earlier if not r.startswith(CUT_OFF))))
+        self._decide(task, "internal_error", reason)
+        self._halt(CUT_OFF)
 
     def _reply(self, task, role, cwd, tools, result, read, tokens=None, schema=None):
         """Returns `read(text)`. A reply it cannot read is asked for once more, in the same session: the work is
@@ -984,12 +1028,14 @@ class Supervisor:
         if task.breaking:  # before any merge, so the merged PR still says it was breaking
             self.github.mark_breaking(task.repo, pr)
         head = pr["headRefOid"]
-        round_number = len(reviews) + 1
+        round_number = len(review.own_reviews(reviews)) + 1
         self._phase(task, f"review round {round_number}")
         if changed:  # a first review of the new criteria: it uses up no fix round
             self._decide(task, "criteria_changed", f"the acceptance criteria changed since review round "
                                                    f"{len(reviews)}, so `{head}` is reviewed against them")
         to_fix = self._to_fix(task, reviews[-1]) if reviews and not changed else []
+        if reviews and not changed and not to_fix:
+            to_fix = self._resolved_merge(task, head, reviews)  # only the merge is reviewed, as a second review
         language = self.config.settings.language
         run_id = new_run_id(self.now())
         cwd = self.runner.prepare_review(task.project, task.repo, task.branch, head)
@@ -1029,6 +1075,10 @@ class Supervisor:
                          f"{len(stale)} results for findings no longer open: {[e.get('n') if isinstance(e, dict) else e for e in stale]}")
         if dropped:
             self._decide(task, "findings_dropped", f"{dropped} outside what this review may report")
+        if not to_fix:
+            moved = self._deferrals(task, report, criteria, reviews)
+            if moved:  # the criteria this round leaves on the issue, so the move sends the head to no new review
+                fingerprint = review.criteria_fingerprint([c for n, c in enumerate(criteria, 1) if n not in moved])
         findings = review.open_after(report, to_fix)
         self.github.comment_pr(task.repo, pr["number"],
                                review.comment_for(report, round_number, findings, second=bool(to_fix),
@@ -1036,8 +1086,30 @@ class Supervisor:
         self.store.record("review_finished", task=task.key, project=task.project.name, run_id=run_id,
                           round=round_number, head_sha=head, findings=len(findings),
                           blockers=len(review.blockers(findings)), door=report["door"],
-                          criteria_met=all(c["result"] == "met" for c in report["criteria"]),
+                          criteria_met=review.criteria_met(report["criteria"]),
                           wait_for_user=report["wait_for_user"], user_brief=report["user_brief"])
+
+    def _deferrals(self, task, report, criteria, reviews):
+        """Moves each criterion the reviewer judged `deferred` to the task it names, through the queen's own code
+        (`queen.check_move` and `queen.move_criterion`). A move code refuses, or one whose criterion changed on the
+        issue since the review read it, becomes a criterion not met with a blocker saying why. Every deferral is
+        checked before any moves, and they move last criterion first, since a move renumbers the criteria after it.
+        Returns the numbers of the criteria moved."""
+        allowed = []
+        for n, on in review.deferrals(report):
+            try:
+                text = queen.check_move(self.config.projects, self.github, task.key, on, n)
+                if n > len(criteria) or text != criteria[n - 1]:
+                    raise queen.MoveRefused("the issue's criteria changed during the review")
+            except queen.MoveRefused as e:
+                number = 1 + max([f["n"] for r in reviews for f in r["open"]] + [f["n"] for f in report["findings"]],
+                                 default=0)
+                review.refuse_deferral(report, n, str(e), number)
+                continue
+            allowed.append((n, on, text))
+        for n, on, text in sorted(allowed, reverse=True):
+            queen.move_criterion(self.store, self.github, task.project.name, task.key, on, n, text, {}, "reviewer")
+        return [n for n, _, _ in allowed]
 
     def _criteria(self, task):
         """The acceptance criteria of the task's issue. An issue that cannot be read ends this cycle's turn of the
@@ -1060,6 +1132,7 @@ class Supervisor:
         own run on this head."""
         log = new_run_id(self.now())
         with self._test_locks[task.project.name]:  # waits its turn: the review cannot start without the result
+            self._before_command()
             code = self.runner.run_test(task.project, cwd, log)
         passed = code == 0
         self.store.record("tests_passed" if passed else "tests_failed", task=task.key, project=task.project.name,
@@ -1120,6 +1193,48 @@ class Supervisor:
         here = {note["n"] for note in sized["notes"] if split.stays_in_pr(note)} if sized else set()
         return [f for f in last["open"] if f["blocker"] or f["n"] in here]
 
+    def _resolved_merge(self, task, head, reviews):
+        """The one item of a review of a head an update round made from the last reviewed head, by resolving the
+        conflicts of a merge of the base: the PR's own change was reviewed, so only the merge is. Else nothing."""
+        last = reviews[-1]
+        resolved = self.store.last_event("base_resolved", task=task.key, head_sha=head, from_sha=last["head_sha"])
+        if resolved is None:
+            return []
+        files = ", ".join(f"`{path}`" for path in resolved["files"])
+        n = 1 + max((f["n"] for r in reviews for f in r["open"]), default=0)
+        return [{"n": n, "blocker": True, "path": "", "line": None, "criterion": None,
+                 "body": f"Kandu merged the base branch into this PR, reviewed at `{last['head_sha']}`, and a worker "
+                         f"resolved its conflicts in {files}. Read `git diff {last['head_sha']} {head}` and the merge "
+                         "commit. `fixed` only if every conflict is resolved keeping the changes of both sides, no "
+                         "conflict marker is left, and nothing changed beyond what the base brought in."}]
+
+    def _over_review_cap(self, task, pr, reviews):
+        """Stops a task whose PR had REVIEW_CAP reviews, before another round: a review, or a fix round that leads
+        to one. The user's «Back to work» since the last review buys one more round. A review of a resolved merge
+        alone is not held: the PR's own change is not reviewed again."""
+        done = len(review.own_reviews(reviews))
+        if done < REVIEW_CAP or self._resumed_since_review(task):
+            return False
+        if reviews[-1]["head_sha"] != pr["headRefOid"] and self._resolved_merge(task, pr["headRefOid"], reviews):
+            return False
+        self.github.comment_pr(task.repo, pr["number"], f"Kandu stopped here: this PR had {done} reviews, the most "
+                                                        "Kandu runs by itself. «Back to work» buys one more round.")
+        self._finish(task, BLOCKED, "blocked")
+        self._decide(task, "review_cap", f"{done} reviews on this PR; another waits for the user's «Back to work»")
+        return True
+
+    def _resumed_since_review(self, task):
+        """True if the user sent the task back to work after its last review."""
+        for day in reversed(self.store.days()):
+            for event in reversed(self.store.events(day)):
+                if event.get("task") != task.key:
+                    continue
+                if event["type"] == "user_resumed":
+                    return True
+                if event["type"] == "review_finished":
+                    return False
+        return False
+
     def _to_debt(self, task, notes):
         """Reports notes to the queen, who parks them. Reported once, so a restart repeats nothing."""
         for note in notes:
@@ -1153,6 +1268,8 @@ class Supervisor:
         if not to_fix:
             return "approved_with_notes"
         if review.fix_tried(pr, account, pr["headRefOid"]) and not self._resumed_since_no_commit(task):
+            if review.written_since_review(pr):
+                return RECHECK
             return self._settle(task, pr, to_fix, "the fix round changed no code")
         return None
 
@@ -1172,7 +1289,7 @@ class Supervisor:
 
     def _fix(self, task, pr, reviews):
         """One fix round by a fresh worker on the same branch."""
-        self._round(task, pr, f"fix round {len(reviews)}", self._to_fix(task, reviews[-1]))
+        self._round(task, pr, f"fix round {len(review.own_reviews(reviews))}", self._to_fix(task, reviews[-1]))
 
     def _round(self, task, pr, phase, findings, cwd=None, mark=review.fix_comment):
         """A fresh worker on the same branch. A round that adds no commit is marked on the PR with `mark`, so it is
@@ -1210,7 +1327,9 @@ class Supervisor:
 
     def _update(self, task, pr):
         """Brings the project's base branch into the PR. Kandu merges; a worker only resolves the files in conflict.
-        The new head is reviewed again before any merge. Returns False if the task stopped here."""
+        A clean merge carries the head's review over to the new head; a merge a worker resolved is reviewed alone.
+        Returns False if the task stopped here."""
+        old = pr["headRefOid"]
         pending = mainred.waiting_for_update(self.store, task.project, task.repo)
         if pending is not None and task.key in pending["tasks"] and self.store.project_setting(task.project, "watch_main"):
             self.store.record("main_updated", project=task.project.name, repo=task.repo, commit=pending["commit"],
@@ -1219,7 +1338,7 @@ class Supervisor:
         if not conflicts:
             self._pick(task)
             self._phase(task, "update")
-            self._push_clean_merge(task, pr, cwd, base, run_id)
+            self._carry_review(task, pr, old, self._push_clean_merge(task, pr, cwd, base, run_id), base)
             return True
         conflict = {"n": 0, "blocker": True, "path": "", "line": None,
                     "body": f"{resolve_order(base, task.branch, conflicts)} Change nothing else."}
@@ -1239,7 +1358,30 @@ class Supervisor:
                                                             f"bring `{base}` in. {why}")
             self._finish(task, BLOCKED, "blocked")
             return False
+        head = self.github.pr(task.repo, pr["number"])["headRefOid"]
+        if head != old:  # its review looks at the merge alone
+            self.store.record("base_resolved", task=task.key, project=task.project.name, head_sha=head,
+                              from_sha=old, files=list(conflicts))
         return True
+
+    def _carry_review(self, task, pr, old, head, base):
+        """Carries the review of the PR's head over to `head`, a clean merge of the base on it: the PR's own change
+        is the same, so it is not reviewed again. The merge gate still tests the new head. Questions the user
+        answered on the old head stay answered."""
+        reviews = review.reviews_on(pr, self.config.settings.github.account)
+        seen = self.store.last_event("review_finished", task=task.key, head_sha=old)
+        if head == old or not reviews or reviews[-1]["head_sha"] != old or seen is None:
+            return
+        still = {q["question"] for q in questions.open_questions(self.store) if q["task"] == task.key}
+        asked = [q for q in seen["wait_for_user"] if q in still]
+        self.github.comment_pr(task.repo, pr["number"], review.carried_comment(reviews[-1], head, base, asked))
+        self.store.record("review_finished", **{k: seen[k] for k in EVENT_FIELDS["review_finished"]}
+                          | {"head_sha": head, "wait_for_user": asked})
+        sized = self.store.last_event("notes_sized", task=task.key, head_sha=old)
+        if sized is not None:
+            self.store.record("notes_sized", **{k: sized[k] for k in EVENT_FIELDS["notes_sized"]} | {"head_sha": head})
+        self._decide(task, "review_carried", f"review round {reviews[-1]['round']} on `{old}` carried over to "
+                                             f"`{head}`, a clean merge of {base}")
 
     def _merge_base(self, task):
         """Kandu merges the project's base branch into the task's pushed branch, in its worktree.
@@ -1256,9 +1398,11 @@ class Supervisor:
         """Pushes a merge of the base that stopped at no conflict, with no agent."""
         self.runner.push_branch(task.project, cwd, task.branch)
         self._decide(task, "base_merged", f"{base} merged into the PR with no conflict, run {run_id}")
-        if self._head_after_push(task, pr) == pr["headRefOid"] and pr.get("mergeable") == "CONFLICTING":
+        head = self._head_after_push(task, pr)
+        if head == pr["headRefOid"] and pr.get("mergeable") == "CONFLICTING":
             # Nothing new to push, yet GitHub sees a conflict: marked, so this head is not tried again.
             self.github.comment_pr(task.repo, pr["number"], review.update_comment(pr["headRefOid"]))
+        return head
 
     def _update_waits(self, task, pr):
         """A conflicting PR gets no update round while a blocking task is open: it cannot merge before that task,
@@ -1564,6 +1708,7 @@ class Supervisor:
             if worked:
                 self._decide(task, outcome, waits.REASONS_APART.join([waits.USER_DECIDES, *self._holds(task, pr)]))
             return False
+        self._before_command()
         self._pick(task)
         self._phase(task, "merge")
         with self._lock:
@@ -1743,6 +1888,7 @@ class Supervisor:
         run_id = new_run_id(self.now())
         self._phase(task, "deploy")
         with self._deploy_locks[project.name]:
+            self._before_command()
             base = self._base(task.project, task.repo)
             cwd = self.runner.prepare_review(project, task.repo, "kandu/deploy", f"origin/{base}")
             code = self.runner.run_command(project, cwd, project.deploy.command, run_id, secrets=True, scoped=False)
@@ -1787,6 +1933,8 @@ class Supervisor:
                 return
         self._finish(task, DONE, "merged")
         self.merged[task.project.name] += 1
+        if self.merged[task.project.name] == END_CHECK_MERGES:
+            self.store.record("check_due", project=task.project.name)  # kept, so a cycle cut short loses no check
         try:
             # GitHub closes the issue from the PR's `Closes #N` only when the repo lets it, so Kandu does it too:
             # a blocker whose issue stays open holds every task after it (`open_blockers`).
@@ -1905,7 +2053,8 @@ class Supervisor:
         slices = report.get("slices") or []
         if slices:
             self.store.write_split(task.key, {"title": task.title, "reason": report["reason"], "slices": slices,
-                                              "user_text": split.user_text(report)})
+                                              "user_text": split.user_text(report),
+                                              "new_criteria": split.new_criteria(slices)})
         self.github.set_field(task.project.board, task.url, "Size", report["size"])
         self.store.record("task_sized", task=task.key, project=task.project.name, run_id=run_id, size=report["size"],
                           files=report["files"], door=report["door"], criteria=sizing.criteria_in(item.body),
@@ -1983,10 +2132,27 @@ class Supervisor:
                     problems.append(LIVE_DOWN)
         return problems
 
+    def _checks_due(self):
+        """The projects whose newest `check_due` is newer than their last `project_checked`: a check that a cycle ran
+        out of time for, or that systemd cut off, is still due in the next one. Read in one pass over the log."""
+        due = set()
+        for event in queen.all_events(self.store):
+            if event["type"] == "check_due":
+                due.add(event["project"])
+            elif event["type"] == "project_checked":
+                due.discard(event["project"])
+        return due
+
     def _end_checks(self):
-        """A machine that does not answer gets no check: a dropped connection says nothing of the project."""
+        """A machine that does not answer gets no check: a dropped connection says nothing of the project. Past the
+        deadline none starts, as systemd would end the cycle in the middle of its tests (`_before_command`): it is
+        recorded, and stays due for the next cycle."""
+        due = self._checks_due()
         for project in self.config.projects:
-            if self.merged[project.name] < END_CHECK_MERGES or self._is_paused(project) or self._stopping():
+            if project.name not in due or self._is_paused(project) or self._stopping():
+                continue
+            if self._hard_stop():
+                self.store.record("check_deferred", project=project.name)
                 continue
             project = self._here(project)
             if not self._reachable(project.machine):
@@ -1994,6 +2160,9 @@ class Supervisor:
                 continue
             try:
                 problems = self._check_project(project)
+            except CycleStop:  # the deadline passed during it (`_before_command`)
+                self.store.record("check_deferred", project=project.name)
+                continue
             except Unreachable:
                 problems = None
             except (GitHubError, RunnerError) as e:
@@ -2046,10 +2215,20 @@ class Supervisor:
                 return
             reviews = review.reviews_on(pr, self.config.settings.github.account)
             if not reviews or reviews[-1]["head_sha"] != pr["headRefOid"] or self._criteria_moved(task, reviews[-1]):
+                if reviews and self._over_review_cap(task, pr, reviews):
+                    return
                 self._review(task, pr, reviews)
             else:
                 outcome = self._outcome(task, pr, reviews)
-                if outcome is None:
+                if outcome == RECHECK:
+                    if self._over_review_cap(task, pr, reviews):
+                        return
+                    self._decide(task, RECHECK, "a fix round changed no code, and someone wrote on the PR since its "
+                                                "last review: its open items are reviewed again on this head")
+                    self._review(task, pr, reviews)
+                elif outcome is None:
+                    if self._over_review_cap(task, pr, reviews):
+                        return
                     self._fix(task, pr, reviews)
                 elif self._wrong_base(task, pr):
                     return
@@ -2261,7 +2440,8 @@ class Supervisor:
                 "splits": [{"task": proposal["task"], "title": proposal["title"], "reason": proposal["reason"],
                             "proposal": split.fingerprint(proposal),
                             "slices": [{"title": part["title"], "size": part["size"], "door": part["door"]}
-                                       for part in proposal["slices"]]}
+                                       for part in proposal["slices"]],
+                            "new_criteria": proposal.get("new_criteria", [])}
                            for owner, proposal in splits if owner is project],
             })
         return view
@@ -2297,12 +2477,16 @@ class Supervisor:
         tasks = sorted({e["task"] for e in news if e.get("task")} | {w["task"] for p in view for w in p["waiting"]})
         steps = {task: done for task, done in queen.steps_on(events, tasks).items() if done}
         stopped = queen.stopped_tasks(news, [w["task"] for p in view for w in p["waiting"]])
+        full = queen.in_full(before, news, stopped, self.store.today(),
+                             {w["task"]: p["project"] for p in view for w in p["waiting"]})
         prompt = agents.queen_prompt(queen.prompt_events(news), view, steps,
                                      settings.queen_max_retries, self.config.settings.language,
                                      self.store.today(), queen.unparked(events),
                                      settings.queen_drop_blockers,
                                      [(key, self._item_text(item.repo, item.number)) for key, (_, item) in zip(keys, backlog)],
-                                     [self._stopped_texts(key, events) for key in stopped])
+                                     [self._stopped_texts(key, events) if key in full
+                                      else {"task": key, "last_note": queen.last_note(events, key)}
+                                      for key in stopped])
         allowed, denied = agents.role_tools(self._rules("queen"))
         run_id = new_run_id(self.now())
         self.queen_run = run_id
@@ -2523,6 +2707,10 @@ class Supervisor:
         body = self.github.issue_text(item.repo, item.number)["body"]
         if (repo, int(number)) in blockers_in(body, item.repo):
             return f"it already waits on {on}"
+        try:
+            loops.refuse_loop(self.github, task, [on], task)
+        except loops.LoopRefused as e:
+            return str(e)
         self.github.edit_issue(item.repo, item.number, item.title, queen.with_blocker(body, item.repo, on))
         return None
 
@@ -2596,6 +2784,9 @@ class Supervisor:
                    f"reviews it again against them"
         if why is not None:
             return why
+        asked = queen.her_open_ask(queen.all_events(self.store), task, head)
+        if asked is not None:
+            return f"you asked the user about this head at {asked['ts']}; only the user's answer settles it"
         if not self.store.project_setting(project, "queen_answers_one_way"):
             asked = [q for q in questions.open_questions(self.store) if q["task"] == task]
             if reviewed["door"] != "two-way" or reviewed["wait_for_user"] or asked:
@@ -2715,6 +2906,16 @@ class Supervisor:
             if waiting and not told and now - datetime.fromisoformat(since) >= limit:
                 self.store.record("machine_unreachable", machine=machine, since=since, waiting=len(waiting))
         self.unreachable = unreachable
+
+    def _watch_orders(self):
+        """With `mcp.tell_waiting_orders` on, an MCP order left waiting for its caller over 7 days is logged once,
+        never again for that order, so the user hears of it once."""
+        if not self.config.settings.mcp.tell_waiting_orders:
+            return
+        for order in intake.left_waiting(self.store, self.now()):
+            if self.store.last_event("order_left_waiting", order=order["id"]) is None:
+                self.store.record("order_left_waiting", order=order["id"], caller=order["caller"],
+                                  stage=order["stage"]["stage"], since=order["stage_at"])
 
     def _over_budget(self, task):
         """A project at its daily limit starts nothing, however its task reached `Ready`."""
@@ -2866,6 +3067,7 @@ class Supervisor:
             except (GitHubError, RunnerError) as e:
                 self.queen_trouble = type(e).__name__
             reason = self._work_through_board()
+            self._end_checks()  # also when nothing was ready: a check an earlier cycle ran out of time for
             if self.queen_held is not None:
                 reason = self.queen_held  # the sleep names her limit, so the user hears of it once that day
         try:
@@ -2875,6 +3077,7 @@ class Supervisor:
         self._tell_open_flights()
         self._clean(clean_since)
         self._watch_machines()
+        self._watch_orders()
         if self._stopping():
             reason = STOPPED_BY_USER  # the runs at work finished their step; the user stopped the rest
         shown = reason
@@ -2954,7 +3157,6 @@ class Supervisor:
         if not tasks:
             return "waiting for a machine"
         self._schedule(tasks)
-        self._end_checks()
         return self.halt_reason or "tasks ran out"
 
     def dry_run(self):
@@ -2978,6 +3180,35 @@ def _locked_cycle(supervisor):
             print("supervisor: another cycle is running")
             return
         print(f"supervisor: {supervisor.cycle()}")
+
+
+KILLED_WAIT_SECONDS = 60  # what the end of a killed cycle may take before the process ends anyway
+
+
+def _killed(supervisor, notifier):
+    """systemd ends a cycle with SIGTERM, which no `except` sees: at the unit's timeout, or on a stop or a shutdown.
+    The cycle's end is still written, with which of the two it was, and the runs and commands still running are
+    ended: each is in a scope of its own, which systemd's end of the cycle does not reach. Only a timeout is told as
+    a crash, and the dashboard shows Kandu asleep. Then the process ends as SIGTERM would have ended it.
+
+    The work runs in a thread of its own, waited for at most `KILLED_WAIT_SECONDS`: the signal may come while this
+    thread holds a lock the notifier or the snapshot needs, and a wait for it here would never end."""
+    def finish():
+        ran_past = supervisor.deadline is not None and supervisor.now() >= supervisor.deadline + timedelta(
+            seconds=COMMAND_TIMEOUT_SECONDS)
+        reason = KILLED if ran_past else ENDED
+        supervisor.store.record("supervisor_slept", reason=reason, next_wake=None, limit_ends=None)
+        supervisor.runner.stop_all()
+        if ran_past and notifier is not None:
+            notifier.crashed()
+        supervisor._snapshot("asleep", reason)
+
+    try:
+        helper = threading.Thread(target=finish, daemon=True)
+        helper.start()
+        helper.join(KILLED_WAIT_SECONDS)
+    finally:
+        os._exit(128 + signal.SIGTERM)
 
 
 def main():
@@ -3010,6 +3241,7 @@ def main():
     notifier = notifier_for(config.settings, store, args.local, config.projects)
     if notifier is not None:
         store.listeners.append(notifier.on_event)
+    signal.signal(signal.SIGTERM, lambda signum, frame: _killed(supervisor, notifier))
     try:
         _locked_cycle(supervisor)
     except Exception as e:

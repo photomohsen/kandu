@@ -205,16 +205,17 @@ class MainRedTest(Base):
         self.store.record("main_green", project="website", repo=REPO, commit=MAIN2)
         self.main = MAIN2
 
-    def test_main_is_brought_into_a_pr_that_waited_and_the_new_head_is_reviewed_then_merged(self):
+    def test_main_is_brought_into_a_pr_that_waited_and_its_review_carries_over_then_it_merges(self):
         self.go_red_with_a_waiting_pr()
         self.main_passes()
         self.runner.on_push = lambda: self.github.prs[(REPO, 1)].update(headRefOid=SHA2)
-        self.runner.steps = [report(SHA2), self.PASS]
+        self.runner.steps = [self.PASS]
         self.cycle()
         self.assertEqual(self.runner.merged, [("/worktree", "main")])
         self.assertEqual([e["task"] for e in self.events("main_updated")], [KEY])
-        self.assertEqual(len(self.runner.runs), 3)  # the first review, the review of the new head, the live check: no worker
-        self.assertEqual(self.github.merges, [SHA2])  # only after its own review
+        self.assertEqual(len(self.runner.runs), 2)  # the first review and the live check: no worker, no second review
+        self.assertIn("review_carried", [e["decision"] for e in self.events("decision")])
+        self.assertEqual(self.github.merges, [SHA2])
 
     def test_main_is_brought_in_once_for_one_green(self):
         self.go_red_with_a_waiting_pr()
@@ -232,7 +233,7 @@ class MainRedTest(Base):
         def resolves():
             self.github.prs[(REPO, 1)]["headRefOid"] = SHA2
             return '{"status": "pushed"}'
-        self.runner.steps = [resolves, report(SHA2), self.PASS]
+        self.runner.steps = [resolves, report(SHA2, earlier=[{"n": 1, "result": "fixed", "body": "ok"}]), self.PASS]
         self.cycle()
         self.assertIn("stopped at conflicts in `a.py`", self.runner.runs[1].prompt)
         self.assertEqual(self.runner.runs[1].cwd, "/worktree")

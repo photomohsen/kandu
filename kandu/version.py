@@ -21,6 +21,7 @@ SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
 CHANGELOG_FILE = "CHANGELOG.md"
 ENTRY_HEAD = re.compile(r"^## (\S+)")
 RELEASE_PAGE = "https://github.com/{repo}/releases/tag/v{version}"
+FIXES_HEADING = re.compile(r"^### Fixes\s*$", re.M)  # the changelog group of bug fixes, as kandu.release writes it
 
 
 def installed(install_dir=upstream.INSTALL_DIR):
@@ -78,24 +79,32 @@ def due(store, now):
 
 
 def read_latest(store, github, repo, now=None):
-    """Reads the newest release once and logs it: `release_read`, or `release_read_failed` with GitHub's reason."""
+    """Reads the newest releases once and logs the newest: `release_read`, with the tags of those whose text has a
+    Fixes group, or `release_read_failed` with GitHub's reason."""
     try:
-        release = github.latest_release(repo)
+        found = [r for r in github.releases(repo) if _number(r["tag"]) is not None]
+        if not found:
+            raise GitHubError(f"{repo} has no release")
     except GitHubError as e:
         return store.record("release_read_failed", now=now, repo=repo, reason=str(e)[:REASON_CHARS])
-    return store.record("release_read", now=now, repo=repo, tag=release["tag"], url=release["url"])
+    newest = max(found, key=lambda r: _number(r["tag"]))
+    fixes = [r["tag"] for r in found if FIXES_HEADING.search(r["body"])]
+    return store.record("release_read", now=now, repo=repo, tag=newest["tag"], url=newest["url"], fixes=fixes)
 
 
 def status(store, repo, install_dir=upstream.INSTALL_DIR):
     """What the header's badge shows, from the log alone: the install's version, and the newest release of `repo` when
     the last read found one. `latest` is None without an upstream or after a failed read; `tried_at` says when it last
-    tried."""
+    tried. `required` is true when a release newer than the install fixes a bug (`fixed_in` names them): the update
+    is then required, not only offered."""
     mine = installed(install_dir)
     last = last_try(store)
     good = repo is not None and last is not None and last["type"] == "release_read" and last["repo"] == repo
     latest = last["tag"] if good else None
+    fixed_in = [tag for tag in (last.get("fixes") or []) if mine is not None and is_newer(tag, mine)] if good else []
     return {"installed": mine, "upstream": repo, "latest": latest, "url": last["url"] if good else None,
             "up_to_date": None if latest is None or mine is None else not is_newer(latest, mine),
+            "required": bool(fixed_in), "fixed_in": fixed_in,
             "tried_at": last and last["ts"], "failed": last is not None and last["type"] == "release_read_failed"}
 
 

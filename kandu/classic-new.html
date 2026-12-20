@@ -45,6 +45,7 @@ input, select, textarea.field-text { font:400 14px/1.4 var(--sans); min-height:3
 .version { min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:600; color:var(--muted); background:var(--sunken); border:1px solid var(--line); border-radius:999px; padding:2px 9px; text-decoration:none; }
 .version.latest { color:var(--good); }
 .version.newer { color:var(--accent); border-color:var(--honey); }
+.version.required { color:#fff; background:var(--bad); border-color:var(--bad); }  /* a newer release fixes a bug */
 a.version[href]:hover { text-decoration:underline; }
 .upgrade { display:grid; gap:10px; padding:14px 16px; background:var(--surface); border:1px solid var(--honey); border-radius:12px; }
 .upgrade-head { display:flex; align-items:center; gap:10px 14px; flex-wrap:wrap; }
@@ -501,7 +502,7 @@ body.first-run > header.top, body.first-run > main { display:none; }
     <div class="side">
       <div class="card pad"><h2 class="card-title" data-t="active_workers"></h2><div id="workers"></div></div>
       <div class="card pad" id="queenbox" hidden><h2 class="card-title" data-t="queen"></h2><div id="queen"></div></div>
-      <div class="card pad" id="requestsbox" hidden><h2 class="card-title" data-t="open_requests"></h2><div id="requests"></div></div>
+      <div class="card pad" id="requestsbox" hidden><h2 class="card-title" data-t="open_requests"></h2><div id="requests"></div><div id="orders"></div></div>
     </div>
   </section>
   <section data-panel="meadow" class="card meadow" hidden><div id="fieldtabs" class="fieldtabs"></div><div id="scene"></div><div id="comb" class="comb"></div><div id="legend" class="legend"></div></section>
@@ -1155,7 +1156,7 @@ const openRequests = new Set();  // a re-render keeps the maps the user opened
 async function refreshRequests() {
   const body = await get("/requests");
   $("requestsbox").hidden = !body.show_requests;
-  if (body.show_requests) renderRequests(body.projects);
+  if (body.show_requests) { renderRequests(body.projects); renderOrders(body.orders || []); }
 }
 
 // Read-only: a map is changed in Didban, never here.
@@ -1165,6 +1166,20 @@ function renderRequests(projects) {
   const request = r => `<details data-request="${esc(r.id)}"${openRequests.has(r.id) ? " open" : ""}><summary dir="auto">${esc(r.text)}</summary>${map(r.map)}</details>`;
   $("requests").innerHTML = projects.length ? projects.map(p => `<h3>${p.project === null ? t("no_project_yet") : bdi(p.project)}</h3>${p.requests.map(request).join("")}`).join("")
     : `<div class="empty">${t("no_requests")}</div>`;
+}
+
+// Read-only: open MCP orders by stage, each with its age; an error only the owner can fix says so. Their review runs
+// refine them, never the owner here.
+const ageOf = iso => {
+  const minutes = Math.max(0, Math.floor((Date.now() - new Date(iso)) / 60000));
+  return minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
+};
+function renderOrders(stages) {
+  const order = o => `<div data-order="${esc(o.id)}"><span dir="auto">${esc(o.text)}</span>
+    <small class="muted"> · ${bdi(o.caller)}${o.placed_at ? ` · <span dir="ltr" title="${esc(o.placed_at)}">${esc(ageOf(o.placed_at))}</span>` : ""}</small>
+    ${o.line ? `<div class="muted" dir="auto">${o.needs_owner ? `<span class="badge" style="--c:#d9604f">${t("order_needs_owner")}</span> ` : ""}${esc(o.line)}</div>` : ""}</div>`;
+  $("orders").innerHTML = stages.length ? `<h3>${t("mcp_orders")}</h3>` + stages.map(s => `<h4>${t("order_stage_" + s.stage)}</h4>${s.orders.map(order).join("")}`).join("")
+    : "";
 }
 
 // Whether the queen may ask to drop a blocker: off until the user turns it on here.
@@ -1346,11 +1361,12 @@ function renderVersion(v) {
   const mine = v.installed || t("version_no_version");
   const tried = v.tried_at ? t("version_tried").replace("{at}", when(v.tried_at)) : t("version_never_tried");
   const said = v.up_to_date === true ? t("version_latest").replace("{v}", mine)
+    : v.required ? t("version_required").replace("{v}", mine).replace("{latest}", v.latest)
     : v.up_to_date === false ? t("version_newer").replace("{v}", mine).replace("{latest}", v.latest)
     : t("version_unknown").replace("{v}", mine).replace("{tried}", tried);
   box.textContent = said;
   box.title = said;
-  box.className = `version ${v.up_to_date === true ? "latest" : v.up_to_date === false ? "newer" : "unknown"}`;
+  box.className = `version ${v.up_to_date === true ? "latest" : v.required ? "newer required" : v.up_to_date === false ? "newer" : "unknown"}`;
   if (v.up_to_date === false && v.url) {
     box.href = v.url;
     box.target = "_blank";
@@ -1750,8 +1766,8 @@ const INSTALL_GROUPS = [
   ["ins_group_claude", ["claude.models.worker", "claude.models.reviewer", "claude.models.splitter", "claude.models.live_check", "claude.models.queen", "claude.models.bazras", "claude.login_warn_days", "claude.limits.week_starts"]],
   ["ins_group_queen", ["supervisor.queen", "supervisor.queen_max_retries", "supervisor.queen_daily_token_limit"]],
   ["ins_group_work", ["supervisor.max_parallel_sizers", "supervisor.auto_merge", "supervisor.auto_revert", "supervisor.unreachable_alert_hours", "bazras.at", "watchdog.enabled"]],
-  ["ins_group_upstream", ["upstream.enabled", "upstream.remote", "upstream.branch", "upstream.every_hours", "upstream.project"]],
-  ["ins_group_mcp", ["mcp.enabled"]],
+  ["ins_group_upstream", ["upstream.enabled", "upstream.remote", "upstream.branch", "upstream.every_hours", "upstream.project", "upstream.release_fixes"]],
+  ["ins_group_mcp", ["mcp.enabled", "mcp.order_review"]],
   ["ins_group_dashboard", ["dashboard.bind", "dashboard.port"]],
 ];
 let insOwners = null;  // the owners GitHub listed, once "Choose from GitHub" asked
@@ -2598,6 +2614,13 @@ function sheetView(task, s, queue, {review, info, proposal}) {
           steps: steps.map(stepOf), wait: wait || null, language: s.language};
 }
 
+// The criteria a split adds that its task never had, apart from the slices, each with the splitter's reason.
+function newCriteria(proposal) {
+  const added = proposal.new_criteria || [];
+  return added.length ? `<div class="sheet-box-head tone-amber">${t("new_criteria")}</div>${added.map(c =>
+    `<div><b>${num(c.slice)}. <span dir="auto">${esc(c.title)}</span></b>: <span dir="auto">${esc(c.criterion)}</span><div class="muted" dir="auto">${esc(c.reason)}</div></div>`).join("")}` : "";
+}
+
 function sheetBody(v) {
   const link = (url, label) => url ? `<a class="textlink" href="${esc(url)}" target="_blank" rel="noopener">${label} ↗</a>` : "";
   const phases = v.phases.map(p => `<div class="phase ${p.at}"><i class="hex"></i><span>${esc(p.label)}</span></div>`).join("");
@@ -2609,7 +2632,7 @@ function sheetBody(v) {
   const slices = v.proposal ? `<div class="sheet-box"><div class="sheet-box-head">${t("proposed_slices")}</div><div dir="auto">${esc(own?.reason || v.proposal.reason)}</div>
     ${v.proposal.slices.map((slice, i) => `<details class="round"><summary>${num(i + 1)}. <span dir="auto">${esc(own?.slices[i].title || slice.title)}</span></summary><div class="round-body">
     <div class="chips"><span class="chip">${esc(tr(slice.size))}</span><span class="chip">${num(slice.files)} ${t("files_touched")}</span><span class="chip">${esc(tr(slice.door))}</span></div>
-    <div class="slice-body" dir="auto">${esc(own?.slices[i].body || slice.body)}</div></div></details>`).join("")}<p class="muted">${t("split_decline_hint")}</p></div>` : "";
+    <div class="slice-body" dir="auto">${esc(own?.slices[i].body || slice.body)}</div></div></details>`).join("")}${newCriteria(v.proposal)}<p class="muted">${t("split_decline_hint")}</p></div>` : "";
   const counted = tokens => tokens.total - tokens.cache_read;  // as the daily limit counts them
   const cost = v.item?.column === "Done" && v.info?.cost ? `<div class="chips">${v.info.outcome ? `<span class="chip">${esc(tr(v.info.outcome))}</span>` : ""}<span class="chip">${t("cost_tokens")}: ${num(counted(v.info.cost.total))}</span></div>` : "";
   const r = v.review;

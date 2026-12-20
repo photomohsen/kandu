@@ -3,7 +3,7 @@ import re
 import unittest
 from pathlib import Path
 
-from kandu import queen
+from kandu import agents, queen
 
 ROOT = Path(__file__).resolve().parent.parent
 PROMPTS = ROOT / "prompts"
@@ -79,7 +79,8 @@ class TemplatesTest(unittest.TestCase):
 
     def test_the_reviewer_names_the_task_that_could_carry_a_criterion(self):
         text = (PROMPTS / "reviewer.md").read_text(encoding="utf-8")
-        self.assertIn('a criterion only a later task can meet, when one is under "Tasks that wait on this one"', text)
+        self.assertIn('judge it `deferred` and name that task in `to`', text)
+        self.assertIn('"result": "met | not_met | not_shown | deferred"', text)
 
     def test_pr_template_states_the_blast_radius(self):
         self.assertEqual(headings(PROMPTS / "templates" / "pr.md"), ["Summary", "Evidence", "Blast radius"])
@@ -179,6 +180,22 @@ class PromptsTest(unittest.TestCase):
         text = (PROMPTS / "splitter-notes.md").read_text(encoding="utf-8")
         note = json.loads(re.search(r"```json\n(.+?)```", text, re.DOTALL).group(1))["notes"][0]
         self.assertEqual(set(note), {"n", "size", "files", "door", "reason", "title", "body"})
+
+    def test_the_split_report_shows_where_each_slice_criterion_comes_from(self):
+        text = (PROMPTS / "splitter.md").read_text(encoding="utf-8")
+        part = json.loads(re.search(r"```json\n(.+?)```", text, re.DOTALL).group(1))["slices"][0]
+        self.assertEqual(set(part), set(agents.SPLIT_SCHEMA["properties"]["slices"]["items"]["required"]))
+        self.assertIn({"parent": None, "reason": "..."}, part["sources"])
+        self.assertIn("Code refuses a report in which a criterion has neither, or a criterion of the task is in no "
+                      "slice", text)
+
+    def test_the_queen_accepts_a_new_criterion_only_when_the_slices_meet_it(self):
+        text = (PROMPTS / "queen.md").read_text(encoding="utf-8")
+        self.assertIn("its slices meet each new criterion with no task after them", text)
+
+    def test_didban_shows_the_new_criteria_apart(self):
+        text = (PROMPTS / "didban.md").read_text(encoding="utf-8")
+        self.assertIn("then each of its `new_criteria` under a heading of its own", text)
 
     def test_didban_is_told_where_its_sources_are(self):
         self.assertIn("`didban.knowledge`", (PROMPTS / "didban.md").read_text(encoding="utf-8"))

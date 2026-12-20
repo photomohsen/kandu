@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 from kandu.config import Board
 from kandu.github import BoardItem, GitHubError, Missing
-from kandu.mirror import PUSH_SETTLE_TRIES, FRESH_SECONDS, MISSING_CARD_TRIES, MISSING_SECONDS, Mirror
+from kandu.mirror import PUSH_SETTLE_TRIES, FRESH_SECONDS, MISSING_CARD_TRIES, MISSING_SECONDS, REPO_EVERY_SECONDS, Mirror
 from kandu.state import StateStore
-from kandu.sync import sync
+from kandu.sync import BOARD_EVERY_SECONDS, sync
 from kandu.tasks import label_by_hand
 
 BOARD = Board(owner="acme", number=1, columns={"Ready": "Todo"})
@@ -327,6 +327,42 @@ class MirrorTest(unittest.TestCase):
         self.now += 1
         self.mirror.refresh(config)
         self.assertEqual(self.names(), ["read_board", "read_repo"] * 2)
+
+    def test_the_timers_sync_reads_a_board_less_often_than_its_repos(self):
+        config = SimpleNamespace(projects=[SimpleNamespace(board=BOARD, repos=[REPO])])
+        self.mirror.refresh(config, max_age=0, board_max_age=BOARD_EVERY_SECONDS)
+        self.now += 600
+        self.mirror.refresh(config, max_age=0, board_max_age=BOARD_EVERY_SECONDS)
+        self.now += BOARD_EVERY_SECONDS
+        self.mirror.refresh(config, max_age=0, board_max_age=BOARD_EVERY_SECONDS)
+        self.assertEqual(self.names(), ["read_board", "read_repo", "read_repo", "read_board", "read_repo"])
+
+    def test_a_repo_whose_probe_shows_no_change_is_not_read_whole(self):
+        config = SimpleNamespace(projects=[SimpleNamespace(board=None, repos=[REPO])])
+        marks = {REPO: "a"}
+        self.remote.probe_repos = lambda repos: self.remote._call("probe", list(repos)) or dict(marks)
+        self.mirror.refresh(config, max_age=0)  # the first read is whole, with its mark
+        self.now += 600
+        self.mirror.refresh(config, max_age=0)  # the same mark: no read
+        marks[REPO] = "b"
+        self.now += 600
+        self.mirror.refresh(config, max_age=0)  # it changed: read whole
+        self.now += REPO_EVERY_SECONDS
+        self.mirror.refresh(config, max_age=0)  # the same mark, but the copy is old: read whole all the same
+        self.assertEqual(self.names(), ["probe", "read_repo", "probe", "probe", "read_repo", "probe", "read_repo"])
+
+    def test_a_refused_probe_reads_every_repo_whole(self):
+        config = SimpleNamespace(projects=[SimpleNamespace(board=None, repos=[REPO])])
+        self.remote.probe_repos = lambda repos: {REPO: "a"}
+        self.mirror.refresh(config, max_age=0)
+
+        def refused(repos):
+            raise GitHubError("HTTP 502")
+
+        self.remote.probe_repos = refused
+        self.now += 600
+        self.mirror.refresh(config, max_age=0)
+        self.assertEqual(self.names(), ["read_repo", "read_repo"])
 
     def test_a_refused_read_keeps_the_copy_and_goes_on(self):
         config = SimpleNamespace(projects=[SimpleNamespace(board=BOARD, repos=[REPO])])
@@ -762,6 +798,7 @@ class MirrorTest(unittest.TestCase):
         config = SimpleNamespace(projects=[SimpleNamespace(board=BOARD, repos=[REPO])])
         self.mirror.set_status(BOARD, URL, "Ready")
         self.remote.items[0].status = "Ready"  # GitHub already holds it, so nothing is sent
+        self.now += BOARD_EVERY_SECONDS  # a board younger than this is not read again (finding: sync cost)
         self.assertIn("sent 0, waiting 0, dropped 0", sync(config, self.mirror))
         self.assertNotIn("edit_cards", self.names())
 

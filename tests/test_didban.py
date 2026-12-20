@@ -106,7 +106,7 @@ class MainTest(unittest.TestCase):
              mock.patch("kandu.didban.UNREPORTED", Path(tmp) / "unreported"), \
              mock.patch("kandu.didban.load_didban", return_value=DIDBAN), \
              mock.patch("kandu.didban.check_brain", return_value=check), \
-             mock.patch("kandu.didban._waiting", return_value="none"), \
+             mock.patch("kandu.didban._lines", return_value=[]), \
              mock.patch("kandu.didban.report_sessions") as self.reports, \
              mock.patch("kandu.didban.signal.signal"), \
              mock.patch("kandu.didban.subprocess.run", **run) as run_call, \
